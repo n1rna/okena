@@ -1314,6 +1314,11 @@ pub fn execute_action(
         | ActionRequest::AiProxy { .. } => {
             ActionResult::Err("app-scoped action must be handled by the remote bridge".to_string())
         }
+        ActionRequest::AutomationsStatus
+        | ActionRequest::AutomationsRun { .. }
+        | ActionRequest::AutomationsIntakeRun { .. } => {
+            ActionResult::Err("automations are handled by the daemon".to_string())
+        }
 
         // Extensions run in the daemon's extension host, which the command
         // loop owns.

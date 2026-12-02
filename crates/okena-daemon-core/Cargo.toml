@@ -27,6 +27,10 @@ okena-app-core = { path = "../okena-app-core", default-features = false }
 # Task backend connections: the daemon owns the credential file, so adding,
 # renaming and removing a connection happens here.
 okena-tasks = { path = "../okena-tasks" }
+# Schedules, GitHub-run triggers, the Linear label intake: the pure part.
+okena-automations = { path = "../okena-automations" }
+okena-transport = { path = "../okena-transport", features = ["blocking-http"] }
+jiff = "0.2"
 # Remote bridge types (`BridgeReceiver`, `BridgeMessage`, `RemoteCommand`).
 # `default-features = false` drops its `gpui` default feature.
 okena-remote-server = { path = "../okena-remote-server", default-features = false }

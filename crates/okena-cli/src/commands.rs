@@ -2799,6 +2799,105 @@ pub fn cli_settings_set(key: &str, value: &str) -> i32 {
     }
 }
 
+/// `okena automations status [--json]`
+pub fn cli_automations_status(json_mode: bool) -> i32 {
+    let status: serde_json::Value =
+        match post_action_body(&serde_json::json!({ "action": "automations_status" }))
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status).unwrap_or_default()
+        );
+        return 0;
+    }
+    if status["enabled"].as_bool() == Some(false) {
+        println!("automations are off (automations.enabled)");
+    }
+    for job in status["jobs"].as_array().into_iter().flatten() {
+        let last = &job["runs"][0];
+        let last = match last["status"].as_str() {
+            Some(s) => format!(
+                "{s} {} {}",
+                last["started_at"].as_str().unwrap_or(""),
+                last["detail"].as_str().unwrap_or("")
+            ),
+            None => "never ran".to_string(),
+        };
+        println!(
+            "job\t{}\t{}\tnext {}\t{}{}",
+            job["id"].as_str().unwrap_or(""),
+            if job["enabled"].as_bool() == Some(true) {
+                "on"
+            } else {
+                "off"
+            },
+            job["next_run"].as_str().unwrap_or("-"),
+            last.trim(),
+            job["problem"]
+                .as_str()
+                .map(|p| format!("\tproblem: {p}"))
+                .unwrap_or_default(),
+        );
+    }
+    let intake = &status["intake"];
+    println!(
+        "intake\t{}",
+        if intake["enabled"].as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    for entry in intake["entries"].as_array().into_iter().flatten() {
+        println!(
+            "ticket\t{}\t{}\t{}\t{}",
+            entry["identifier"].as_str().unwrap_or(""),
+            entry["status"].as_str().unwrap_or(""),
+            entry["branch"].as_str().unwrap_or(""),
+            entry["pr_url"]
+                .as_str()
+                .or(entry["reason"].as_str())
+                .unwrap_or(""),
+        );
+    }
+    let approve = &status["auto_approve"];
+    println!(
+        "auto-approve\t{}",
+        if approve["enabled"].as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    println!(
+        "slack\t{}",
+        if status["slack"]["configured"].as_bool() == Some(true) {
+            "configured"
+        } else {
+            "not configured"
+        }
+    );
+    0
+}
+
+/// `okena automations run <job>`
+pub fn cli_automations_run(job: &str) -> i32 {
+    post_and_print(serde_json::json!({ "action": "automations_run", "job": job }))
+}
+
+/// `okena automations intake [--dry-run]`
+pub fn cli_automations_intake(dry_run: bool) -> i32 {
+    post_and_print(serde_json::json!({ "action": "automations_intake_run", "dry_run": dry_run }))
+}
+
 /// `okena theme list [--json]`
 pub fn cli_theme_list(json_mode: bool) -> i32 {
     let body = serde_json::json!({ "action": "get_themes" });

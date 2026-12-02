@@ -407,6 +407,9 @@ pub enum AgentPurpose {
     FreeformDraft { root: String },
     /// Changing one document of a freeform origin, by path relative to it.
     FreeformEdit { root: String, path: String },
+    /// Started by an automation job (`settings.automations.jobs`), by its
+    /// key.
+    Automation { job: String },
     /// Started by an action of an extension installed from git, about one of
     /// its items (a row's id) when it names one.
     Extension {

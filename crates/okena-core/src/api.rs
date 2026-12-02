@@ -3016,6 +3016,23 @@ pub enum ActionRequest {
         patch: serde_json::Value,
     },
 
+    // ── Automations (handled by the daemon's automations loop) ─────────
+    /// What the automations are doing: each job with its next run, open
+    /// sessions and recent runs; the intake's ledger; the last auto-approve
+    /// pass. See `docs/reference/automations.md`.
+    AutomationsStatus,
+    /// Fire an automation job now, whatever its trigger says. `job` is its
+    /// id or name. Replies with the run it recorded.
+    AutomationsRun {
+        job: String,
+    },
+    /// Run one Linear intake round now. With `dry_run` it only reports what
+    /// it would start, and writes nothing.
+    AutomationsIntakeRun {
+        #[serde(default)]
+        dry_run: bool,
+    },
+
     // ── Theme (app-scoped; handled at the remote bridge) ──────────────
     /// List built-in + custom themes, flagging the active one.
     GetThemes,

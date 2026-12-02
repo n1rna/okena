@@ -13,9 +13,9 @@ use okena_core::process::is_process_alive;
 use okena_transport::client::{LocalEndpoint, RemoteConnectionConfig};
 use okena_workspace::persistence::config_dir;
 use parser::{
-    AiCmd, ClaudeCmd, ClaudeHookCmd, ClaudeRemoteCmd, Cli, Command, FolderCmd, PaletteCmd,
-    ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd, StatusColumnCmd, TermCmd, ThemeCmd,
-    UpdateCmd, WindowCmd, WorktreeCmd,
+    AiCmd, AutomationsCmd, ClaudeCmd, ClaudeHookCmd, ClaudeRemoteCmd, Cli, Command, FolderCmd,
+    PaletteCmd, ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd, StatusColumnCmd, TermCmd,
+    ThemeCmd, UpdateCmd, WindowCmd, WorktreeCmd,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -398,6 +398,11 @@ fn dispatch(cli: Cli) -> i32 {
             SkillCmd::Install { user, project } => commands::cli_skill_install(user, project),
         },
 
+        Command::Automations { cmd } => match cmd {
+            AutomationsCmd::Status { json } => commands::cli_automations_status(json),
+            AutomationsCmd::Run { job } => commands::cli_automations_run(&job),
+            AutomationsCmd::Intake { dry_run } => commands::cli_automations_intake(dry_run),
+        },
         Command::Settings { cmd } => match cmd {
             SettingsCmd::Show { key } => commands::cli_settings_show(key.as_deref()),
             SettingsCmd::Schema => commands::cli_settings_schema(),

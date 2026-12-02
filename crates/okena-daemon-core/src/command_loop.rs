@@ -3015,6 +3015,38 @@ pub async fn daemon_command_loop(
         };
 
         let command = match command {
+            // Answered by the automations loop, which may be busy for a
+            // while (a run starts a session), so it is awaited off this loop.
+            RemoteCommand::Action(
+                action @ (ActionRequest::AutomationsStatus
+                | ActionRequest::AutomationsRun { .. }
+                | ActionRequest::AutomationsIntakeRun { .. }),
+            ) => {
+                runtime.spawn(async move {
+                    use crate::automations::{Request, ask};
+                    let result = match action {
+                        ActionRequest::AutomationsStatus => ask(Request::Status).await,
+                        ActionRequest::AutomationsRun { job } => {
+                            ask(|reply| Request::RunJob { job, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::AutomationsIntakeRun { dry_run } => {
+                            ask(|reply| Request::RunIntake { dry_run, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // Talks to the AI proxy over its management socket (and may start
             // it), so it runs off the loop.
             RemoteCommand::Action(ActionRequest::AiProxy { request }) => {

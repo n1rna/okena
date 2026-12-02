@@ -64,6 +64,11 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         // full tree) per selected project, each running its creation hooks.
         // The fast bucket's 10 s cannot cover one worktree, let alone several.
         ActionRequest::TaskStartWork { .. } => ActionClientKind::LongMutation,
+        // An automation run starts a session; an intake round may start work
+        // on several tickets, each the start above.
+        ActionRequest::AutomationsRun { .. } | ActionRequest::AutomationsIntakeRun { .. } => {
+            ActionClientKind::LongMutation
+        }
         // Drafting in the Library — a spec change, a knowledge entry — creates
         // a project, which runs the user's project-creation hooks, and
         // launches an agent. Hooks are arbitrary shell with no bound, so the

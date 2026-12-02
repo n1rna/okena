@@ -203,6 +203,12 @@ pub enum Command {
         cmd: SkillCmd,
     },
 
+    /// Scheduled and triggered agent runs, the Linear intake, PR
+    /// auto-approve (configured under `automations` in settings)
+    Automations {
+        #[command(subcommand)]
+        cmd: AutomationsCmd,
+    },
     /// Inspect or change app settings
     Settings {
         #[command(subcommand)]
@@ -484,6 +490,26 @@ pub enum UpdateCmd {
         /// Output JSON instead of human-readable text
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AutomationsCmd {
+    /// Each job with its next run and last outcome, then the intake's tickets
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fire a job now, whatever its trigger says
+    Run {
+        /// The job's id or name
+        job: String,
+    },
+    /// Run a Linear intake round now
+    Intake {
+        /// Only say which tickets it would start; write nothing
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
