@@ -489,7 +489,7 @@ impl HttpBus {
         let started = Instant::now();
         log::trace!(target: "okena::http", "start {detail}");
 
-        let result = self.send_inner(&req);
+        let result = off_async_runtime(|| self.send_inner(&req));
         let elapsed = started.elapsed().as_millis();
         match &result {
             Ok(resp) => log::debug!(
@@ -536,10 +536,11 @@ impl HttpBus {
         let started = Instant::now();
         log::trace!(target: "okena::http", "stream start {detail}");
 
-        let result = req
-            .build(&self.client)
-            .send()
-            .map_err(|e| HttpError::Transport(e.to_string()));
+        let result = off_async_runtime(|| {
+            req.build(&self.client)
+                .send()
+                .map_err(|e| HttpError::Transport(e.to_string()))
+        });
         let elapsed = started.elapsed().as_millis();
         match &result {
             Ok(resp) => {
@@ -565,6 +566,24 @@ impl HttpBus {
             *guard = mock;
         }
     }
+}
+
+/// Run a blocking `reqwest` call where it is allowed to block.
+///
+/// `reqwest::blocking` builds and drops its own Tokio runtime, which panics
+/// ("Cannot drop a runtime in a context where blocking is not allowed") when
+/// the caller is already on a Tokio runtime thread — as every action the
+/// daemon's command loop runs is. There the call moves to a short-lived
+/// thread and the caller waits for it, so it still blocks, exactly as long as
+/// it would have, without taking the daemon down.
+fn off_async_runtime<T: Send>(call: impl FnOnce() -> T + Send) -> T {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return call();
+    }
+    std::thread::scope(|scope| match scope.spawn(call).join() {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    })
 }
 
 /// Issue a request and buffer the response, via the global bus.
@@ -628,6 +647,31 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "Authorization" && v == "Bearer tok")
         );
+    }
+
+    /// The daemon runs actions on Tokio runtime threads; a blocking send from
+    /// one used to panic inside reqwest and take the daemon down.
+    #[test]
+    fn send_from_a_tokio_runtime_does_not_panic() {
+        let _g = guard();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/ping", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = conn.read(&mut buf);
+            conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let resp = runtime
+            .block_on(async { send(HttpRequest::get(url).label("test.in_runtime")) })
+            .expect("request succeeds");
+        assert_eq!(resp.status, 200);
+        server.join().unwrap();
     }
 
     #[test]
