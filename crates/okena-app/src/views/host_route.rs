@@ -66,6 +66,38 @@ pub(crate) fn route(
     Ok((client, ids))
 }
 
+/// What to call the machine behind `connection_id` in a launcher.
+pub(crate) fn host_name(connection_id: &str, cx: &App) -> String {
+    if connection_id == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID {
+        return "This machine".to_string();
+    }
+    cx.try_global::<HostRoutes>()
+        .and_then(|routes| routes.0.upgrade())
+        .and_then(|manager| {
+            manager
+                .read(cx)
+                .connections()
+                .into_iter()
+                .find(|(config, _, _)| config.id == connection_id)
+                .map(|(config, _, _)| config.name.clone())
+        })
+        .unwrap_or_else(|| connection_id.to_string())
+}
+
+/// The client for `connection_id`: `local` itself when it is that
+/// connection, else one built from the connection manager.
+pub(crate) fn client_for_host(
+    local: &RemoteActionClient,
+    connection_id: &str,
+    cx: &App,
+) -> Result<RemoteActionClient, String> {
+    if connection_id == local.connection_id() {
+        Ok(local.clone())
+    } else {
+        client_for(connection_id, cx)
+    }
+}
+
 /// A client for the connection `connection_id`, with its current token.
 fn client_for(connection_id: &str, cx: &App) -> Result<RemoteActionClient, String> {
     let manager = cx

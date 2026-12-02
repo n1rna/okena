@@ -26,6 +26,14 @@ use okena_ui::chip_search::{ChipGroup, ChipHint, ChipItem, ChipSearch, ChipSearc
 use std::collections::HashMap;
 use std::time::Duration;
 
+use super::project_groups::{self, Candidate, ProjectGroup};
+use crate::views::host_route;
+
+/// The machine the last launch ran on, which the next launcher starts on.
+struct LastLaunchHost(String);
+
+impl Global for LastLaunchHost {}
+
 /// How long typing settles before the daemon is asked.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Results asked for per search: the list scrolls, and past this a search
@@ -52,6 +60,9 @@ pub struct LaunchPickers {
     projects_hint: SharedString,
     /// Under the context: a scan started, or a search that failed.
     note: Option<String>,
+    /// The connection the agent runs on. Each project entry stands for that
+    /// machine's copy (see `project_groups`).
+    host: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,7 +117,12 @@ impl LaunchPickers {
                 },
             ),
         ];
+        let host = cx
+            .try_global::<LastLaunchHost>()
+            .map(|last| last.0.clone())
+            .unwrap_or_else(|| client.connection_id().to_string());
         let mut this = Self {
+            host,
             client,
             workspace,
             projects,
@@ -122,12 +138,21 @@ impl LaunchPickers {
     }
 
     /// The picked projects' ids, in the order they were picked.
+    ///
+    /// Each picked entry is the copy of that project on the machine chosen to
+    /// run on. An entry that machine has no copy of resolves to another
+    /// machine's, and the start is then refused as spanning two machines.
     pub fn project_ids(&self, cx: &App) -> Vec<String> {
+        let groups = self.groups(cx);
         self.projects
             .read(cx)
             .chips()
             .iter()
-            .map(|c| c.id.to_string())
+            .filter_map(|chip| {
+                let key = project_groups::key_of_chip(&chip.id)?;
+                let group = groups.iter().find(|g| g.key == key)?;
+                Some(group.resolve(&self.host).id.clone())
+            })
             .collect()
     }
 
@@ -136,24 +161,119 @@ impl LaunchPickers {
     pub fn daemon_project_ids(&self, cx: &App) -> Vec<String> {
         self.project_ids(cx)
             .iter()
-            .map(|id| okena_transport::client::strip_prefix(id, self.client.connection_id()))
+            .map(|id| okena_transport::client::strip_prefix(id, &self.host))
             .collect()
     }
 
     /// Pick `ids` without asking — a launcher preselecting where a one-click
-    /// start would go. Ids that are not projects any more are skipped.
+    /// start would go. Ids that are not projects any more are skipped, and
+    /// the machine to run on becomes the first id's.
     pub fn set_project_ids(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        let ws = self.workspace.read(cx);
+        if let Some(first) = ids.first() {
+            self.host = host_route::connection_of(first)
+                .unwrap_or(self.client.connection_id())
+                .to_string();
+        }
+        let groups = self.groups(cx);
         let chips: Vec<ChipItem> = ids
             .iter()
-            .filter_map(|id| ws.project(id))
-            .map(|p| project_item(&p.id, &p.name, &p.path))
+            .filter_map(|id| groups.iter().find(|g| g.copies.iter().any(|c| &c.id == id)))
+            .map(|group| self.group_item(group, cx))
             .collect();
         self.projects
             .update(cx, |search, cx| search.set_chips(chips, cx));
         self.search_context(cx);
         cx.emit(LaunchPickersEvent::ProjectsChanged);
         cx.notify();
+    }
+
+    /// Run on `host` from now on: every picked entry turns into that
+    /// machine's copy, and context is searched there.
+    fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
+        if self.host == host {
+            return;
+        }
+        self.host = host.clone();
+        cx.set_global(LastLaunchHost(host));
+        let groups = self.groups(cx);
+        let chips: Vec<ChipItem> = self
+            .projects
+            .read(cx)
+            .chips()
+            .iter()
+            .filter_map(|chip| {
+                let key = project_groups::key_of_chip(&chip.id)?;
+                groups.iter().find(|g| g.key == key)
+            })
+            .map(|group| self.group_item(group, cx))
+            .collect();
+        self.projects
+            .update(cx, |search, cx| search.set_chips(chips, cx));
+        let query = self.projects.read(cx).query(cx);
+        self.filter_projects(&query, cx);
+        self.search_context(cx);
+        cx.emit(LaunchPickersEvent::ProjectsChanged);
+        cx.notify();
+    }
+
+    /// Every project a launcher can point at, grouped across machines.
+    fn groups(&self, cx: &App) -> Vec<ProjectGroup> {
+        let local = self.client.connection_id();
+        let candidates: Vec<Candidate> = self
+            .workspace
+            .read(cx)
+            .projects()
+            .iter()
+            // Repositories: a worktree belongs to work in flight, and a
+            // session is an agent, so neither is somewhere to point one.
+            .filter(|p| p.worktree_info.is_none() && !p.is_any_agent_session())
+            .map(|p| Candidate {
+                host: host_route::connection_of(&p.id).unwrap_or(local).to_string(),
+                id: p.id.clone(),
+                name: p.name.clone(),
+                path: p.path.clone(),
+            })
+            .collect();
+        project_groups::group_projects(&candidates)
+    }
+
+    /// The machines with projects to run on, this one first.
+    fn hosts(&self, groups: &[ProjectGroup]) -> Vec<String> {
+        let local = self.client.connection_id().to_string();
+        let mut hosts = vec![local.clone()];
+        for host in groups.iter().flat_map(|g| g.hosts()) {
+            if !hosts.iter().any(|h| h == host) {
+                hosts.push(host.to_string());
+            }
+        }
+        if hosts.len() > 1 && !groups.iter().any(|g| g.hosts().any(|h| h == local)) {
+            hosts.remove(0);
+        }
+        hosts
+    }
+
+    /// An entry: the chosen machine's copy, tagged with every machine that
+    /// has one when there is more than one machine to choose from.
+    fn group_item(&self, group: &ProjectGroup, cx: &App) -> ChipItem {
+        let description = match group.on(&self.host) {
+            Some(copy) => copy.path.clone(),
+            None => format!("Not on {}", host_route::host_name(&self.host, cx)),
+        };
+        let mut item =
+            ChipItem::new(project_groups::chip_id(&group.key), group.name.clone())
+                .description(description);
+        if group.copies.len() > 1 || group.copies[0].host != self.client.connection_id() {
+            for host in group.hosts() {
+                item = item.tag(host_route::host_name(host, cx));
+            }
+        }
+        item
+    }
+
+    /// The client to ask about the chosen machine's projects.
+    fn host_client(&self, cx: &App) -> RemoteActionClient {
+        host_route::client_for_host(&self.client, &self.host, cx)
+            .unwrap_or_else(|_| self.client.clone())
     }
 
     /// The picked context, as the daemon resolves it again at launch.
@@ -191,19 +311,16 @@ impl LaunchPickers {
     }
 
     fn filter_projects(&mut self, query: &str, cx: &mut Context<Self>) {
-        let candidates: Vec<(String, String, String)> = self
-            .workspace
-            .read(cx)
-            .projects()
+        let groups = self.groups(cx);
+        // Matched on the chosen machine's path, the one the entry shows.
+        let candidates: Vec<(String, String, String)> = groups
             .iter()
-            // Repositories: a worktree belongs to work in flight, and a
-            // session is an agent, so neither is somewhere to point one.
-            .filter(|p| p.worktree_info.is_none() && !p.is_any_agent_session())
-            .map(|p| (p.id.clone(), p.name.clone(), p.path.clone()))
+            .map(|g| (g.key.clone(), g.name.clone(), g.resolve(&self.host).path.clone()))
             .collect();
         let results = match_projects(&candidates, query)
             .into_iter()
-            .map(|(id, name, path)| project_item(id, name, path))
+            .filter_map(|(key, _, _)| groups.iter().find(|g| g.key == key))
+            .map(|group| self.group_item(group, cx))
             .collect();
         self.projects
             .update(cx, |search, cx| search.set_results(results, cx));
@@ -215,7 +332,7 @@ impl LaunchPickers {
         let generation = self.generation;
         let query = self.context.read(cx).query(cx);
         let project_ids = self.daemon_project_ids(cx);
-        let client = self.client.clone();
+        let client = self.host_client(cx);
         cx.spawn(async move |this, cx| {
             smol::Timer::after(SEARCH_DEBOUNCE).await;
             let current = cx.update(|cx| {
@@ -292,11 +409,11 @@ impl LaunchPickers {
     }
 
     /// Adding an item ranks it higher next time.
-    fn record_hit(&mut self, item: &ChipItem, _cx: &mut Context<Self>) {
+    fn record_hit(&mut self, item: &ChipItem, cx: &mut Context<Self>) {
         let Some(reference) = self.refs.get(&item.id).cloned() else {
             return;
         };
-        let client = self.client.clone();
+        let client = self.host_client(cx);
         smol::spawn(async move {
             let _ = smol::unblock(move || {
                 client.post_action(ActionRequest::ContextHit { item: reference })
@@ -310,7 +427,7 @@ impl LaunchPickers {
     fn scan(&mut self, project_id: String, cx: &mut Context<Self>) {
         self.note = Some("Starting the scan…".into());
         cx.notify();
-        let client = self.client.clone();
+        let client = self.host_client(cx);
         cx.spawn(async move |this, cx| {
             let result = smol::unblock(move || {
                 client.post_action(ActionRequest::ProjectScan {
@@ -343,6 +460,75 @@ impl LaunchPickers {
             .child(text.into())
     }
 
+    /// "Run on": one pill per machine with projects, shown only when there
+    /// is more than one, and a warning when a picked entry has no copy on
+    /// the chosen machine.
+    fn render_hosts(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let groups = self.groups(cx);
+        let hosts = self.hosts(&groups);
+        if hosts.len() < 2 {
+            return None;
+        }
+        let t = theme(cx);
+        let mut row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
+            div()
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(t.text_secondary))
+                .child("Run on"),
+        );
+        for (i, host) in hosts.into_iter().enumerate() {
+            let selected = host == self.host;
+            let name = host_route::host_name(&host, cx);
+            row = row.child(
+                div()
+                    .id(("launch-host", i))
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(rgb(if selected { t.border_active } else { t.border }))
+                    .bg(rgb(if selected { t.bg_hover } else { t.bg_secondary }))
+                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(if selected { t.text_primary } else { t.text_muted }))
+                    .child(name)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.set_host(host.clone(), cx);
+                        }),
+                    ),
+            );
+        }
+        let missing: Vec<String> = self
+            .projects
+            .read(cx)
+            .chips()
+            .iter()
+            .filter_map(|chip| {
+                let key = project_groups::key_of_chip(&chip.id)?;
+                let group = groups.iter().find(|g| g.key == key)?;
+                group.on(&self.host).is_none().then(|| group.name.clone())
+            })
+            .collect();
+        let mut section = v_flex().gap(px(4.0)).child(row);
+        if !missing.is_empty() {
+            section = section.child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.warning))
+                    .child(format!(
+                        "Not on {}: {}",
+                        host_route::host_name(&self.host, cx),
+                        missing.join(", ")
+                    )),
+            );
+        }
+        Some(div().child(section))
+    }
+
     fn label(&self, text: &'static str, cx: &App) -> Div {
         let t = theme(cx);
         div()
@@ -365,6 +551,7 @@ impl Render for LaunchPickers {
                     .gap(px(4.0))
                     .child(self.label("Projects", cx))
                     .child(self.projects.clone())
+                    .children(self.render_hosts(cx))
                     // A host whose hint depends on its own state draws it.
                     .when(!self.projects_hint.is_empty(), |d| {
                         d.child(self.caption(self.projects_hint.clone(), cx))
@@ -387,10 +574,6 @@ impl Render for LaunchPickers {
                     )),
             )
     }
-}
-
-fn project_item(id: &str, name: &str, path: &str) -> ChipItem {
-    ChipItem::new(id.to_string(), name.to_string()).description(path.to_string())
 }
 
 /// What a context result's row shows for its kind; the kind's name is its

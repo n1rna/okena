@@ -16,6 +16,7 @@ pub mod dropdown;
 pub mod file_icon;
 pub(crate) mod island;
 pub mod launch_pickers;
+pub mod project_groups;
 pub mod list_overlay;
 pub mod modal_backdrop;
 pub mod path_autocomplete;
