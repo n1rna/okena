@@ -353,9 +353,9 @@ async fn bind_listeners(
     // falling back to another port would leave the server unreachable with
     // nothing to say why.
     if let Some(port) = fixed_port_from_env()? {
-        return Ok(bind_all_on_port(bind_addrs, port)
+        return bind_all_on_port(bind_addrs, port)
             .await
-            .with_context(|| format!("{FIXED_PORT_ENV}={port} is not free"))?);
+            .with_context(|| format!("{FIXED_PORT_ENV}={port} is not free"));
     }
 
     for port in 19100..=19200 {

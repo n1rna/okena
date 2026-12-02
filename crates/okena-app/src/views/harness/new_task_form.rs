@@ -257,8 +257,17 @@ impl HarnessPane {
         *helper.starting(&mut self.tasks) = Some(task.id.external_id.clone());
         cx.notify();
 
-        let project_ids: Vec<String> = project_ids.iter().map(|id| self.daemon_id(id)).collect();
-        let client = self.client.clone();
+        // The helper runs where its projects are, like any start.
+        let (client, project_ids) =
+            match crate::views::host_route::route(&self.client, &project_ids, cx) {
+                Ok(routed) => routed,
+                Err(error) => {
+                    *helper.starting(&mut self.tasks) = None;
+                    crate::views::panels::toast::ToastManager::error(error, cx);
+                    cx.notify();
+                    return;
+                }
+            };
         let name = helper.session_name(task);
         let flow = helper.flow();
         let purpose = helper.purpose();

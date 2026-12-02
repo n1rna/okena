@@ -1604,9 +1604,16 @@ impl HarnessPane {
         }
         self.tasks.last_projects = project_ids.clone();
 
-        // Harness panes post straight through `RemoteActionClient`, bypassing
-        // the dispatcher's id stripping — see `HarnessPane::daemon_id`.
-        let project_ids: Vec<String> = project_ids.iter().map(|id| self.daemon_id(id)).collect();
+        // The work runs where its projects are: this machine's daemon, or a
+        // remote one such as a devbox. The ids go as that daemon knows them.
+        let (client, project_ids) =
+            match crate::views::host_route::route(&self.client, &project_ids, cx) {
+                Ok(routed) => routed,
+                Err(error) => {
+                    crate::views::panels::toast::ToastManager::error(error, cx);
+                    return;
+                }
+            };
         let external_id = task.id.external_id.clone();
         let display_key = task.display_key.clone();
 
@@ -1617,7 +1624,6 @@ impl HarnessPane {
         self.tasks.start_form = None;
         cx.notify();
 
-        let client = self.client.clone();
         let provider = self.tasks.provider.clone();
 
         cx.spawn(async move |this, cx| {

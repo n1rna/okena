@@ -190,12 +190,22 @@ impl NewAgentDialog {
         }
         let name = self.name_input.read(cx).value().trim().to_string();
         let root = self.root_input.read(cx).value().trim().to_string();
-        let (project_ids, context) = {
+        let (picked, context) = {
             let pickers = self.pickers.read(cx);
-            // As the daemon names them: posted straight through the client,
-            // past the dispatcher that would otherwise strip a remote prefix.
-            (pickers.daemon_project_ids(cx), pickers.context_refs(cx))
+            (pickers.project_ids(cx), pickers.context_refs(cx))
         };
+        // The session starts where its projects are (this machine or, say, a
+        // devbox), with the ids as that daemon knows them: posted straight
+        // through the client, past the dispatcher that would strip a prefix.
+        let (client, project_ids) =
+            match crate::views::host_route::route(&self.client, &picked, cx) {
+                Ok(routed) => routed,
+                Err(error) => {
+                    self.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            };
         let task = self.task.clone();
         let purpose = self.purpose.clone();
         let brief = self.brief;
@@ -208,7 +218,6 @@ impl NewAgentDialog {
         self.error = None;
         cx.notify();
 
-        let client = self.client.clone();
         let workspace = self.workspace.clone();
         let focus_manager = self.focus_manager.clone();
         let window_id = self.window_id;
