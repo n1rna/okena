@@ -166,7 +166,8 @@ added, edited, run now and deleted; intake and auto-approve have a Dry run.
     "channel": "",               // channel id; empty DMs dm_user
     "dm_user": "you@example.com",// member id or email
     "events": { "job_started": true, "intake_started": true, "intake_finished": true,
-                "approved": false, "errors": true, "loop_escalations": true }
+                "approved": false, "errors": true, "loop_escalations": true,
+                "orchestrator": true }
   }
 }
 ```
@@ -256,6 +257,67 @@ them too. Their state is kept in `automations_state.json` (`loops`), along with 
 30 most recent loops that ended. `okena automations status` and the
 `loop_status` action list them.
 
+## Orchestrator
+
+One agent session per machine that sees every other session and, as far as
+its autonomy allows, steers them: the place to ask what is going on and to
+tell work to start or change, from the desk or the phone. Open it from the
+sidebar's HARNESS nav (**Orchestrator**, and **Orchestrator (name)** for each
+connected remote), from Settings → Automations → Orchestrator → **Open**, or
+with `okena orchestrator`. The daemon remembers its session in
+`automations_state.json`: opening it again hands back the open one (resuming
+its agent if it was stopped), and a closed one is replaced by a new session.
+It is a session like any other, so it shows on every client and survives a
+restart.
+
+```jsonc
+"automations": {
+  "orchestrator": {
+    "enabled": true,
+    "mode": "act",            // observe | nudge | act
+    "model": "fable",         // optional; else the agent CLI's default
+    "agent_command": null,    // optional; else harness.agent_command
+    "project": ""             // where its session runs; empty: the first project that is not a worktree
+  }
+}
+```
+
+Its tools come from okena's MCP (`okena mcp`). Each call carries the
+caller's terminal, and the daemon checks the caller before doing anything:
+the orchestrator session gets the tools its mode allows, every other session
+only the read tools. A refused call does nothing and says which mode it
+needs. The mode is the daemon's to enforce, not the prompt's.
+
+| Mode | Tools |
+|---|---|
+| `observe` | `okena_list_sessions` (id, name, project, machine, branch, task, activity, reported state and question, PRs, loop), `okena_read_session` (the same, plus path, worktrees, suggestions, its pending wake and the last lines of its agent's screen) |
+| `nudge` | the above, `okena_message_session`, `okena_wake_me { in_minutes \| at, reason }`, `okena_notify { title?, text }` |
+| `act` | the above, `okena_answer_question` (only to a session waiting on a question), `okena_stop_session { close? }`, `okena_start_session { project, goal, branch?, name?, model? }` (with `branch`, on a new worktree of it), `okena_loop_session { session, goal: reviewed \| merged \| off }` |
+
+A session is named by its id, its name, its task key or a branch it pushed.
+No tool acts on the caller's own session.
+
+**Wakes.** A session only runs during a turn, so `okena_wake_me` is how the
+orchestrator watches anything. One wake per session: a new one replaces the
+old. Each minute the automations loop sends every due wake whose session is
+idle at its prompt, through the `orchestrator-wake` partial
+(`[okena] Wake: <reason>`); a session still working gets it on a later
+minute, and a closed one loses it. A wake is taken out before it is sent, so
+a failed delivery is not repeated. Wakes are kept in
+`automations_state.json` and survive a restart. Like loops, they pause with
+`automations.enabled: false`.
+
+**Notifications.** `okena_notify` shows a notification on every connected
+client, and posts to Slack when Slack is set up and
+`slack.events.orchestrator` is on.
+
+**Its brief** is the `orchestrator` flow ([knowledge.md](knowledge.md#flows)),
+overridable from a knowledge store like any other: answer first and briefly,
+name sessions by ticket or branch and project, start real sessions rather than
+subagents, say what a refused tool would have done, and watch with
+`okena_wake_me`. It is told the mode when it starts; a mode changed later is
+enforced at once but only learned by the agent when a tool is refused.
+
 ## CLI
 
 - `okena automations status [--json]`: each job with its next run, last outcome and any config problem, then the intake's tickets, auto-approve and Slack.
@@ -263,6 +325,8 @@ them too. Their state is kept in `automations_state.json` (`loops`), along with 
 - `okena automations intake [--dry-run]`: run an intake round now.
 - `okena automations approve [--dry-run]`: run an auto-approve pass now. With `--dry-run` each PR says `would_approve` or why not, and nothing is approved.
 - `okena project loop <session> [--goal reviewed|merged|on|off]`: loop a session, change its goal or stop it. Without `--goal` it shows the session's loops.
+- `okena orchestrator [open]`: start this machine's orchestrator, or find the open one; prints its session's id.
+- `okena orchestrator status [--json]`: whether it is on, its mode, its session and the pending wakes.
 
 Configuration is `okena settings set automations.<key> <json>`. Arrays are
 replaced whole, so set `automations.jobs` as the full list.
