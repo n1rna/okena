@@ -335,6 +335,7 @@ mod handshake_tests {
             tls: true,
             pinned_cert_sha256: Some(material.fingerprint.clone()),
             local_endpoint: None,
+            ssh: None,
         };
 
         let async_result = okena_transport::remote_action::post_action_async(

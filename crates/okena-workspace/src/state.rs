@@ -3438,6 +3438,7 @@ mod workspace_tests {
                 tls: false,
                 pinned_cert_sha256: None,
                 local_endpoint: None,
+                ssh: None,
             },
             state: Some(StateResponse {
                 spaces: Vec::new(),
@@ -5312,6 +5313,7 @@ mod gpui_tests {
                 tls: false,
                 pinned_cert_sha256: None,
                 local_endpoint: None,
+                ssh: None,
             },
             state: Some(StateResponse {
                 spaces: Vec::new(),

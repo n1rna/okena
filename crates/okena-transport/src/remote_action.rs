@@ -79,6 +79,11 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::AgentHandoverUpload { .. }
         | ActionRequest::AgentHandoverReceive { .. }
         | ActionRequest::AgentHandoverAttach { .. } => ActionClientKind::LongMutation,
+        // A join replies with its job id at once, but reads `settings.json`
+        // first; removing a machine writes it. Listing reads it too.
+        ActionRequest::MachineJoin { .. } | ActionRequest::MachineRemove { .. } => {
+            ActionClientKind::LongMutation
+        }
         // Drafting in the Library — a spec change, a knowledge entry — creates
         // a project, which runs the user's project-creation hooks, and
         // launches an agent. Hooks are arbitrary shell with no bound, so the
@@ -760,6 +765,7 @@ mod tests {
             tls: false,
             pinned_cert_sha256: None,
             local_endpoint: None,
+            ssh: None,
         }
     }
 
@@ -921,6 +927,7 @@ mod tests {
             tls: false,
             pinned_cert_sha256: None,
             local_endpoint: None,
+            ssh: None,
         }
     }
 

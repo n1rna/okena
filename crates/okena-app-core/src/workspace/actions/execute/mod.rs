@@ -1331,6 +1331,12 @@ pub fn execute_action(
         | ActionRequest::AgentHandoverReceive { .. } => {
             ActionResult::Err("a handover is handled by the daemon".to_string())
         }
+        ActionRequest::MachineJoin { .. }
+        | ActionRequest::MachineJoinStatus { .. }
+        | ActionRequest::MachineList
+        | ActionRequest::MachineRemove { .. } => {
+            ActionResult::Err("machines are handled by the daemon".to_string())
+        }
         ActionRequest::AgentHandoverAttach {
             bundle,
             repo_project_id,

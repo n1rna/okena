@@ -212,6 +212,8 @@ pub enum OverlayRequest {
         section: Option<String>,
     },
     RemoteConnect,
+    /// "Add machine over SSH": join a Linux box through the local daemon.
+    MachineJoin,
     RemoteConnectionContextMenu {
         connection_id: String,
         connection_name: String,

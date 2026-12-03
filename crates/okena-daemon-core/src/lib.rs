@@ -34,6 +34,7 @@ pub mod agent_activity;
 pub mod agent_usage;
 pub mod automations;
 pub mod handover;
+pub mod machines;
 mod ai_proxy;
 pub mod claude_remote;
 pub mod command_loop;

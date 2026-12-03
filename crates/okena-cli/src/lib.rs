@@ -2,6 +2,7 @@ pub mod agent_event;
 pub mod claude;
 pub mod claude_remote;
 pub mod commands;
+pub mod machine;
 pub mod mcp;
 pub mod parser;
 pub mod register;
@@ -14,8 +15,8 @@ use okena_transport::client::{LocalEndpoint, RemoteConnectionConfig};
 use okena_workspace::persistence::config_dir;
 use parser::{
     AiCmd, AutomationsCmd, ClaudeCmd, ClaudeHookCmd, ClaudeRemoteCmd, Cli, Command, FolderCmd,
-    PaletteCmd, ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd, StatusColumnCmd, TermCmd,
-    ThemeCmd, UpdateCmd, WindowCmd, WorktreeCmd,
+    MachineCmd, PaletteCmd, ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd,
+    StatusColumnCmd, TermCmd, ThemeCmd, UpdateCmd, WindowCmd, WorktreeCmd,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -217,7 +218,17 @@ fn dispatch(cli: Cli) -> i32 {
     }
     match cli.command {
         Command::Pair => commands::cli_pair(),
-        Command::Health { json } => commands::cli_health(json),
+        Command::Health { json, port } => commands::cli_health(json, port),
+        Command::Machine { cmd } => match cmd {
+            MachineCmd::Join {
+                destination,
+                name,
+                repo_url,
+                json,
+            } => machine::cli_join(&destination, name, repo_url, json),
+            MachineCmd::Ls { json } => machine::cli_ls(json),
+            MachineCmd::Rm { name } => machine::cli_rm(&name),
+        },
         Command::State => commands::cli_state(),
         Command::Mcp => mcp::run(),
         Command::AgentEvent { signal, payload } => agent_event::run(&signal, payload.as_deref()),
@@ -702,6 +713,7 @@ pub(crate) fn api_action(token: &str, body: &str) -> Result<String, String> {
         tls: server.tls,
         pinned_cert_sha256: None,
         local_endpoint: server.local_endpoint,
+        ssh: None,
     };
     match okena_transport::remote_action::RemoteActionClient::new(config, token.to_string())
         .post_action(action)?

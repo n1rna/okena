@@ -32,6 +32,7 @@ use crate::views::overlays::profile_manager::{ProfileManager, ProfileManagerEven
 use crate::views::overlays::project_inspector::{
     ProjectInspector, ProjectInspectorContext, ProjectInspectorEvent,
 };
+use okena_views_remote::{MachineJoinDialog, MachineJoinDialogEvent};
 use crate::views::overlays::remote_connect_dialog::{
     RemoteConnectDialog, RemoteConnectDialogEvent,
 };
@@ -2649,17 +2650,48 @@ impl OverlayManager {
         if self.is_modal::<RemoteConnectDialog>() {
             self.close_modal(cx);
         } else {
-            let entity = cx.new(|cx| RemoteConnectDialog::new(remote_manager, cx));
+            let entity = cx.new(|cx| RemoteConnectDialog::new(remote_manager.clone(), cx));
             cx.subscribe(
                 &entity,
-                |this, emitter, event: &RemoteConnectDialogEvent, cx| match event {
+                move |this, emitter, event: &RemoteConnectDialogEvent, cx| match event {
                     RemoteConnectDialogEvent::Close => {
                         this.close_modal_from(emitter.entity_id(), cx);
                     }
                     RemoteConnectDialogEvent::Connected { config } => {
                         cx.emit(OverlayManagerEvent::RemoteConnected {
-                            config: config.clone(),
+                            config: (**config).clone(),
                         });
+                        this.close_modal_from(emitter.entity_id(), cx);
+                    }
+                    RemoteConnectDialogEvent::JoinOverSsh => {
+                        this.close_modal_from(emitter.entity_id(), cx);
+                        this.toggle_machine_join(remote_manager.clone(), cx);
+                    }
+                },
+            )
+            .detach();
+            self.open_modal(entity, cx);
+        }
+    }
+
+    // ========================================================================
+    // Add machine over SSH
+    // ========================================================================
+
+    /// Toggle the "Add machine over SSH" dialog.
+    pub fn toggle_machine_join(
+        &mut self,
+        remote_manager: Entity<RemoteConnectionManager>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_modal::<MachineJoinDialog>() {
+            self.close_modal(cx);
+        } else {
+            let entity = cx.new(|cx| MachineJoinDialog::new(remote_manager, cx));
+            cx.subscribe(
+                &entity,
+                |this, emitter, event: &MachineJoinDialogEvent, cx| match event {
+                    MachineJoinDialogEvent::Close => {
                         this.close_modal_from(emitter.entity_id(), cx);
                     }
                 },

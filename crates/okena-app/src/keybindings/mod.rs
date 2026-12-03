@@ -311,6 +311,11 @@ fn apply_keybindings(cx: &mut App, config: &KeybindingConfig) {
             KeyBinding::new(
                 "escape",
                 okena_views_remote::Cancel,
+                Some("MachineJoinDialog"),
+            ),
+            KeyBinding::new(
+                "escape",
+                okena_views_remote::Cancel,
                 Some("RemoteContextMenu"),
             ),
         ],

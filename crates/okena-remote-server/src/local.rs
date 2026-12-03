@@ -66,6 +66,7 @@ impl LocalDaemon {
             tls: self.tls,
             pinned_cert_sha256: None,
             local_endpoint: self.local_endpoint.clone(),
+            ssh: None,
         }
     }
 }
