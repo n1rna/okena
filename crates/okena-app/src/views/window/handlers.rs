@@ -1862,6 +1862,14 @@ impl WindowView {
                         });
                     }
                 }
+                OverlayRequest::MachineJoin => {
+                    if let Some(ref rm) = self.remote_manager {
+                        let rm = rm.clone();
+                        self.overlay_manager.update(cx, |om, cx| {
+                            om.toggle_machine_join(rm, cx);
+                        });
+                    }
+                }
                 OverlayRequest::RemoteConnectionContextMenu {
                     connection_id,
                     connection_name,
