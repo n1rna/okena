@@ -16,6 +16,7 @@ mod document_files;
 mod files;
 mod freeform;
 mod git;
+mod handover;
 mod knowledge;
 mod library;
 mod project;
@@ -1319,6 +1320,27 @@ pub fn execute_action(
         | ActionRequest::AutomationsIntakeRun { .. } => {
             ActionResult::Err("automations are handled by the daemon".to_string())
         }
+        ActionRequest::AgentHandover { .. }
+        | ActionRequest::AgentHandoverUpload { .. }
+        | ActionRequest::AgentHandoverReceive { .. } => {
+            ActionResult::Err("a handover is handled by the daemon".to_string())
+        }
+        ActionRequest::AgentHandoverAttach {
+            bundle,
+            repo_project_id,
+            branch,
+        } => handover::attach(
+            ws,
+            window_id,
+            focus_manager,
+            &bundle,
+            &repo_project_id,
+            &branch,
+            backend,
+            terminals,
+            settings,
+            cx,
+        ),
 
         // Extensions run in the daemon's extension host, which the command
         // loop owns.

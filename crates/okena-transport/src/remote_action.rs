@@ -69,6 +69,12 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::AutomationsRun { .. } | ActionRequest::AutomationsIntakeRun { .. } => {
             ActionClientKind::LongMutation
         }
+        // A handover pushes and fetches a snapshot of the checkout and cuts a
+        // worktree on the other machine, hooks and all.
+        ActionRequest::AgentHandover { .. }
+        | ActionRequest::AgentHandoverUpload { .. }
+        | ActionRequest::AgentHandoverReceive { .. }
+        | ActionRequest::AgentHandoverAttach { .. } => ActionClientKind::LongMutation,
         // Drafting in the Library — a spec change, a knowledge entry — creates
         // a project, which runs the user's project-creation hooks, and
         // launches an agent. Hooks are arbitrary shell with no bound, so the

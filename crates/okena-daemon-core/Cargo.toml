@@ -50,6 +50,7 @@ log = "0.4"
 async-channel = "2.3"
 # Window-id parsing (the gpui-free `parse_window_id` copy).
 uuid = { version = "1.10", features = ["v4"] }
+base64 = "0.22"
 # `DaemonCore::new` / `run` return `anyhow::Result`, and `?` over
 # `RemoteServer::start` (which returns `anyhow::Result`) + the tokio runtime
 # builder (`io::Result`) coalesce through it.

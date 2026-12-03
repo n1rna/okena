@@ -173,6 +173,8 @@ pub struct AgentSessionPanel {
     terminal_focus: FocusHandle,
     /// An instruction on its way, so a double click does not send it twice.
     sending: bool,
+    /// The machine a move is on its way to, so it is not sent twice.
+    moving: Option<String>,
     /// When this panel last asked for each filed task's state, answered or
     /// still on the way. A task is asked about again only once that is older
     /// than [`crate::views::known_tasks::STATE_STALE_AFTER`], however often the
@@ -238,6 +240,7 @@ impl AgentSessionPanel {
             remote_manager: None,
             terminal_focus: cx.focus_handle(),
             sending: false,
+            moving: None,
             task_states_requested: Default::default(),
             connection_generation,
         }
@@ -512,6 +515,65 @@ impl AgentSessionPanel {
             "Could not stop the agent",
             cx,
         );
+    }
+
+    /// Move the session to another machine: the daemon here stops the agent,
+    /// carries its branch, uncommitted changes and conversation to the
+    /// remote connection `to`, and the agent resumes there. This session is
+    /// closed once the other machine has it; on failure it resumes here.
+    fn move_to(&mut self, to: String, name: String, cx: &mut Context<Self>) {
+        if self.moving.is_some() {
+            return;
+        }
+        self.moving = Some(name.clone());
+        cx.notify();
+        let client = self.client.clone();
+        let daemon_id =
+            okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
+        crate::views::panels::toast::ToastManager::info(
+            format!("Moving the agent to {name}…"),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let result = smol::unblock(move || {
+                client.post_action(okena_core::api::ActionRequest::AgentHandover {
+                    project_id: daemon_id,
+                    to,
+                })
+            })
+            .await;
+            cx.update(|cx| {
+                match result {
+                    Ok(answer) => {
+                        let field = |k: &str| {
+                            answer
+                                .as_ref()
+                                .and_then(|a| a.get(k))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string()
+                        };
+                        crate::views::panels::toast::ToastManager::success(
+                            format!(
+                                "Moved to {name}: the agent continues on {} in {}",
+                                field("branch"),
+                                field("root")
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(error) => crate::views::panels::toast::ToastManager::error(
+                        format!("Could not move the agent to {name}: {error}"),
+                        cx,
+                    ),
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.moving = None;
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     /// Close the session: stop the agent and move it to the Agents history.

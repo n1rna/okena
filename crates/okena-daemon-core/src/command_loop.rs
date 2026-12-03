@@ -3047,6 +3047,24 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
+            // A handover runs git and HTTP for a while, and its last step
+            // comes back through this loop, so it is awaited off it.
+            RemoteCommand::Action(
+                action @ (ActionRequest::AgentHandover { .. }
+                | ActionRequest::AgentHandoverUpload { .. }
+                | ActionRequest::AgentHandoverReceive { .. }),
+            ) => {
+                runtime.spawn(async move {
+                    let result = crate::handover::handle(action).await;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // Talks to the AI proxy over its management socket (and may start
             // it), so it runs off the loop.
             RemoteCommand::Action(ActionRequest::AiProxy { request }) => {

@@ -19,6 +19,7 @@ pub mod extension;
 pub mod freeform;
 pub mod fs;
 pub mod git_poll;
+pub mod handover;
 pub mod harness;
 pub mod keys;
 pub mod knowledge;

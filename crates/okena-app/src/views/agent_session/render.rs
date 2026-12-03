@@ -576,6 +576,45 @@ impl AgentSessionPanel {
                                 ),
                         )
                     })
+                    // Only from this machine: the daemon here carries the
+                    // session, and it needs one that okena can resume.
+                    .when(
+                        !info.closed() && info.resumable && self.client.is_local_daemon(),
+                        |row| {
+                            let remotes = crate::views::host_route::connected_remotes(cx);
+                            row.children(remotes.into_iter().map(|(id, name)| {
+                                let moving = self.moving.is_some();
+                                let label = match &self.moving {
+                                    Some(to) if *to == name => format!("Moving to {name}…"),
+                                    _ => format!("Move to {name}"),
+                                };
+                                let tip = format!(
+                                    "Stop the agent here and continue it on {name}: its branch, \
+                                     uncommitted changes and conversation go along"
+                                );
+                                div()
+                                    .id(SharedString::from(format!("agent-panel-move-{id}")))
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                                    .text_size(ui_text_ms(cx))
+                                    .text_color(rgb(if moving { t.text_muted } else { t.text_secondary }))
+                                    .child(label)
+                                    .tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _window, cx| {
+                                            this.move_to(id.clone(), name.clone(), cx)
+                                        }),
+                                    )
+                            }))
+                        },
+                    )
                     .child(
                         div()
                             .id("agent-panel-delete")

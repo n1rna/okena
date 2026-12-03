@@ -2013,7 +2013,11 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::AiProxy { .. }
         | ActionRequest::AutomationsStatus
         | ActionRequest::AutomationsRun { .. }
-        | ActionRequest::AutomationsIntakeRun { .. }) => a,
+        | ActionRequest::AutomationsIntakeRun { .. }
+        | ActionRequest::AgentHandover { .. }
+        | ActionRequest::AgentHandoverUpload { .. }
+        | ActionRequest::AgentHandoverReceive { .. }
+        | ActionRequest::AgentHandoverAttach { .. }) => a,
     }
 }
 

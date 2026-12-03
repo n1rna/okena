@@ -1588,6 +1588,18 @@ pub fn cli_project_rename(project: &str, name: &str) -> i32 {
     })
 }
 
+/// `okena project handover <project> --to <connection>`
+pub fn cli_project_handover(project: &str, to: &str) -> i32 {
+    with_state_post(|state| {
+        let p = resolve::resolve_project(state, project)?;
+        Ok(serde_json::json!({
+            "action": "agent_handover",
+            "project_id": p.id,
+            "to": to,
+        }))
+    })
+}
+
 /// `okena project space <project> <space>`
 pub fn cli_project_space(project: &str, space: &str) -> i32 {
     with_state_post(|state| {

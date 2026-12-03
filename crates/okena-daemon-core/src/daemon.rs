@@ -811,6 +811,8 @@ impl DaemonCore {
                 agent_activity.clone(),
                 reactor.hook_monitor.clone(),
             ));
+            // Moving agent sessions between machines, run through the same bridge.
+            crate::handover::init(reactor.workspace.clone(), self_bridge.clone());
             // Track worktrees created outside Okena (a terminal, Claude Code).
             tokio::task::spawn_local(crate::worktree_discovery::run_worktree_discovery(
                 reactor.workspace.clone(),

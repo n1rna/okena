@@ -70,6 +70,7 @@ The two reactor trait families are what make the logic crates reactor-agnostic:
 | `worktree_close_watchdog.rs` | Watches pending worktree closes. |
 | `worktree_stale_sweep.rs` | Drops worktree projects whose checkout was deleted outside Okena and kills their terminals, as deleting the project does. |
 | `automations/` | The automations loop (`docs/reference/automations.md`): wakes each minute, fires scheduled and GitHub-triggered jobs, runs the Linear label intake and PR auto-approve, posts to Slack. Starts and tells agents through the self bridge (`agent_start_session`, `task_start_work`, `agent_send_instruction`); gh, Linear and Slack calls go to the blocking pool. Answers `Automations*` actions over a channel (`automations::ask`). State in `<profile>/automations_state.json`. |
+| `handover.rs` | Moving an agent session to another machine (`docs/reference/handover.md`), both ends: snapshot the checkout to a hidden ref and upload the Claude conversation over the remote API (`agent_handover`); take the upload, fetch the snapshot and settle the branch (`agent_handover_upload`/`_receive`), then the workspace step through the self bridge (`agent_handover_attach`). Set up by `init` in `daemon.rs`. |
 | `worktree_discovery.rs` | Adds worktrees created outside Okena, minus `worktree.auto_track_ignore` and ones the user untracked (`dismissed_worktree_paths`). |
 
 ## Patterns

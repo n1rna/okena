@@ -3033,6 +3033,41 @@ pub enum ActionRequest {
         dry_run: bool,
     },
 
+    // ── Handover (moving an agent session to another machine) ───────────
+    /// Move an agent session to the machine behind the remote connection
+    /// `to` (its name or id): stop its agent here, carry its checkout — the
+    /// branch and every uncommitted change — and its conversation over, and
+    /// resume the same conversation there. The session here is closed once
+    /// the other machine has it; on any failure the agent is resumed here.
+    /// Replies with the new session's id and directory on the other machine.
+    /// See `docs/reference/handover.md`.
+    AgentHandover {
+        project_id: String,
+        to: String,
+    },
+    /// Receiving side: one piece of a file of transfer `transfer`, base64.
+    /// `append` off starts the file over. `name` is relative.
+    AgentHandoverUpload {
+        transfer: String,
+        name: String,
+        data: String,
+        #[serde(default)]
+        append: bool,
+    },
+    /// Receiving side: take over the session the bundle describes, from the
+    /// files uploaded under its transfer.
+    AgentHandoverReceive {
+        bundle: crate::handover::HandoverBundle,
+    },
+    /// Receiving side, from the daemon itself once the snapshot is fetched:
+    /// cut the worktree of `branch` in `repo_project_id`, lay the snapshot
+    /// over it, place the conversation and start the session resuming it.
+    AgentHandoverAttach {
+        bundle: crate::handover::HandoverBundle,
+        repo_project_id: String,
+        branch: String,
+    },
+
     // ── Theme (app-scoped; handled at the remote bridge) ──────────────
     /// List built-in + custom themes, flagging the active one.
     GetThemes,

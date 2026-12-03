@@ -724,6 +724,16 @@ pub enum ProjectCmd {
         /// Project (id / name / path)
         project: String,
     },
+    /// Move an agent session to another machine (a remote connection, e.g.
+    /// your devbox): its branch, uncommitted changes and Claude conversation
+    /// go along, and the agent resumes there
+    Handover {
+        /// Agent session (id / name / path)
+        project: String,
+        /// Remote connection to move it to (name or id)
+        #[arg(long)]
+        to: String,
+    },
     /// Move an agent session, with the agents under it, to another space
     Space {
         /// Agent session (id / name / path)

@@ -84,6 +84,29 @@ pub(crate) fn host_name(connection_id: &str, cx: &App) -> String {
         .unwrap_or_else(|| connection_id.to_string())
 }
 
+/// The remote machines connected now, as (connection id, name): where a
+/// session on this machine can be moved to.
+pub(crate) fn connected_remotes(cx: &App) -> Vec<(String, String)> {
+    let Some(manager) = cx
+        .try_global::<HostRoutes>()
+        .and_then(|routes| routes.0.upgrade())
+    else {
+        return Vec::new();
+    };
+    let mut remotes: Vec<(String, String)> = manager
+        .read(cx)
+        .connections()
+        .into_iter()
+        .filter(|(config, status, _)| {
+            config.id != okena_transport::client::LOCAL_DAEMON_CONNECTION_ID
+                && matches!(status, okena_transport::client::ConnectionStatus::Connected)
+        })
+        .map(|(config, _, _)| (config.id.clone(), config.name.clone()))
+        .collect();
+    remotes.sort_by(|a, b| a.1.cmp(&b.1));
+    remotes
+}
+
 /// The client for `connection_id`: `local` itself when it is that
 /// connection, else one built from the connection manager.
 pub(crate) fn client_for_host(
