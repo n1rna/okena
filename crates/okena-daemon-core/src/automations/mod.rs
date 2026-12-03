@@ -18,6 +18,7 @@ pub mod integrations;
 mod intake;
 mod jobs;
 mod loops;
+mod orchestrator;
 mod slack;
 
 use std::path::PathBuf;
@@ -62,6 +63,16 @@ pub enum Request {
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
     LoopStatus(oneshot::Sender<serde_json::Value>),
+    /// A tool call from the agent in `terminal_id`, checked against the
+    /// orchestrator's mode.
+    OrchestratorTool {
+        terminal_id: String,
+        tool: String,
+        args: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    OrchestratorOpen(oneshot::Sender<Result<serde_json::Value, String>>),
+    OrchestratorStatus(oneshot::Sender<serde_json::Value>),
 }
 
 static REQUESTS: OnceLock<mpsc::UnboundedSender<Request>> = OnceLock::new();
@@ -238,6 +249,7 @@ impl Engine {
             chores::main_pull(self, &config).await;
         }
         loops::tick(self, &config).await;
+        self.deliver_wakes().await;
         self.save();
     }
 
@@ -288,6 +300,23 @@ impl Engine {
             Request::LoopStatus(reply) => {
                 let _ = reply.send(self.loop_status(&config));
             }
+            Request::OrchestratorTool {
+                terminal_id,
+                tool,
+                args,
+                reply,
+            } => {
+                let result = self
+                    .orchestrator_tool(&config, &terminal_id, &tool, &args)
+                    .await;
+                let _ = reply.send(result);
+            }
+            Request::OrchestratorOpen(reply) => {
+                let _ = reply.send(self.orchestrator_open(&config).await);
+            }
+            Request::OrchestratorStatus(reply) => {
+                let _ = reply.send(self.orchestrator_status(&config));
+            }
         }
     }
 
@@ -325,6 +354,7 @@ impl Engine {
             },
             "slack": { "configured": slack::configured(&config.slack) },
             "loops": self.loop_status(config),
+            "orchestrator": self.orchestrator_status(config),
         })
     }
 

@@ -2022,6 +2022,9 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::AutomationsSetSecret { .. }
         | ActionRequest::AutomationsIntegrations
         | ActionRequest::LoopStatus
+        | ActionRequest::OrchestratorTool { .. }
+        | ActionRequest::OrchestratorOpen
+        | ActionRequest::OrchestratorStatus
         | ActionRequest::AgentHandover { .. }
         | ActionRequest::AgentHandoverUpload { .. }
         | ActionRequest::AgentHandoverReceive { .. }

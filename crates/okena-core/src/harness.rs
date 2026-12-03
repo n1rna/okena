@@ -360,6 +360,10 @@ pub enum SessionBrief {
     /// Building an okena extension from a summary, started from the
     /// Extensions page. Briefed by the `extension-build` flow.
     ExtensionBuild,
+    /// This machine's orchestrator (`OrchestratorOpen`). Briefed by the
+    /// `orchestrator` flow, which also names the machine, the autonomy mode
+    /// and its projects.
+    Orchestrator,
 }
 
 impl SessionBrief {
@@ -368,6 +372,7 @@ impl SessionBrief {
     pub const fn flow_id(self) -> &'static str {
         match self {
             SessionBrief::ExtensionBuild => "extension-build",
+            SessionBrief::Orchestrator => "orchestrator",
         }
     }
 }
@@ -409,6 +414,8 @@ pub enum AgentPurpose {
     /// Started by an automation job (`settings.automations.jobs`), by its
     /// key.
     Automation { job: String },
+    /// This machine's orchestrator, started by `OrchestratorOpen`.
+    Orchestrator,
     /// Started by an action of an extension installed from git, about one of
     /// its items (a row's id) when it names one.
     Extension {
@@ -454,6 +461,7 @@ mod purpose_tests {
         for purpose in [
             AgentPurpose::Work,
             AgentPurpose::Refine,
+            AgentPurpose::Orchestrator,
             AgentPurpose::SpecEdit {
                 root: "store:plans".into(),
                 path: "openspec/specs/auth/spec.md".into(),

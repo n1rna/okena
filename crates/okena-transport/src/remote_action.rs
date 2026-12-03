@@ -73,6 +73,11 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::AutomationsIntegrations => ActionClientKind::LongMutation,
         // Setting a loop reads its PR and may arm auto-merge through `gh`.
         ActionRequest::LoopSet { .. } => ActionClientKind::LongMutation,
+        // Answered by the automations loop, which may be in the middle of
+        // its minute; a tool call may start a session or cut a worktree.
+        ActionRequest::OrchestratorTool { .. }
+        | ActionRequest::OrchestratorOpen
+        | ActionRequest::OrchestratorStatus => ActionClientKind::LongMutation,
         // A handover pushes and fetches a snapshot of the checkout and cuts a
         // worktree on the other machine, hooks and all.
         ActionRequest::AgentHandover { .. }

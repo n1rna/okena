@@ -3023,7 +3023,10 @@ pub async fn daemon_command_loop(
                 | ActionRequest::AutomationsIntakeRun { .. }
                 | ActionRequest::AutomationsApproveRun { .. }
                 | ActionRequest::LoopSet { .. }
-                | ActionRequest::LoopStatus),
+                | ActionRequest::LoopStatus
+                | ActionRequest::OrchestratorTool { .. }
+                | ActionRequest::OrchestratorOpen
+                | ActionRequest::OrchestratorStatus),
             ) => {
                 runtime.spawn(async move {
                     use crate::automations::{Request, ask};
@@ -3054,6 +3057,22 @@ pub async fn daemon_command_loop(
                             .and_then(|r| r)
                         }
                         ActionRequest::LoopStatus => ask(Request::LoopStatus).await,
+                        ActionRequest::OrchestratorTool {
+                            terminal_id,
+                            tool,
+                            args,
+                        } => ask(|reply| Request::OrchestratorTool {
+                            terminal_id,
+                            tool,
+                            args,
+                            reply,
+                        })
+                        .await
+                        .and_then(|r| r),
+                        ActionRequest::OrchestratorOpen => {
+                            ask(Request::OrchestratorOpen).await.and_then(|r| r)
+                        }
+                        ActionRequest::OrchestratorStatus => ask(Request::OrchestratorStatus).await,
                         _ => unreachable!(),
                     };
                     if let Some(reply) = reply {

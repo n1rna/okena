@@ -3063,6 +3063,28 @@ pub enum ActionRequest {
     /// Every loop: running ones, then the newest that ended.
     LoopStatus,
 
+    // ── Orchestrator (handled by the daemon's automations loop) ─────────
+    /// A tool of okena's MCP for steering sessions (`okena_list_sessions`,
+    /// `okena_message_session`, …), called by the agent running in
+    /// `terminal_id`. `tool` is its name with or without `okena_`. The daemon
+    /// checks the caller against `automations.orchestrator.mode` before it
+    /// does anything: the orchestrator session gets what its mode allows,
+    /// every other session only the read tools. A refusal is an error that
+    /// names the mode the tool needs. See
+    /// `docs/reference/automations.md#orchestrator`.
+    OrchestratorTool {
+        terminal_id: String,
+        tool: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Start this machine's orchestrator session, or hand back the one that
+    /// is open. Replies `{project_id, started}`.
+    OrchestratorOpen,
+    /// The orchestrator: whether it is on, its mode, its session and how that
+    /// session is doing, and the wakes sessions have set.
+    OrchestratorStatus,
+
     // ── Handover (moving an agent session to another machine) ───────────
     /// Move an agent session to the machine behind the remote connection
     /// `to` (its name or id): stop its agent here, carry its checkout — the

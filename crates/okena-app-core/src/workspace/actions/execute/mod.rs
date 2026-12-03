@@ -1323,7 +1323,10 @@ pub fn execute_action(
         | ActionRequest::AutomationsSetSecret { .. }
         | ActionRequest::AutomationsIntegrations
         | ActionRequest::LoopSet { .. }
-        | ActionRequest::LoopStatus => {
+        | ActionRequest::LoopStatus
+        | ActionRequest::OrchestratorTool { .. }
+        | ActionRequest::OrchestratorOpen
+        | ActionRequest::OrchestratorStatus => {
             ActionResult::Err("automations are handled by the daemon".to_string())
         }
         ActionRequest::AgentHandover { .. }

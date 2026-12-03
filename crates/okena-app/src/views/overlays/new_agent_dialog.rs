@@ -55,6 +55,14 @@ fn goal_field(brief: Option<SessionBrief>) -> GoalField {
                    agent asks. The brief already tells it how an okena extension is built.",
             required: false,
         },
+        // Opened from the sidebar, never from this dialog; listed so the
+        // match stays exhaustive.
+        Some(SessionBrief::Orchestrator) => GoalField {
+            label: "Note",
+            placeholder: "",
+            hint: "Anything the orchestrator should know from the start. Optional.",
+            required: false,
+        },
     }
 }
 

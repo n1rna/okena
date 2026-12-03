@@ -3520,14 +3520,25 @@ pub(super) fn start_custom_session(
     let install = super::agent_context::install(&command, &context_items);
     let prompts = briefs::prompt_roots(&ws.data.projects, settings);
     let flow = session_flow(brief);
-    let opening = custom_brief(
-        flow,
-        &goal,
-        &context,
-        &context_items,
-        install.loaded(),
-        &prompts,
-    );
+    let opening = if flow == Flow::Orchestrator {
+        orchestrator_brief(
+            ws,
+            settings,
+            &goal,
+            &context_items,
+            install.loaded(),
+            &prompts,
+        )
+    } else {
+        custom_brief(
+            flow,
+            &goal,
+            &context,
+            &context_items,
+            install.loaded(),
+            &prompts,
+        )
+    };
     // A client that briefed the agent itself — break-down, refine, draft a
     // task — resolved that brief's model and sends it as the pick.
     let model = briefs::launch_model(flow, &prompts, model);
@@ -3619,6 +3630,7 @@ fn session_label(name: &str, goal: &str, brief: Option<SessionBrief>) -> String 
     {
         return match brief {
             SessionBrief::ExtensionBuild => "extension".to_string(),
+            SessionBrief::Orchestrator => "Orchestrator".to_string(),
         };
     }
     let mut label: String = goal
@@ -3643,7 +3655,44 @@ pub(super) fn session_flow(brief: Option<SessionBrief>) -> Flow {
     match brief {
         None => Flow::AgentSession,
         Some(SessionBrief::ExtensionBuild) => Flow::ExtensionBuild,
+        Some(SessionBrief::Orchestrator) => Flow::Orchestrator,
     }
+}
+
+/// The opening prompt for this machine's orchestrator.
+///
+/// Apart from [`custom_brief`] because its flow names things no other
+/// session is told: the machine, the autonomy mode the daemon will hold it
+/// to, and every project here rather than the ones it was pointed at.
+fn orchestrator_brief(
+    ws: &Workspace,
+    settings: &AppSettings,
+    goal: &str,
+    context_items: &[okena_core::context::ContextItem],
+    loaded: bool,
+    prompts: &PromptRoots,
+) -> String {
+    let mode = settings.automations.orchestrator.mode;
+    let projects: Vec<String> = ws
+        .data
+        .projects
+        .iter()
+        .filter(|p| !p.is_any_agent_session() && p.worktree_info.is_none())
+        .map(|p| format!("- {}: {}", p.name, p.path))
+        .collect();
+    let mut vars = Vars::new();
+    vars.insert("machine", okena_core::handover::machine_name());
+    vars.insert("mode", mode.id().to_string());
+    vars.insert("mode_rule", format!("{}.", mode.rule()));
+    vars.insert("projects", projects.join("\n"));
+    vars.insert("summary", briefs::block(goal));
+    vars.insert(
+        "context",
+        briefs::context_block(context_items, loaded, prompts),
+    );
+    briefs::build(Flow::Orchestrator, prompts, &vars)
+        .rendered
+        .text
 }
 
 /// The opening prompt for a custom session.
@@ -4610,8 +4659,11 @@ mod delete_workspace_tests {
 
 #[cfg(test)]
 mod custom_session_tests {
-    use super::{custom_brief, resolve_session_root, session_flow, session_label};
+    use super::{
+        custom_brief, orchestrator_brief, resolve_session_root, session_flow, session_label,
+    };
     use crate::workspace::persistence::AppSettings;
+    use crate::workspace::state::{WindowState, Workspace, WorkspaceData};
     use okena_core::harness::SessionBrief;
     use okena_knowledge::prompts::Flow;
 
@@ -4714,6 +4766,41 @@ mod custom_session_tests {
         );
         assert!(b.starts_with("Do the thing"));
         assert!(b.contains("/p/okena"), "the path is what disambiguates");
+    }
+
+    #[test]
+    fn the_orchestrator_is_briefed_with_its_mode_and_every_project() {
+        assert_eq!(
+            session_flow(Some(SessionBrief::Orchestrator)),
+            Flow::Orchestrator
+        );
+        assert_eq!(
+            session_label("", "", Some(SessionBrief::Orchestrator)),
+            "Orchestrator"
+        );
+        let ws = Workspace::new(WorkspaceData {
+            dismissed_worktree_paths: Vec::new(),
+            version: 1,
+            projects: vec![
+                serde_json::from_value(
+                    serde_json::json!({ "id": "a", "name": "nance", "path": "/p/nance" }),
+                )
+                .unwrap(),
+            ],
+            project_order: vec!["a".into()],
+            service_panel_heights: Default::default(),
+            hook_panel_heights: Default::default(),
+            folders: Vec::new(),
+            main_window: WindowState::default(),
+            extra_windows: Vec::new(),
+            agent_session_history: Default::default(),
+        });
+        let mut settings = AppSettings::default();
+        settings.automations.orchestrator.mode = okena_automations::orchestrator::Mode::Nudge;
+        let b = orchestrator_brief(&ws, &settings, "", &[], false, &Vec::new());
+        assert!(b.contains("**nudge**"), "{b}");
+        assert!(b.contains("- nance: /p/nance"), "{b}");
+        assert!(b.contains("okena_wake_me"), "{b}");
     }
 
     #[test]
