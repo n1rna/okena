@@ -2842,6 +2842,7 @@ mod tests {
         "harness",
         "harness_files",
         "extension_settings",
+        "automations",
     ];
 
     #[test]
