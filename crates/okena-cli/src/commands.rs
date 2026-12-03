@@ -55,7 +55,7 @@ pub fn cli_pair() -> i32 {
     0
 }
 
-pub fn cli_health(json_mode: bool) -> i32 {
+pub fn cli_health(json_mode: bool, port_only: bool) -> i32 {
     let server = match discover_server() {
         Ok(v) => v,
         Err(e) => {
@@ -91,7 +91,9 @@ pub fn cli_health(json_mode: bool) -> i32 {
         }
     };
 
-    if json_mode {
+    if port_only {
+        println!("{}", server.port);
+    } else if json_mode {
         println!("{body}");
     } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
         // tab-separated: status version uptime

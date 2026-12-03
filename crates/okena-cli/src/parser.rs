@@ -38,6 +38,9 @@ pub enum Command {
         /// Output JSON instead of the default plain text
         #[arg(long)]
         json: bool,
+        /// Print only the port the server listens on, once it answers
+        #[arg(long, conflicts_with = "json")]
+        port: bool,
     },
     /// Print raw workspace state (JSON)
     State,
@@ -95,6 +98,11 @@ pub enum Command {
         /// Output the raw `GET /v1/usage` JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Machines joined over SSH: join a Linux box, list them, forget one
+    Machine {
+        #[command(subcommand)]
+        cmd: MachineCmd,
     },
     /// The AI proxy's Claude account pool
     Ai {
@@ -594,6 +602,43 @@ pub enum SkillCmd {
         /// Install into the current project: ./.claude/skills/okena
         #[arg(long, conflicts_with = "user")]
         project: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum MachineCmd {
+    /// Join a Linux box you can `ssh` to: okena installs and runs its daemon
+    /// there, tunnels to it and pairs, and the box becomes a remote
+    /// connection. Prints each step's progress; exits 0 once paired.
+    Join {
+        /// What `ssh` takes: `user@host` or an `~/.ssh/config` alias
+        destination: String,
+        /// The connection's name (default: the host)
+        #[arg(long)]
+        name: Option<String>,
+        /// The repository okena is built from on the box (default:
+        /// `settings.machines.repo_url`, else okena's own)
+        #[arg(long)]
+        repo_url: Option<String>,
+        /// Print the final job as JSON instead of progress lines
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the machines joined over SSH and their tunnels
+    ///
+    /// One tab-separated line per machine: name, destination, how it is
+    /// reached (`tunnel` or `direct`), host:port here, the daemon's port
+    /// there, and the tunnel's state.
+    Ls {
+        /// Output a JSON array instead
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a machine: stop its tunnel and drop its connection. The daemon
+    /// keeps running on the box.
+    Rm {
+        /// Its name or connection id
+        name: String,
     },
 }
 
