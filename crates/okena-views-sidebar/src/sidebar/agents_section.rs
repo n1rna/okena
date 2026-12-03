@@ -252,6 +252,66 @@ impl Sidebar {
             .unwrap_or(&row.info.id)
     }
 
+    /// Which machine runs the agent: a laptop for this one, a server and the
+    /// connection's name for a remote one. Nothing while there is no remote
+    /// connection, when every agent is this machine's anyway.
+    fn render_agent_machine(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let local_id = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+        let connections = self.remote_connection_snapshots(cx);
+        if !connections.iter().any(|c| c.config.id != local_id) {
+            return None;
+        }
+        let connection = self
+            .workspace
+            .read(cx)
+            .project(id)
+            .and_then(|p| p.connection_id.clone())
+            .filter(|c| c != local_id);
+        let t = theme(cx);
+        let (icon, label, color, tip) = match connection {
+            None => (
+                "icons/laptop.svg",
+                None,
+                t.text_muted,
+                "Runs on this machine".to_string(),
+            ),
+            Some(conn) => {
+                let name = connections
+                    .iter()
+                    .find(|c| c.config.id == conn)
+                    .map(|c| c.config.name.clone())
+                    .unwrap_or(conn);
+                (
+                    "icons/server.svg",
+                    Some(name.clone()),
+                    t.term_cyan,
+                    format!("Runs on {name}"),
+                )
+            }
+        };
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("agent-machine-{id}")))
+                .flex_shrink_0()
+                .max_w(px(110.0))
+                .items_center()
+                .gap(px(3.0))
+                .text_color(rgb(color))
+                .child(svg().path(icon).flex_shrink_0().size(px(12.0)).text_color(rgb(color)))
+                .children(label.map(|name| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui_text_ms(cx))
+                        .child(name)
+                }))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    }
+
     /// One agent as a card: kind, name and state, then what it last said.
     ///
     /// The agent's own status line is the body because it is the most useful
@@ -354,6 +414,7 @@ impl Sidebar {
                             .text_color(rgb(kind_color))
                             .child(role.badge()),
                     )
+                    .children(self.render_agent_machine(&id, cx))
                     .child(if renaming {
                         // Renamed in place, like a project row: a session's
                         // name is the user's, and the list is where it is read.
