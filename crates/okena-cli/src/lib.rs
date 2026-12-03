@@ -633,25 +633,32 @@ fn discover_server() -> Result<DiscoveredServer, String> {
 
 /// Ensure we have a valid token, auto-registering if needed.
 /// Returns the bearer token string.
+///
+/// A new token is minted only when there is none or the server refused the
+/// one we have. A server that is down or unreachable says nothing about the
+/// token, and minting one per attempt would fill the server's token list
+/// (it keeps 64) and evict the oldest, which is a paired device's.
 pub(crate) fn ensure_token() -> Result<String, String> {
-    // Try existing token
     if let Some(config) = load_cli_config() {
-        // Quick validation: try an authenticated request
-        if let Ok(server) = discover_server()
-            && let Ok((client, url)) = server.client_and_url("/v1/tokens")
-            && let Ok(resp) = client
-                .get(&url)
-                .header("Authorization", format!("Bearer {}", config.token))
-                .timeout(std::time::Duration::from_secs(5))
-                .send()
-            && resp.status().is_success()
-        {
+        let server = discover_server()?;
+        let (client, url) = server.client_and_url("/v1/tokens")?;
+        let resp = client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", config.token))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .map_err(|e| format!("Okena is not answering: {e}"))?;
+        if !token_refused(resp.status().as_u16()) {
             return Ok(config.token);
         }
     }
-
-    // Token missing or invalid — register
     register::register()
+}
+
+/// Whether a status means the token itself was refused, rather than the
+/// server failing to answer.
+fn token_refused(status: u16) -> bool {
+    status == 401 || status == 403
 }
 
 fn api_get(path: &str, token: &str) -> Result<String, String> {
@@ -844,5 +851,17 @@ mod gate_tests {
         assert!(is_subcommand("help"));
         assert!(is_subcommand("ls"));
         assert!(!is_subcommand("src"));
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    #[test]
+    fn only_a_refusal_mints_a_new_token() {
+        assert!(super::token_refused(401));
+        assert!(super::token_refused(403));
+        assert!(!super::token_refused(200));
+        assert!(!super::token_refused(500));
+        assert!(!super::token_refused(503));
     }
 }
