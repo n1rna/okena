@@ -277,7 +277,7 @@ restart.
     "mode": "act",            // observe | nudge | act
     "model": "fable",         // optional; else the agent CLI's default
     "agent_command": null,    // optional; else harness.agent_command
-    "project": ""             // where its session runs; empty: the first project that is not a worktree
+    "project": ""             // where its session runs; empty: the first git checkout that is not a worktree or the home folder
   }
 }
 ```

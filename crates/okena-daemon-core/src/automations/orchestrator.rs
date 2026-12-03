@@ -182,9 +182,21 @@ impl Engine {
         }
         let (home_id, home_path) = if oc.project.trim().is_empty() {
             let ws = self.workspace.lock();
-            ws.projects()
+            let candidates: Vec<_> = ws
+                .projects()
                 .iter()
-                .find(|p| !p.is_any_agent_session() && p.worktree_info.is_none())
+                .filter(|p| !p.is_any_agent_session() && p.worktree_info.is_none())
+                .collect();
+            // A git checkout first: the home folder (a box's "Default" project) makes
+            // Claude ask to trust it on every start, and nobody is there to answer.
+            let home = std::env::var("HOME").ok();
+            candidates
+                .iter()
+                .find(|p| {
+                    home.as_deref() != Some(p.path.trim_end_matches('/'))
+                        && std::path::Path::new(&p.path).join(".git").exists()
+                })
+                .or_else(|| candidates.first())
                 .map(|p| (p.id.clone(), p.path.clone()))
                 .ok_or("there is no project on this machine for the orchestrator to run in")?
         } else {
