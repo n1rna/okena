@@ -26,6 +26,7 @@ pub mod knowledge;
 pub mod knowledge_order;
 pub mod latency_probe;
 pub mod library;
+pub mod machines;
 #[cfg(windows)]
 pub mod owner_only;
 pub mod process;

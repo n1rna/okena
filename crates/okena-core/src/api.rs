@@ -3120,6 +3120,35 @@ pub enum ActionRequest {
     AiProxy {
         request: crate::ai_proxy::AiProxyCommand,
     },
+
+    // ── Machines over SSH (handled by the daemon's `machines` module) ───
+    /// Join a Linux box over SSH: probe it, install `okena-daemon` there (or
+    /// keep an install of the same commit), run it, tunnel to it and pair.
+    /// `destination` is what `ssh` takes (`user@host` or a config alias);
+    /// `name` names the connection (default: the host); `repo_url` is the
+    /// repository built from (default: `settings.machines.repo_url`).
+    /// Replies `{"job": id}` at once; follow it with `MachineJoinStatus`.
+    /// See `docs/reference/remote.md` § Machines over SSH.
+    MachineJoin {
+        destination: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo_url: Option<String>,
+    },
+    /// A join's steps, their state and log lines
+    /// ([`crate::machines::MachineJob`]).
+    MachineJoinStatus {
+        job: String,
+    },
+    /// The machines joined over SSH and their tunnels
+    /// ([`crate::machines::MachineInfo`] list).
+    MachineList,
+    /// Forget a machine joined over SSH (name or connection id): stop its
+    /// tunnel and drop its connection. Its daemon keeps running on the box.
+    MachineRemove {
+        name: String,
+    },
 }
 
 impl ActionRequest {

@@ -1197,6 +1197,14 @@ pub struct AppSettings {
     #[serde(default)]
     pub automations: okena_automations::AutomationsConfig,
 
+    /// Joining machines over SSH (`docs/reference/remote.md` § Machines over
+    /// SSH): the repository okena is built from on the box.
+    #[serde(
+        default,
+        skip_serializing_if = "okena_core::machines::MachinesSettings::is_default"
+    )]
+    pub machines: okena_core::machines::MachinesSettings,
+
     /// Saved remote connections for the client feature
     #[serde(default)]
     pub remote_connections: Vec<RemoteConnectionConfig>,
@@ -1393,6 +1401,7 @@ impl Default for AppSettings {
             github_enterprise_hosts: Vec::new(),
             gh_path: None,
             automations: Default::default(),
+            machines: Default::default(),
             status_board: StatusBoardSettings::default(),
             show_focused_border: default_show_focused_border(),
             whats_new_seen_version: None,

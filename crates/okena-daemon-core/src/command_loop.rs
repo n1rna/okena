@@ -3071,6 +3071,25 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
+            // A join runs `ssh` for minutes; the rest read settings and the
+            // tunnels. All off the loop.
+            RemoteCommand::Action(
+                action @ (ActionRequest::MachineJoin { .. }
+                | ActionRequest::MachineJoinStatus { .. }
+                | ActionRequest::MachineList
+                | ActionRequest::MachineRemove { .. }),
+            ) => {
+                runtime.spawn(async move {
+                    let result = crate::machines::handle(action).await;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // Talks to the AI proxy over its management socket (and may start
             // it), so it runs off the loop.
             RemoteCommand::Action(ActionRequest::AiProxy { request }) => {

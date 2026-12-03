@@ -2018,7 +2018,11 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::AgentHandover { .. }
         | ActionRequest::AgentHandoverUpload { .. }
         | ActionRequest::AgentHandoverReceive { .. }
-        | ActionRequest::AgentHandoverAttach { .. }) => a,
+        | ActionRequest::AgentHandoverAttach { .. }
+        | ActionRequest::MachineJoin { .. }
+        | ActionRequest::MachineJoinStatus { .. }
+        | ActionRequest::MachineList
+        | ActionRequest::MachineRemove { .. }) => a,
     }
 }
 

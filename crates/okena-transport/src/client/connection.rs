@@ -3130,6 +3130,7 @@ mod tests {
             tls: false,
             pinned_cert_sha256: None,
             local_endpoint,
+            ssh: None,
         }
     }
 

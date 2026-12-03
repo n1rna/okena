@@ -229,6 +229,7 @@ pub(super) mod tests {
                 tls: false,
                 pinned_cert_sha256: None,
                 local_endpoint: None,
+                ssh: None,
             };
             let ctx = PaneContext {
                 client: okena_transport::remote_action::RemoteActionClient::new(config, "t".into()),
