@@ -175,6 +175,8 @@ pub struct AgentSessionPanel {
     sending: bool,
     /// The machine a move is on its way to, so it is not sent twice.
     moving: Option<String>,
+    /// A loop change on its way, so a double click does not send it twice.
+    looping: bool,
     /// When this panel last asked for each filed task's state, answered or
     /// still on the way. A task is asked about again only once that is older
     /// than [`crate::views::known_tasks::STATE_STALE_AFTER`], however often the
@@ -241,6 +243,7 @@ impl AgentSessionPanel {
             terminal_focus: cx.focus_handle(),
             sending: false,
             moving: None,
+            looping: false,
             task_states_requested: Default::default(),
             connection_generation,
         }
@@ -569,6 +572,41 @@ impl AgentSessionPanel {
                 }
                 let _ = this.update(cx, |this, cx| {
                     this.moving = None;
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Loop the session toward `goal` (empty: the configured default), or
+    /// stop its loop (`None`). The daemon's supervisor does the rest.
+    fn set_loop(&mut self, goal: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.looping {
+            return;
+        }
+        self.looping = true;
+        cx.notify();
+        let client = self.client.clone();
+        let daemon_id =
+            okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
+        cx.spawn(async move |this, cx| {
+            let result = smol::unblock(move || {
+                client.post_action(okena_core::api::ActionRequest::LoopSet {
+                    project_id: daemon_id,
+                    goal: goal.map(str::to_string),
+                })
+            })
+            .await;
+            cx.update(|cx| {
+                if let Err(error) = result {
+                    crate::views::panels::toast::ToastManager::error(
+                        format!("Could not change the loop: {error}"),
+                        cx,
+                    );
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.looping = false;
                     cx.notify();
                 });
             });
