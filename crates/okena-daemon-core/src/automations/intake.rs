@@ -247,7 +247,7 @@ async fn start(
     match engine.action(action).await {
         Ok(reply) => {
             let reply = reply.unwrap_or_default();
-            entry.session = reply["agent_session"].as_str().map(str::to_string);
+            entry.session = started_session(&reply);
             entry.branch = reply["branch"].as_str().unwrap_or_default().to_string();
             entry.status = EntryStatus::Running;
             if let Some(e) = engine
@@ -508,3 +508,25 @@ fn put(engine: &mut Engine, entry: IntakeEntry) {
         None => engine.state.intake.push(entry),
     }
 }
+
+/// The session a `task_start_work` reply says it started:
+/// `agent_session.project_id`.
+fn started_session(reply: &serde_json::Value) -> Option<String> {
+    reply["agent_session"]["project_id"]
+        .as_str()
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod started_tests {
+    #[test]
+    fn the_session_is_read_from_the_start_reply() {
+        let reply = serde_json::json!({
+            "branch": "chore/nan-1-x",
+            "agent_session": { "project_id": "s1", "name": "NAN-1", "root": "/w" },
+        });
+        assert_eq!(super::started_session(&reply).as_deref(), Some("s1"));
+        assert_eq!(super::started_session(&serde_json::json!({})), None);
+    }
+}
+
