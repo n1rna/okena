@@ -810,6 +810,8 @@ impl DaemonCore {
                 self_bridge.clone(),
                 agent_activity.clone(),
                 reactor.hook_monitor.clone(),
+                reactor.workspace_tick.clone(),
+                reactor.hook_runner.clone(),
             ));
             // Moving agent sessions between machines, run through the same bridge.
             crate::handover::init(reactor.workspace.clone(), self_bridge.clone());

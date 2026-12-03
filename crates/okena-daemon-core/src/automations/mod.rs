@@ -15,6 +15,7 @@ mod approve;
 mod gh;
 mod intake;
 mod jobs;
+mod loops;
 mod slack;
 
 use std::path::PathBuf;
@@ -25,14 +26,15 @@ use okena_automations::state::AutomationsState;
 use okena_automations::{AutomationsConfig, SlackConfig};
 use okena_core::agent_activity::AgentActivity;
 use okena_core::api::{ActionRequest, CommandResult};
-use okena_hooks::HookMonitor;
+use okena_hooks::{HookMonitor, HookRunner};
 use okena_remote_server::bridge::{BridgeMessage, BridgeSender, RemoteCommand};
 use okena_workspace::persistence::AppSettings;
 use okena_workspace::state::Workspace;
 use parking_lot::Mutex;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agent_activity::AgentActivityTracker;
+use crate::workspace_cx::DaemonWorkspaceCx;
 
 const STATE_FILE: &str = "automations_state.json";
 
@@ -51,6 +53,13 @@ pub enum Request {
         dry_run: bool,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
+    /// Loop a session toward `goal` (empty: the default), or stop (`None`).
+    LoopSet {
+        project_id: String,
+        goal: Option<String>,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    LoopStatus(oneshot::Sender<serde_json::Value>),
 }
 
 static REQUESTS: OnceLock<mpsc::UnboundedSender<Request>> = OnceLock::new();
@@ -75,6 +84,9 @@ pub struct Engine {
     pub bridge: BridgeSender,
     pub activity: Arc<AgentActivityTracker>,
     pub hook_monitor: Option<HookMonitor>,
+    /// For writing a loop's summary onto its session and telling clients.
+    workspace_tick: watch::Sender<u64>,
+    hook_runner: Option<HookRunner>,
     pub state: AutomationsState,
     state_path: Option<PathBuf>,
     /// The last intake round, unix seconds.
@@ -123,6 +135,8 @@ pub async fn run_automations(
     bridge: BridgeSender,
     activity: Arc<AgentActivityTracker>,
     hook_monitor: Option<HookMonitor>,
+    workspace_tick: watch::Sender<u64>,
+    hook_runner: Option<HookRunner>,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     if REQUESTS.set(tx).is_err() {
@@ -140,6 +154,8 @@ pub async fn run_automations(
         bridge,
         activity,
         hook_monitor,
+        workspace_tick,
+        hook_runner,
         state,
         state_path,
         intake_at: 0,
@@ -210,6 +226,7 @@ impl Engine {
             self.approve_at = now;
             self.last_approve = Some(approve::pass(self, &config, false).await);
         }
+        loops::tick(self, &config).await;
         self.save();
     }
 
@@ -245,6 +262,20 @@ impl Engine {
                     Some(e) => Err(e.to_string()),
                     None => Ok(summary),
                 });
+            }
+            Request::LoopSet {
+                project_id,
+                goal,
+                reply,
+            } => {
+                let result = self
+                    .set_loop(&config, &project_id, goal.as_deref(), None)
+                    .await;
+                self.save();
+                let _ = reply.send(result);
+            }
+            Request::LoopStatus(reply) => {
+                let _ = reply.send(self.loop_status(&config));
             }
         }
     }
@@ -282,6 +313,7 @@ impl Engine {
                 "last_pass": self.last_approve,
             },
             "slack": { "configured": slack::configured(&config.slack) },
+            "loops": self.loop_status(config),
         })
     }
 
@@ -376,6 +408,26 @@ impl Engine {
                 })
             })
             .collect()
+    }
+
+    /// Show `summary` on `session`'s card; tell clients only when it changed.
+    pub fn set_session_loop(
+        &self,
+        session: &str,
+        summary: Option<okena_core::agent_loop::AgentLoop>,
+    ) {
+        let mut ws = self.workspace.lock();
+        let Some(p) = ws.data.projects.iter_mut().find(|p| p.id == session) else {
+            return;
+        };
+        let agent = p.agent.get_or_insert_with(Default::default);
+        if agent.looped == summary {
+            return;
+        }
+        agent.looped = summary;
+        let mut cx =
+            DaemonWorkspaceCx::new(&self.workspace_tick, &self.hook_runner, &self.hook_monitor);
+        ws.notify_data(&mut cx);
     }
 
     /// A toast on every connected client.

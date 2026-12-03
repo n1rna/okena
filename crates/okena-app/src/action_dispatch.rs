@@ -1313,6 +1313,10 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
                 text,
             }
         }
+        ActionRequest::LoopSet { project_id, goal } => ActionRequest::LoopSet {
+            project_id: s(&project_id),
+            goal,
+        },
         ActionRequest::AgentHookEvent {
             terminal_id,
             event,
@@ -2015,6 +2019,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::AutomationsRun { .. }
         | ActionRequest::AutomationsIntakeRun { .. }
         | ActionRequest::AutomationsApproveRun { .. }
+        | ActionRequest::LoopStatus
         | ActionRequest::AgentHandover { .. }
         | ActionRequest::AgentHandoverUpload { .. }
         | ActionRequest::AgentHandoverReceive { .. }

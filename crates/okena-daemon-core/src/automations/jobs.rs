@@ -262,7 +262,20 @@ pub async fn fire(
                     s.sessions.push(session.clone());
                     s.append_count = 0;
                     s.pending = None;
-                    record(engine, job, RunStatus::Launched, Some(session), detail);
+                    record(
+                        engine,
+                        job,
+                        RunStatus::Launched,
+                        Some(session.clone()),
+                        detail,
+                    );
+                    if let Some(goal) = job.loop_goal
+                        && let Err(e) = engine
+                            .set_loop(config, &session, Some(goal.label()), None)
+                            .await
+                    {
+                        log::warn!("[automations] {}: looping {session}: {e}", job.name);
+                    }
                     if job.notify && config.slack.events.job_started {
                         engine.slack(
                             &config.slack,

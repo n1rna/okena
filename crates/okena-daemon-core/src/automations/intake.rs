@@ -266,6 +266,18 @@ async fn start(
                 *e = entry.clone();
             }
             engine.save();
+            if let (Some(goal), Some(session)) = (trigger.loop_goal, &entry.session) {
+                let hint = okena_automations::loops::BranchRef {
+                    repo_path: entry.repo.clone(),
+                    branch: entry.branch.clone(),
+                };
+                if let Err(e) = engine
+                    .set_loop(config, session, Some(goal.label()), Some(hint))
+                    .await
+                {
+                    log::warn!("[automations] intake: looping {}: {e}", entry.identifier);
+                }
+            }
             let comment = intake::pickup_comment(
                 &engine.host(),
                 &label,

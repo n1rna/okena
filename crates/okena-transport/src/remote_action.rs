@@ -69,6 +69,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::AutomationsRun { .. }
         | ActionRequest::AutomationsIntakeRun { .. }
         | ActionRequest::AutomationsApproveRun { .. } => ActionClientKind::LongMutation,
+        // Setting a loop reads its PR and may arm auto-merge through `gh`.
+        ActionRequest::LoopSet { .. } => ActionClientKind::LongMutation,
         // A handover pushes and fetches a snapshot of the checkout and cuts a
         // worktree on the other machine, hooks and all.
         ActionRequest::AgentHandover { .. }
