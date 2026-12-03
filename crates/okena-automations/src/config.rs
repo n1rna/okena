@@ -266,6 +266,10 @@ pub struct IntakeConfig {
     pub max_concurrent: usize,
     /// Trigger labels, by name after the prefix.
     pub triggers: Vec<IntakeTrigger>,
+    /// What a `model:<name>` label runs, where `<name>` is not the model's
+    /// own name for the agent CLI: `{"opus-5": "opus"}`. A name that is not
+    /// here and reads as a family and a version (`sonnet-5`) runs the family.
+    pub model_aliases: BTreeMap<String, String>,
 }
 
 impl Default for IntakeConfig {
@@ -283,11 +287,32 @@ impl Default for IntakeConfig {
                 name: "build".into(),
                 ..IntakeTrigger::default()
             }],
+            model_aliases: BTreeMap::new(),
         }
     }
 }
 
 impl IntakeConfig {
+    /// The model to run for a `model:<name>` label's `name`.
+    pub fn cli_model(&self, name: &str) -> String {
+        let name = name.trim();
+        if let Some((_, to)) = self
+            .model_aliases
+            .iter()
+            .find(|(from, _)| from.eq_ignore_ascii_case(name))
+        {
+            return to.clone();
+        }
+        let lower = name.to_ascii_lowercase();
+        if let Some((family, version)) = lower.split_once('-')
+            && ["opus", "sonnet", "haiku", "fable"].contains(&family)
+            && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
+            return family.to_string();
+        }
+        name.to_string()
+    }
+
     pub fn label(&self, name: &str) -> String {
         format!("{}:{name}", self.label_prefix)
     }
@@ -374,6 +399,18 @@ pub fn slug(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_model_label_names_the_model_the_cli_knows() {
+        let mut c = super::IntakeConfig::default();
+        assert_eq!(c.cli_model("opus-5"), "opus");
+        assert_eq!(c.cli_model("Sonnet-5"), "sonnet");
+        assert_eq!(c.cli_model("fable-5.1"), "fable");
+        assert_eq!(c.cli_model("claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(c.cli_model("opus"), "opus");
+        c.model_aliases.insert("fable-5.1".into(), "claude-fable-5-1".into());
+        assert_eq!(c.cli_model("FABLE-5.1"), "claude-fable-5-1");
+    }
+
     use super::*;
 
     #[test]

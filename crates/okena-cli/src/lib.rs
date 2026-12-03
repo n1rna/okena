@@ -403,6 +403,7 @@ fn dispatch(cli: Cli) -> i32 {
             AutomationsCmd::Status { json } => commands::cli_automations_status(json),
             AutomationsCmd::Run { job } => commands::cli_automations_run(&job),
             AutomationsCmd::Intake { dry_run } => commands::cli_automations_intake(dry_run),
+            AutomationsCmd::Approve { dry_run } => commands::cli_automations_approve(dry_run),
         },
         Command::Settings { cmd } => match cmd {
             SettingsCmd::Show { key } => commands::cli_settings_show(key.as_deref()),

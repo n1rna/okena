@@ -3020,7 +3020,8 @@ pub async fn daemon_command_loop(
             RemoteCommand::Action(
                 action @ (ActionRequest::AutomationsStatus
                 | ActionRequest::AutomationsRun { .. }
-                | ActionRequest::AutomationsIntakeRun { .. }),
+                | ActionRequest::AutomationsIntakeRun { .. }
+                | ActionRequest::AutomationsApproveRun { .. }),
             ) => {
                 runtime.spawn(async move {
                     use crate::automations::{Request, ask};
@@ -3033,6 +3034,11 @@ pub async fn daemon_command_loop(
                         }
                         ActionRequest::AutomationsIntakeRun { dry_run } => {
                             ask(|reply| Request::RunIntake { dry_run, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::AutomationsApproveRun { dry_run } => {
+                            ask(|reply| Request::RunApprove { dry_run, reply })
                                 .await
                                 .and_then(|r| r)
                         }

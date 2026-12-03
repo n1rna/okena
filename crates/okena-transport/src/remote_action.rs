@@ -66,9 +66,9 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::TaskStartWork { .. } => ActionClientKind::LongMutation,
         // An automation run starts a session; an intake round may start work
         // on several tickets, each the start above.
-        ActionRequest::AutomationsRun { .. } | ActionRequest::AutomationsIntakeRun { .. } => {
-            ActionClientKind::LongMutation
-        }
+        ActionRequest::AutomationsRun { .. }
+        | ActionRequest::AutomationsIntakeRun { .. }
+        | ActionRequest::AutomationsApproveRun { .. } => ActionClientKind::LongMutation,
         // A handover pushes and fetches a snapshot of the checkout and cuts a
         // worktree on the other machine, hooks and all.
         ActionRequest::AgentHandover { .. }

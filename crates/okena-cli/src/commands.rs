@@ -2910,6 +2910,11 @@ pub fn cli_automations_intake(dry_run: bool) -> i32 {
     post_and_print(serde_json::json!({ "action": "automations_intake_run", "dry_run": dry_run }))
 }
 
+/// `okena automations approve [--dry-run]`
+pub fn cli_automations_approve(dry_run: bool) -> i32 {
+    post_and_print(serde_json::json!({ "action": "automations_approve_run", "dry_run": dry_run }))
+}
+
 /// `okena theme list [--json]`
 pub fn cli_theme_list(json_mode: bool) -> i32 {
     let body = serde_json::json!({ "action": "get_themes" });

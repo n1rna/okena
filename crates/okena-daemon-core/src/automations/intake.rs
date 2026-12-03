@@ -227,7 +227,7 @@ async fn start(
     engine.save();
 
     let model = model
-        .map(|m| m.to_ascii_lowercase())
+        .map(|m| config.intake.cli_model(&m))
         .or_else(|| trigger.model.clone());
     let mut action = serde_json::json!({
         "action": "task_start_work",

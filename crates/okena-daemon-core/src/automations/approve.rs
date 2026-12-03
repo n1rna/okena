@@ -15,7 +15,7 @@ struct Item {
     outcome: String,
 }
 
-pub async fn pass(engine: &Engine, config: &AutomationsConfig) -> serde_json::Value {
+pub async fn pass(engine: &Engine, config: &AutomationsConfig, dry_run: bool) -> serde_json::Value {
     let authors: Vec<String> = config
         .auto_approve
         .authors
@@ -26,7 +26,7 @@ pub async fn pass(engine: &Engine, config: &AutomationsConfig) -> serde_json::Va
     if authors.is_empty() {
         return serde_json::json!({ "error": "no authors to approve" });
     }
-    let result = tokio::task::spawn_blocking(move || approve_all(&authors))
+    let result = tokio::task::spawn_blocking(move || approve_all(&authors, dry_run))
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     match result {
@@ -44,7 +44,7 @@ pub async fn pass(engine: &Engine, config: &AutomationsConfig) -> serde_json::Va
                     );
                 }
             }
-            serde_json::json!({ "items": items })
+            serde_json::json!({ "dry_run": dry_run, "items": items })
         }
         Err(e) => {
             log::warn!("[automations] auto-approve: {e}");
@@ -53,7 +53,7 @@ pub async fn pass(engine: &Engine, config: &AutomationsConfig) -> serde_json::Va
     }
 }
 
-fn approve_all(authors: &[String]) -> Result<Vec<Item>, String> {
+fn approve_all(authors: &[String], dry_run: bool) -> Result<Vec<Item>, String> {
     let me = gh::run(&["api", "user", "-q", ".login"], None)?
         .trim()
         .to_string();
@@ -86,6 +86,7 @@ fn approve_all(authors: &[String]) -> Result<Vec<Item>, String> {
             "author_not_allowed".to_string()
         } else {
             match decide(&repo, number, &me) {
+                Ok(Verdict::Approve) if dry_run => "would_approve".to_string(),
                 Ok(Verdict::Approve) => {
                     match gh::run(
                         &[

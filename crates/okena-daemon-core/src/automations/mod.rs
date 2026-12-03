@@ -47,6 +47,10 @@ pub enum Request {
         dry_run: bool,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
+    RunApprove {
+        dry_run: bool,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
 }
 
 static REQUESTS: OnceLock<mpsc::UnboundedSender<Request>> = OnceLock::new();
@@ -173,7 +177,7 @@ impl Engine {
         }
         if config.auto_approve.enabled && now - self.approve_at >= 55 {
             self.approve_at = now;
-            self.last_approve = Some(approve::pass(self, &config).await);
+            self.last_approve = Some(approve::pass(self, &config, false).await);
         }
         self.save();
     }
@@ -199,6 +203,17 @@ impl Engine {
                     self.save();
                 }
                 let _ = reply.send(result);
+            }
+            Request::RunApprove { dry_run, reply } => {
+                let summary = approve::pass(self, &config, dry_run).await;
+                if !dry_run {
+                    self.approve_at = now_secs();
+                    self.last_approve = Some(summary.clone());
+                }
+                let _ = reply.send(match summary.get("error").and_then(|e| e.as_str()) {
+                    Some(e) => Err(e.to_string()),
+                    None => Ok(summary),
+                });
             }
         }
     }

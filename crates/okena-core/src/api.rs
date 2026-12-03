@@ -3032,6 +3032,12 @@ pub enum ActionRequest {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Run one PR auto-approve pass now. With `dry_run` it reports what it
+    /// would approve, and approves nothing.
+    AutomationsApproveRun {
+        #[serde(default)]
+        dry_run: bool,
+    },
 
     // ── Handover (moving an agent session to another machine) ───────────
     /// Move an agent session to the machine behind the remote connection

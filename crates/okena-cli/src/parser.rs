@@ -495,6 +495,12 @@ pub enum UpdateCmd {
 
 #[derive(Subcommand)]
 pub enum AutomationsCmd {
+    /// Run one PR auto-approve pass now
+    Approve {
+        /// Report what would be approved; approve nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Each job with its next run and last outcome, then the intake's tickets
     Status {
         #[arg(long)]

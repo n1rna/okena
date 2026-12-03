@@ -93,7 +93,7 @@ that pass while the daemon is down are not replayed.
 2. **Skipped tickets.** A ticket is skipped when it carries `okena:running`, `okena:done` or `okena:failed`, when the ledger is already working on it, or when its team is not listed. A ticket with two trigger labels gets one comment asking for one.
 3. **Starting work.** Oldest change first, while fewer than `max_concurrent` are working, the round does the following:
    - It writes the ledger row.
-   - It starts work as the Tasks pane does (`task_start_work`: branch, worktree, agent with the task brief). The trigger's `note` is added to the brief, and a `model:<name>` label on the ticket picks the model.
+   - It starts work as the Tasks pane does (`task_start_work`: branch, worktree, agent with the task brief). The trigger's `note` is added to the brief, and a `model:<name>` label on the ticket picks the model. `<name>` goes through `intake.model_aliases` first (`{"fable-5.1": "claude-fable-5-1"}`); a name that is a family and a version (`opus-5`, `sonnet-5`) otherwise runs the family alias (`opus`, `sonnet`), as cmd-twr did.
    - It moves the ticket to In Progress, adds `okena:running` and comments with the branch and machine.
 4. **Following the agent.** Later rounds check each agent session and the branch's PR through `gh`.
    - **Done:** the PR merged, the agent reported `done`, or the session was closed with an open PR. This writes `okena:done` and a comment with the PR.
@@ -149,6 +149,7 @@ not reach agents yet.
 - `okena automations status [--json]`: each job with its next run, last outcome and any config problem, then the intake's tickets, auto-approve and Slack.
 - `okena automations run <job>`: fire a job now.
 - `okena automations intake [--dry-run]`: run an intake round now.
+- `okena automations approve [--dry-run]`: run an auto-approve pass now. With `--dry-run` each PR says `would_approve` or why not, and nothing is approved.
 
 Configuration is `okena settings set automations.<key> <json>`. Arrays are
 replaced whole, so set `automations.jobs` as the full list.
