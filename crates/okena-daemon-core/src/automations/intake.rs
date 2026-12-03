@@ -239,7 +239,14 @@ async fn start(
         action["model"] = model.clone().into();
     }
     if !trigger.note.trim().is_empty() {
-        action["note"] = trigger.note.clone().into();
+        // Partials from this machine's knowledge: `{>intake-build}`.
+        let vars = okena_knowledge::prompts::Vars::from([
+            ("key", entry.identifier.clone()),
+            ("title", entry.title.clone()),
+            ("url", entry.url.clone()),
+            ("trigger", trigger.name.clone()),
+        ]);
+        action["note"] = engine.render_text(&trigger.note, &vars).into();
     }
     if let Some(command) = &trigger.agent_command {
         action["agent_command"] = command.clone().into();

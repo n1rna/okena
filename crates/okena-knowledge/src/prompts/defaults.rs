@@ -27,6 +27,13 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::ExtensionBuild => include_str!("templates/briefs/extension-build.md"),
         Flow::ProjectScan => include_str!("templates/briefs/project-scan.md"),
         Flow::ProjectsScan => include_str!("templates/briefs/projects-scan.md"),
+        Flow::LoopCiFailed => include_str!("templates/briefs/loop-ci-failed.md"),
+        Flow::LoopReview => include_str!("templates/briefs/loop-review.md"),
+        Flow::LoopConflict => include_str!("templates/briefs/loop-conflict.md"),
+        Flow::LoopBehind => include_str!("templates/briefs/loop-behind.md"),
+        Flow::LoopNotDone => include_str!("templates/briefs/loop-not-done.md"),
+        Flow::LoopStalled => include_str!("templates/briefs/loop-stalled.md"),
+        Flow::MachineSetup => include_str!("templates/briefs/machine-setup.md"),
     }
 }
 
@@ -136,6 +143,10 @@ pub const PARTIALS: &[(&str, &str)] = &[
     (
         "context-more",
         include_str!("templates/partials/context-more.md"),
+    ),
+    (
+        "automation-append",
+        include_str!("templates/partials/automation-append.md"),
     ),
 ];
 

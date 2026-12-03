@@ -502,3 +502,31 @@ mod tests {
         );
     }
 }
+
+/// What the daemon's automations render with: every flow and partial resolved
+/// over this machine's knowledge roots, so a team overrides what its
+/// automations say the way it overrides any brief.
+pub mod automation {
+    use super::*;
+
+    /// `flow`'s brief, rendered.
+    pub fn brief(
+        projects: &[okena_workspace::state::ProjectData],
+        settings: &AppSettings,
+        flow: Flow,
+        vars: &Vars<'_>,
+    ) -> Brief {
+        super::build(flow, &prompt_roots(projects, settings), vars)
+    }
+
+    /// Free text a person wrote (a job's prompt), with its partials filled.
+    pub fn text(
+        projects: &[okena_workspace::state::ProjectData],
+        settings: &AppSettings,
+        template: &str,
+        vars: &Vars<'_>,
+    ) -> prompts::Rendered {
+        let roots = prompt_roots(projects, settings);
+        prompts::text(template, &layers(&roots), vars)
+    }
+}

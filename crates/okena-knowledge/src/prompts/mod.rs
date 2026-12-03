@@ -186,6 +186,14 @@ pub fn fragment(name: &str, roots: Layers<'_>, vars: &Vars<'_>) -> Rendered {
     render_with(&format!("{{>{name}}}"), vars, &partial)
 }
 
+/// Render free text written by a person — a job's prompt — with partials
+/// from the roots, so `{>morning-brief}` in it pulls that partial from the
+/// first root that has it.
+pub fn text(template: &str, roots: Layers<'_>, vars: &Vars<'_>) -> Rendered {
+    let partial = |n: &str| partial_from(roots, n);
+    render_with(template, vars, &partial)
+}
+
 /// A skill's `SKILL.md`, and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
@@ -338,7 +346,10 @@ mod tests {
         // The instruction lives once, in a partial; this pins that no flow
         // quietly stops including it.
         let reporting = super::defaults::partial_body("reporting").expect("reporting partial");
-        for flow in Flow::all().iter().filter(|f| f.sent_within().is_none()) {
+        for flow in Flow::all()
+            .iter()
+            .filter(|f| f.sent_within().is_none() && !f.is_nudge())
+        {
             let filled: Vars = flow
                 .variables()
                 .iter()
@@ -479,10 +490,16 @@ mod tests {
         let expected = |flow: Flow| match flow {
             TaskStart | TasksStart | TaskCoordinate | TasksCoordinate | TaskVerify => Some("opus"),
             TaskBreakDown | TaskCreate | TaskRefine | SpecDraft | DocumentRefine
-            | KnowledgeDraft | FreeformDraft | ProjectScan | ProjectsScan => Some("sonnet"),
+            | KnowledgeDraft | FreeformDraft | ProjectScan | ProjectsScan | MachineSetup => {
+                Some("sonnet")
+            }
             // Building an extension is implementation work, not a helper.
             ExtensionBuild => Some("opus"),
             AgentSession => None,
+            // Sent into a session already running on its own model.
+            LoopCiFailed | LoopReview | LoopConflict | LoopBehind | LoopNotDone | LoopStalled => {
+                None
+            }
         };
         for flow in Flow::all() {
             let b = brief(*flow, &[], &Vars::new());
@@ -912,4 +929,37 @@ mod tests {
         assert_eq!(body_of("---\nfor: x\n---\nBody here\n"), "Body here");
         assert_eq!(body_of("No frontmatter\n\n"), "No frontmatter");
     }
+
+    #[test]
+    fn a_job_prompt_pulls_its_partials_from_the_roots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layers = [("store:acme", dir.path())];
+        write(
+            dir.path(),
+            "templates/partials/morning-brief.md",
+            "Summarise {project} overnight.",
+        );
+        let vars = Vars::from([("project", "nance".to_string())]);
+        let out = super::text("{>morning-brief} Then {>automation-append}", &layers, &vars);
+        assert!(out.is_complete(), "{:?}", out.unknown);
+        assert!(out.text.starts_with("Summarise nance overnight. Then The trigger"), "{}", out.text);
+        // A partial nobody has stays visible.
+        assert_eq!(super::text("{>nope}", &layers, &vars).unknown, [">nope"]);
+    }
+
+    #[test]
+    fn a_root_rewords_a_loop_nudge() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layers = [("store:acme", dir.path())];
+        let vars = Vars::from([("pr", "#7".to_string())]);
+        assert!(brief(Flow::LoopCiFailed, &[], &vars).text().contains("CI failed on #7"));
+        write(
+            dir.path(),
+            "templates/briefs/loop-ci-failed.md",
+            "Red build on {pr}; check the flaky list first.",
+        );
+        let b = brief(Flow::LoopCiFailed, &layers, &vars);
+        assert_eq!(b.text(), "Red build on #7; check the flaky list first.");
+    }
+
 }

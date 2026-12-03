@@ -86,6 +86,37 @@ pub struct Engine {
     pub last_approve: Option<serde_json::Value>,
 }
 
+impl Engine {
+    /// Text a person wrote, with partials from this machine's knowledge
+    /// roots filled in. A placeholder that names nothing stays as written.
+    pub fn render_text(&self, template: &str, vars: &okena_knowledge::prompts::Vars<'_>) -> String {
+        let projects = self.workspace.lock().data.projects.clone();
+        let settings = self.settings.lock().clone();
+        let out = okena_app_core::workspace::actions::execute::automation_prompts::text(
+            &projects, &settings, template, vars,
+        );
+        if !out.unknown.is_empty() {
+            log::warn!("[automations] prompt names unknown {:?}", out.unknown);
+        }
+        out.text
+    }
+
+    /// `flow`'s brief, from this machine's knowledge roots or okena's own.
+    pub fn render_flow(
+        &self,
+        flow: okena_knowledge::prompts::Flow,
+        vars: &okena_knowledge::prompts::Vars<'_>,
+    ) -> String {
+        let projects = self.workspace.lock().data.projects.clone();
+        let settings = self.settings.lock().clone();
+        okena_app_core::workspace::actions::execute::automation_prompts::brief(
+            &projects, &settings, flow, vars,
+        )
+        .rendered
+        .text
+    }
+}
+
 pub async fn run_automations(
     workspace: Arc<Mutex<Workspace>>,
     settings: Arc<Mutex<AppSettings>>,

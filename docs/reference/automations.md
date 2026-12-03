@@ -72,6 +72,18 @@ that pass while the daemon is down are not replayed.
   - `append`: send the firing into the newest session once its agent is idle at its prompt. Until then it is held, and later firings merge into it. After `append_limit` appends (0: no limit) the next firing restarts instead. `append_prompt` replaces the default "continue with the same instructions" text.
 - **`notify`**: post to Slack when a run starts.
 
+### Prompts from knowledge
+
+A job's `prompt` and `append_prompt`, and an intake trigger's `note`, are
+rendered like a [launch brief](knowledge.md#template-syntax) on the machine the
+automation runs on: `{>name}` is the partial `templates/partials/<name>.md`
+from the first knowledge root that has it, so a team keeps the prompt in its
+knowledge store and the job only names it (`"prompt": "{>morning-brief}"`).
+A job's prompt can also use `{job}` and `{project}`; an intake note `{key}`,
+`{title}`, `{url}` and `{trigger}`. An empty `append_prompt` sends the
+`automation-append` partial. A placeholder or partial that names nothing is
+left as written and logged. Write `{{` and `}}` for literal braces.
+
 ## Linear label intake
 
 ```jsonc

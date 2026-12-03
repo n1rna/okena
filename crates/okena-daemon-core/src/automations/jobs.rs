@@ -133,7 +133,7 @@ pub async fn fire(
         return;
     };
     let content = match content(job, &path) {
-        Ok(content) => content,
+        Ok(content) => engine.render_text(&content, &job_vars(job)),
         Err(e) => {
             let detail = format!("{trigger} · {e}");
             record(engine, job, RunStatus::Error, None, detail.clone());
@@ -190,7 +190,8 @@ pub async fn fire(
             );
         }
         Decision::Append { session } => {
-            let text = plan::append_message(job, trigger, &minute, &all_events);
+            let prompt = engine.render_text(plan::append_template(job), &job_vars(job));
+            let text = plan::append_message(job, trigger, &minute, &all_events, &prompt);
             let sent = engine
                 .action(serde_json::json!({
                     "action": "agent_send_instruction",
@@ -333,6 +334,14 @@ async fn flush_held(engine: &mut Engine, config: &AutomationsConfig, job: &Job) 
         }
         Some(_) => {}
     }
+}
+
+/// What a job's prompt may name besides partials.
+fn job_vars(job: &Job) -> okena_knowledge::prompts::Vars<'static> {
+    okena_knowledge::prompts::Vars::from([
+        ("job", job.name.clone()),
+        ("project", job.project.clone()),
+    ])
 }
 
 /// The job's text: a prompt, a skill's slash command, or a project command

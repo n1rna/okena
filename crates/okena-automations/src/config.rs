@@ -51,7 +51,7 @@ pub struct Job {
     pub model: Option<String>,
     pub on_conflict: OnConflict,
     /// With `append`: the text after the event that fired it. Empty uses
-    /// [`DEFAULT_APPEND_PROMPT`].
+    /// the `automation-append` partial. Rendered with partials, like the prompt.
     pub append_prompt: String,
     /// With `append`: how many firings go into one session before the next
     /// one restarts it. 0 is no limit.
@@ -241,9 +241,6 @@ pub enum OnConflict {
     Append,
 }
 
-pub const DEFAULT_APPEND_PROMPT: &str = "The trigger above fired again. Continue with the same \
-instructions for it: cover only what changed since your last pass, and build on what you \
-already reported.";
 
 /// Linear label intake: a label on a ticket hands it to an agent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

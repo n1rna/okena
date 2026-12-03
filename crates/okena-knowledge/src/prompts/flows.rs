@@ -72,6 +72,20 @@ pub enum Flow {
     /// Finding the links between several repositories and writing each into
     /// both of their maps (ADR-0011).
     ProjectsScan,
+    /// Telling a looped agent its PR's CI failed.
+    LoopCiFailed,
+    /// Telling a looped agent its PR has review threads to address.
+    LoopReview,
+    /// Telling a looped agent its PR conflicts with its base.
+    LoopConflict,
+    /// Telling a looped agent its branch must catch up with its base.
+    LoopBehind,
+    /// Telling a looped agent that reported done that its goal does not hold yet.
+    LoopNotDone,
+    /// Nudging a looped agent idle with its goal unmet.
+    LoopStalled,
+    /// Finishing the setup of a machine okena joined over SSH.
+    MachineSetup,
 }
 
 impl Flow {
@@ -97,6 +111,13 @@ impl Flow {
             Flow::ExtensionBuild => "extension-build",
             Flow::ProjectScan => "project-scan",
             Flow::ProjectsScan => "projects-scan",
+            Flow::LoopCiFailed => "loop-ci-failed",
+            Flow::LoopReview => "loop-review",
+            Flow::LoopConflict => "loop-conflict",
+            Flow::LoopBehind => "loop-behind",
+            Flow::LoopNotDone => "loop-not-done",
+            Flow::LoopStalled => "loop-stalled",
+            Flow::MachineSetup => "machine-setup",
         }
     }
 
@@ -119,6 +140,13 @@ impl Flow {
             Flow::ExtensionBuild => "Build an extension",
             Flow::ProjectScan => "Map a project",
             Flow::ProjectsScan => "Link projects",
+            Flow::LoopCiFailed => "Loop: CI failed",
+            Flow::LoopReview => "Loop: review comments",
+            Flow::LoopConflict => "Loop: conflicts",
+            Flow::LoopBehind => "Loop: behind base",
+            Flow::LoopNotDone => "Loop: not done yet",
+            Flow::LoopStalled => "Loop: stalled",
+            Flow::MachineSetup => "Set up a machine",
         }
     }
 
@@ -246,6 +274,15 @@ impl Flow {
                 // Each repository with its path and where its map is.
                 "projects", "skill",
             ],
+            // A loop nudge (`pr` is `#123`, `number` is `123`). `checks`,
+            // `log`, `missing` and `decision` are composed by the loop.
+            Flow::LoopCiFailed => &["pr", "number", "url", "checks", "log"],
+            Flow::LoopReview => &["pr", "number", "url", "count", "decision"],
+            Flow::LoopConflict => &["pr", "number", "url", "base"],
+            Flow::LoopBehind => &["pr", "number", "url", "base"],
+            Flow::LoopNotDone => &["pr", "number", "url", "goal", "missing"],
+            Flow::LoopStalled => &["pr", "number", "url", "goal", "missing", "minutes"],
+            Flow::MachineSetup => &["machine", "destination", "probe", "repos"],
         }
     }
 
@@ -267,6 +304,13 @@ impl Flow {
             Flow::ExtensionBuild,
             Flow::ProjectScan,
             Flow::ProjectsScan,
+            Flow::LoopCiFailed,
+            Flow::LoopReview,
+            Flow::LoopConflict,
+            Flow::LoopBehind,
+            Flow::LoopNotDone,
+            Flow::LoopStalled,
+            Flow::MachineSetup,
         ]
     }
 
@@ -278,6 +322,21 @@ impl Flow {
             Flow::TaskVerify => Some(Flow::TaskStart),
             _ => None,
         }
+    }
+
+    /// Whether this is a message into a session that is already running,
+    /// rather than the brief that opens one. A nudge leaves reporting out:
+    /// the session's own brief already said it.
+    pub const fn is_nudge(self) -> bool {
+        matches!(
+            self,
+            Flow::LoopCiFailed
+                | Flow::LoopReview
+                | Flow::LoopConflict
+                | Flow::LoopBehind
+                | Flow::LoopNotDone
+                | Flow::LoopStalled
+        )
     }
 
     /// Read a `for:` value back. Case- and separator-insensitive, because

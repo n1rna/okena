@@ -1,7 +1,7 @@
 //! What a firing does, given the job's open sessions, and what its agent is
 //! told.
 
-use crate::config::{DEFAULT_APPEND_PROMPT, Job, OnConflict};
+use crate::config::{Job, OnConflict};
 use crate::github::{RunEvent, event_block};
 use crate::state::JobState;
 
@@ -82,7 +82,26 @@ pub fn launch_prompt(content: &str, events: &[RunEvent]) -> String {
 }
 
 /// The message sent into an open session: what fired, then what to do.
-pub fn append_message(job: &Job, trigger: &str, minute: &str, events: &[RunEvent]) -> String {
+///
+/// The job's own `append_prompt`, or the `automation-append` partial
+/// when it has none; the daemon renders either before it is sent.
+pub fn append_template(job: &Job) -> &str {
+    if job.append_prompt.trim().is_empty() {
+        "{>automation-append}"
+    } else {
+        job.append_prompt.trim()
+    }
+}
+
+/// The message sent into an open session: what fired, then `prompt` (the
+/// rendered [`append_template`]).
+pub fn append_message(
+    job: &Job,
+    trigger: &str,
+    minute: &str,
+    events: &[RunEvent],
+    prompt: &str,
+) -> String {
     let context = if events.is_empty() {
         format!(
             "[automation] {} fired again ({trigger}, {minute}).",
@@ -91,12 +110,7 @@ pub fn append_message(job: &Job, trigger: &str, minute: &str, events: &[RunEvent
     } else {
         event_block(events)
     };
-    let prompt = if job.append_prompt.trim().is_empty() {
-        DEFAULT_APPEND_PROMPT
-    } else {
-        job.append_prompt.trim()
-    };
-    format!("{context}\n\n{prompt}")
+    format!("{context}\n\n{}", prompt.trim())
 }
 
 #[cfg(test)]
@@ -169,10 +183,9 @@ mod tests {
         assert_eq!(launch_prompt("/staging-qa", &[]), "/staging-qa");
         let j = job(OnConflict::Append);
         assert_eq!(
-            append_message(&j, "schedule", "2026-12-02 09:00", &[]),
-            format!(
-                "[automation] QA fired again (schedule, 2026-12-02 09:00).\n\n{DEFAULT_APPEND_PROMPT}"
-            )
+            append_message(&j, "schedule", "2026-12-02 09:00", &[], " Carry on. "),
+            "[automation] QA fired again (schedule, 2026-12-02 09:00).\n\nCarry on."
         );
+        assert_eq!(append_template(&j), "{>automation-append}");
     }
 }

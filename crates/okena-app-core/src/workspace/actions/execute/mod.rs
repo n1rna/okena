@@ -55,6 +55,7 @@ use okena_workspace::context::WorkspaceCx;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use briefs::automation as automation_prompts;
 pub use context::{context_catalog, read_in_scope, session_scope};
 pub use knowledge::knowledge_project_sources;
 pub use library::{
