@@ -23,3 +23,4 @@ Lifecycle (full detail in [`../CLAUDE.md`](../CLAUDE.md)):
 
 - [Knowledge stores in the harness](sprint-2026-09-10-knowledge-stores.md) — git-backed knowledge stores: format, clone/sync, harness view, settings, agent authoring.
 - [Native terminal view (iOS + Android)](sprint-2026-10-17-native-terminal-view.md) — replace the JS/Skia renderer with Swift/Kotlin views over a Rust C ABI
+- [cmd-twr parity](sprint-2026-12-03-cmd-twr-parity.md) — join a machine over SSH, automations configured per machine in Settings, every automation prompt a flow, PR loops, unattended-box chores
