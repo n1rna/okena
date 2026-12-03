@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::github::RunEvent;
 use crate::intake::IntakeEntry;
+use crate::loops::LoopState;
 
 /// Run history kept per job, newest first.
 pub const RUNS_KEPT: usize = 20;
@@ -17,6 +18,10 @@ pub const RUNS_KEPT: usize = 20;
 pub struct AutomationsState {
     pub jobs: BTreeMap<String, JobState>,
     pub intake: Vec<IntakeEntry>,
+    /// Looped sessions: running ones, and the newest finished.
+    pub loops: Vec<LoopState>,
+    /// The next turn in `loops.merge.reviewers`.
+    pub reviewer_rotation: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

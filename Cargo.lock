@@ -7246,6 +7246,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "log",
+ "okena-core",
  "serde",
  "serde_json",
 ]

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use okena_core::agent_loop::LoopGoal;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomationsConfig {
@@ -17,6 +19,8 @@ pub struct AutomationsConfig {
     pub intake: IntakeConfig,
     pub auto_approve: AutoApproveConfig,
     pub slack: SlackConfig,
+    /// Carrying agents' PRs through CI, review and merge.
+    pub loops: LoopsConfig,
 }
 
 impl Default for AutomationsConfig {
@@ -27,6 +31,7 @@ impl Default for AutomationsConfig {
             intake: IntakeConfig::default(),
             auto_approve: AutoApproveConfig::default(),
             slack: SlackConfig::default(),
+            loops: LoopsConfig::default(),
         }
     }
 }
@@ -58,6 +63,9 @@ pub struct Job {
     pub append_limit: u32,
     /// Post to Slack when a run starts.
     pub notify: bool,
+    /// Loop the session a run starts until its PR reaches this goal.
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_goal: Option<LoopGoal>,
 }
 
 impl Default for Job {
@@ -75,6 +83,7 @@ impl Default for Job {
             append_prompt: String::new(),
             append_limit: 0,
             notify: false,
+            loop_goal: None,
         }
     }
 }
@@ -336,6 +345,9 @@ pub struct IntakeTrigger {
     pub agent_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Loop the session this trigger starts until its PR reaches this goal.
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_goal: Option<LoopGoal>,
 }
 
 /// Approve review requests from trusted authors once their checks pass.
@@ -367,6 +379,9 @@ pub struct SlackEvents {
     pub intake_finished: bool,
     pub approved: bool,
     pub errors: bool,
+    /// A loop needs a person: nobody reviewed, the budget ran out, the PR
+    /// was closed.
+    pub loop_escalations: bool,
 }
 
 impl Default for SlackEvents {
@@ -377,6 +392,85 @@ impl Default for SlackEvents {
             intake_finished: true,
             approved: false,
             errors: true,
+            loop_escalations: true,
+        }
+    }
+}
+
+/// Loops: the supervisor that wakes an agent whenever its PR has something
+/// new for it, until the PR is reviewed or merged.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoopsConfig {
+    /// Off: looped sessions are left alone, and no new loop can be set.
+    pub enabled: bool,
+    /// The goal of a loop set without one (the agent panel's Loop toggle).
+    pub default_goal: LoopGoal,
+    /// An idle agent with its goal unmet is nudged after this long.
+    pub stall_minutes: u32,
+    /// Nudges per loop before it ends as failed. Waiting on reviewers or CI
+    /// spends none.
+    pub max_nudges: u32,
+    pub merge: MergeConfig,
+}
+
+impl Default for LoopsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_goal: LoopGoal::Reviewed,
+            stall_minutes: 20,
+            max_nudges: 8,
+            merge: MergeConfig::default(),
+        }
+    }
+}
+
+/// How a loop gets a PR reviewed and merged.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MergeConfig {
+    /// What auto-merge is armed with, for the `merged` goal.
+    pub method: MergeMethod,
+    /// GitHub logins asked to review, in turn across loops. Empty asks
+    /// nobody: the PR waits for whoever GitHub or CODEOWNERS assign.
+    pub reviewers: Vec<String>,
+    /// Remind the reviewer after this long without a review.
+    pub remind_minutes: u32,
+    /// Tell you (notification and Slack) after this long without a review.
+    pub escalate_minutes: u32,
+    /// Ask for a review only once CI is green, so nobody reviews a red PR.
+    pub wait_for_ci_before_review: bool,
+}
+
+impl Default for MergeConfig {
+    fn default() -> Self {
+        Self {
+            method: MergeMethod::Squash,
+            reviewers: Vec::new(),
+            remind_minutes: 60,
+            escalate_minutes: 240,
+            wait_for_ci_before_review: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    #[default]
+    Squash,
+    Merge,
+    Rebase,
+}
+
+impl MergeMethod {
+    /// The `gh pr merge` flag.
+    pub const fn flag(self) -> &'static str {
+        match self {
+            MergeMethod::Squash => "--squash",
+            MergeMethod::Merge => "--merge",
+            MergeMethod::Rebase => "--rebase",
         }
     }
 }
@@ -469,6 +563,26 @@ mod tests {
         assert_eq!(intake.project_for("nan"), Some("nance"));
         assert_eq!(intake.project_for("QBL"), Some("other"));
         assert_eq!(intake.label("build"), "okena:build");
+    }
+
+    #[test]
+    fn loops_read_from_minimal_json() {
+        let c: AutomationsConfig = serde_json::from_value(serde_json::json!({
+            "loops": { "merge": { "method": "rebase", "reviewers": ["alice"] } },
+            "intake": { "triggers": [ { "name": "build", "loop": "merged" } ] },
+            "jobs": [ { "name": "x", "loop": "reviewed" } ],
+        }))
+        .unwrap();
+        assert!(c.loops.enabled);
+        assert_eq!(c.loops.stall_minutes, 20);
+        assert_eq!(c.loops.max_nudges, 8);
+        assert_eq!(c.loops.merge.method.flag(), "--rebase");
+        assert_eq!(c.loops.merge.remind_minutes, 60);
+        assert!(c.loops.merge.wait_for_ci_before_review);
+        assert_eq!(c.intake.triggers[0].loop_goal, Some(LoopGoal::Merged));
+        assert_eq!(c.jobs[0].loop_goal, Some(LoopGoal::Reviewed));
+        let back = serde_json::to_value(&c.jobs[0]).unwrap();
+        assert_eq!(back["loop"], "reviewed");
     }
 
     #[test]

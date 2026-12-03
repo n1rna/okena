@@ -9,6 +9,7 @@ license = "MIT"
 # ticks. Pure and GPUI-free; the daemon's `automations` loop does the I/O.
 
 [dependencies]
+okena-core = { path = "../okena-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 jiff = "0.2"
