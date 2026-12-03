@@ -121,6 +121,11 @@ impl ProcessTable {
     }
 
     /// Every process's parent and resident memory, as of now.
+    ///
+    /// On Linux sysinfo lists each thread (`/proc/<pid>/task`) as a process of
+    /// its own, parented to its process and reporting the process's whole
+    /// resident set; summing those counts a 400 MB agent with 15 threads as
+    /// 6 GB. Threads are left out.
     pub(crate) fn read(&mut self) -> HashMap<u32, ProcessEntry> {
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -130,6 +135,7 @@ impl ProcessTable {
         self.system
             .processes()
             .iter()
+            .filter(|(_, process)| process.thread_kind().is_none())
             .map(|(pid, process)| {
                 (
                     pid.as_u32(),
@@ -393,5 +399,30 @@ mod tests {
             m.daemon_bytes > 0,
             "this test process stands in for the daemon"
         );
+    }
+
+    /// A thread is not a process: Linux lists this test's own threads under
+    /// `/proc/self/task`, and none of them but the main one may be counted.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn threads_are_not_counted_as_processes() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = rx.recv();
+        });
+        let me = std::process::id();
+        let threads: Vec<u32> = std::fs::read_dir("/proc/self/task")
+            .expect("read /proc/self/task")
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|&tid| tid != me)
+            .collect();
+        let t = ProcessTable::new().read();
+        let _ = tx.send(());
+        let _ = worker.join();
+        assert!(!threads.is_empty(), "the worker thread should be listed");
+        assert!(t.contains_key(&me));
+        for tid in threads {
+            assert!(!t.contains_key(&tid), "thread {tid} was read as a process");
+        }
     }
 }
