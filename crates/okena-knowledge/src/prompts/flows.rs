@@ -86,6 +86,9 @@ pub enum Flow {
     LoopStalled,
     /// Finishing the setup of a machine okena joined over SSH.
     MachineSetup,
+    /// This machine's orchestrator: the one session that sees and steers
+    /// every other one.
+    Orchestrator,
 }
 
 impl Flow {
@@ -118,6 +121,7 @@ impl Flow {
             Flow::LoopNotDone => "loop-not-done",
             Flow::LoopStalled => "loop-stalled",
             Flow::MachineSetup => "machine-setup",
+            Flow::Orchestrator => "orchestrator",
         }
     }
 
@@ -147,6 +151,7 @@ impl Flow {
             Flow::LoopNotDone => "Loop: not done yet",
             Flow::LoopStalled => "Loop: stalled",
             Flow::MachineSetup => "Set up a machine",
+            Flow::Orchestrator => "Orchestrator",
         }
     }
 
@@ -283,6 +288,22 @@ impl Flow {
             Flow::LoopNotDone => &["pr", "number", "url", "goal", "missing"],
             Flow::LoopStalled => &["pr", "number", "url", "goal", "missing", "minutes"],
             Flow::MachineSetup => &["machine", "destination", "probe", "repos"],
+            Flow::Orchestrator => &[
+                // This machine's name.
+                "machine",
+                // The autonomy mode (`observe`, `nudge`, `act`) and what it
+                // allows, in words.
+                "mode",
+                "mode_rule",
+                // Every project on this machine that is not a worktree, one
+                // line each with its path.
+                "projects",
+                // What the person typed when opening it, as a block; usually
+                // empty.
+                "summary",
+                // The map entries, specs and knowledge picked at launch.
+                "context",
+            ],
         }
     }
 
@@ -311,6 +332,7 @@ impl Flow {
             Flow::LoopNotDone,
             Flow::LoopStalled,
             Flow::MachineSetup,
+            Flow::Orchestrator,
         ]
     }
 

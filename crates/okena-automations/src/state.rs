@@ -22,6 +22,8 @@ pub struct AutomationsState {
     pub loops: Vec<LoopState>,
     /// The next turn in `loops.merge.reviewers`.
     pub reviewer_rotation: usize,
+    /// This machine's orchestrator session and the wakes sessions set.
+    pub orchestrator: crate::orchestrator::OrchestratorState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

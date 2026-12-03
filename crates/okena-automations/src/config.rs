@@ -25,6 +25,8 @@ pub struct AutomationsConfig {
     pub main_pull: crate::chores::MainPullConfig,
     /// Carrying agents' PRs through CI, review and merge.
     pub loops: LoopsConfig,
+    /// The one agent per machine that sees and steers the others.
+    pub orchestrator: crate::orchestrator::OrchestratorConfig,
 }
 
 impl Default for AutomationsConfig {
@@ -38,6 +40,7 @@ impl Default for AutomationsConfig {
             fable_fallback: true,
             main_pull: crate::chores::MainPullConfig::default(),
             loops: LoopsConfig::default(),
+            orchestrator: crate::orchestrator::OrchestratorConfig::default(),
         }
     }
 }
@@ -388,6 +391,8 @@ pub struct SlackEvents {
     /// A loop needs a person: nobody reviewed, the budget ran out, the PR
     /// was closed.
     pub loop_escalations: bool,
+    /// The orchestrator's `okena_notify`.
+    pub orchestrator: bool,
 }
 
 impl Default for SlackEvents {
@@ -399,6 +404,7 @@ impl Default for SlackEvents {
             approved: false,
             errors: true,
             loop_escalations: true,
+            orchestrator: true,
         }
     }
 }

@@ -34,6 +34,7 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::LoopNotDone => include_str!("templates/briefs/loop-not-done.md"),
         Flow::LoopStalled => include_str!("templates/briefs/loop-stalled.md"),
         Flow::MachineSetup => include_str!("templates/briefs/machine-setup.md"),
+        Flow::Orchestrator => include_str!("templates/briefs/orchestrator.md"),
     }
 }
 
@@ -151,6 +152,10 @@ pub const PARTIALS: &[(&str, &str)] = &[
     (
         "loop-remind-reviewer",
         include_str!("templates/partials/loop-remind-reviewer.md"),
+    ),
+    (
+        "orchestrator-wake",
+        include_str!("templates/partials/orchestrator-wake.md"),
     ),
 ];
 

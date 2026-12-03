@@ -495,7 +495,8 @@ mod tests {
             }
             // Building an extension is implementation work, not a helper.
             ExtensionBuild => Some("opus"),
-            AgentSession => None,
+            // The orchestrator runs the model its settings name, else the CLI's.
+            AgentSession | Orchestrator => None,
             // Sent into a session already running on its own model.
             LoopCiFailed | LoopReview | LoopConflict | LoopBehind | LoopNotDone | LoopStalled => {
                 None
@@ -960,6 +961,61 @@ mod tests {
         );
         let b = brief(Flow::LoopCiFailed, &layers, &vars);
         assert_eq!(b.text(), "Red build on #7; check the flaky list first.");
+    }
+
+    #[test]
+    fn the_orchestrator_brief_carries_the_mode_and_the_tools() {
+        let b = brief(
+            Flow::Orchestrator,
+            &[],
+            &vars(&[
+                ("machine", "devbox"),
+                ("mode", "nudge"),
+                ("mode_rule", "you may message sessions."),
+                ("projects", "- nance: /p/nance"),
+                ("summary", ""),
+                ("context", ""),
+            ]),
+        );
+        assert!(b.rendered.is_complete(), "{:?}", b.rendered.unknown);
+        for needle in [
+            "`devbox`",
+            "**nudge**: you may message sessions.",
+            "- nance: /p/nance",
+            "okena_start_session",
+            "okena_wake_me",
+            "say what you would have done",
+            "Answer first, briefly",
+        ] {
+            assert!(b.text().contains(needle), "missing {needle}: {}", b.text());
+        }
+
+        // A team rewrites it from its knowledge store.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(
+            dir.path(),
+            "templates/briefs/orchestrator.md",
+            "Watch {machine} in {mode}.",
+        );
+        let layers = [("store:acme", dir.path())];
+        let b = brief(
+            Flow::Orchestrator,
+            &layers,
+            &vars(&[("machine", "devbox"), ("mode", "act")]),
+        );
+        assert_eq!(b.text(), "Watch devbox in act.");
+    }
+
+    #[test]
+    fn a_wake_says_why_and_when_it_was_set() {
+        let out = super::fragment(
+            "orchestrator-wake",
+            &[],
+            &vars(&[("reason", "check CI on #12"), ("minutes", "15")]),
+        );
+        assert!(out.is_complete(), "{:?}", out.unknown);
+        assert!(out.text.starts_with("[okena] Wake: check CI on #12\n"), "{}", out.text);
+        assert!(out.text.contains("15 min ago"), "{}", out.text);
     }
 
 }

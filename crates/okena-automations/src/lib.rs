@@ -11,6 +11,7 @@ pub mod cron;
 pub mod github;
 pub mod intake;
 pub mod loops;
+pub mod orchestrator;
 pub mod plan;
 pub mod state;
 
