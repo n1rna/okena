@@ -44,8 +44,9 @@ impl WindowView {
             }
             AppMenuAction::Settings => {
                 let endpoint = self.local_daemon_endpoint(cx);
+                let client = self.local_daemon_action_client(cx).ok();
                 self.overlay_manager.update(cx, |manager, cx| {
-                    manager.toggle_settings_panel(endpoint, cx);
+                    manager.toggle_settings_panel(endpoint, client, cx);
                 });
             }
             AppMenuAction::Profiles => {
@@ -1652,14 +1653,16 @@ impl Render for WindowView {
                 let overlay_manager = overlay_manager.clone();
                 move |this, _: &ShowSettings, _window, cx| {
                     let endpoint = this.local_daemon_endpoint(cx);
-                    overlay_manager.update(cx, |om, cx| om.toggle_settings_panel(endpoint, cx));
+                    let client = this.local_daemon_action_client(cx).ok();
+                    overlay_manager.update(cx, |om, cx| om.toggle_settings_panel(endpoint, client, cx));
                 }
             }))
             .on_action(cx.listener(
                 |this, _: &okena_ext_updater::OpenUpdateSettings, _window, cx| {
                     let endpoint = this.local_daemon_endpoint(cx);
+                    let client = this.local_daemon_action_client(cx).ok();
                     this.overlay_manager
-                        .update(cx, |om, cx| om.show_update_settings(endpoint, cx));
+                        .update(cx, |om, cx| om.show_update_settings(endpoint, client, cx));
                 },
             ))
             // Handle show hook log action
@@ -1766,8 +1769,9 @@ impl Render for WindowView {
                     let info = update_info.0.clone();
                     if info.snapshot().stable_return {
                         let endpoint = this.local_daemon_endpoint(cx);
+                        let client = this.local_daemon_action_client(cx).ok();
                         this.overlay_manager
-                            .update(cx, |om, cx| om.show_update_settings(endpoint, cx));
+                            .update(cx, |om, cx| om.show_update_settings(endpoint, client, cx));
                         return;
                     }
                     cx.spawn(async move |this, cx| {

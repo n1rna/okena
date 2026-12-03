@@ -890,6 +890,7 @@ impl OverlayManager {
     pub fn toggle_settings_panel(
         &mut self,
         daemon_endpoint: Option<DaemonEndpoint>,
+        client: Option<okena_transport::remote_action::RemoteActionClient>,
         cx: &mut Context<Self>,
     ) {
         if self.is_modal::<SettingsPanel>() {
@@ -897,8 +898,13 @@ impl OverlayManager {
         } else {
             let workspace = self.workspace.clone();
             let remote_manager = self.settings_remote_manager.clone();
-            let entity =
-                cx.new(|cx| SettingsPanel::new(workspace, daemon_endpoint, remote_manager, cx));
+            let entity = cx.new(|cx| {
+                let mut panel = SettingsPanel::new(workspace, daemon_endpoint, remote_manager, cx);
+                if let Some(client) = client {
+                    panel.set_action_client(client, cx);
+                }
+                panel
+            });
             self.subscribe_settings_panel(&entity, cx);
             self.open_modal(entity, cx);
         }
@@ -907,12 +913,16 @@ impl OverlayManager {
     pub fn show_update_settings(
         &mut self,
         daemon_endpoint: Option<DaemonEndpoint>,
+        client: Option<okena_transport::remote_action::RemoteActionClient>,
         cx: &mut Context<Self>,
     ) {
         let workspace = self.workspace.clone();
         let remote_manager = self.settings_remote_manager.clone();
         let entity = cx.new(|cx| {
             let mut panel = SettingsPanel::new(workspace, daemon_endpoint, remote_manager, cx);
+            if let Some(client) = client {
+                panel.set_action_client(client, cx);
+            }
             panel.show_updater(cx);
             panel
         });

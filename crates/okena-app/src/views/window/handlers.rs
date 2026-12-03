@@ -1134,8 +1134,9 @@ impl WindowView {
             }
             OverlayManagerEvent::EditStatusColumns => {
                 let endpoint = self.local_daemon_endpoint(cx);
+                let client = self.local_daemon_action_client(cx).ok();
                 self.overlay_manager.update(cx, |om, cx| {
-                    om.toggle_settings_panel(endpoint, cx);
+                    om.toggle_settings_panel(endpoint, client, cx);
                 });
             }
             OverlayManagerEvent::TerminalToggleUnread { terminal_id } => {

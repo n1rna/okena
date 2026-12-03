@@ -236,6 +236,13 @@ impl SettingsPanel {
         let client = match client_for(&self.action_client, &machine, cx) {
             Ok(c) => c,
             Err(e) => {
+                // This machine's configuration is in the settings entity;
+                // only its status needs the daemon.
+                if self.automations_is_local() {
+                    let config = settings_entity(cx).read(cx).settings.automations.clone();
+                    self.fill_automation_inputs(&config, cx);
+                    self.automations.config = Some(config);
+                }
                 self.automations.message = Some((true, e));
                 self.automations.loaded_for = Some(machine);
                 cx.notify();
