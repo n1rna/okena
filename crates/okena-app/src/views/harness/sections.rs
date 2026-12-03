@@ -1,6 +1,6 @@
 //! Chrome shared by every harness view, and the per-section dispatch.
 //!
-//! Tasks, Library and Testing live in their own modules; this file holds the
+//! Tasks and Library live in their own modules; this file holds the
 //! toolbar, banners and buttons they all wear.
 
 use crate::theme::{theme, with_alpha};
@@ -87,7 +87,6 @@ impl HarnessPane {
                 self.knowledge_draft.request.ensure(window, cx);
                 self.refine.request.ensure(window, cx);
             }
-            HarnessSection::Testing => {}
         }
     }
 
@@ -283,7 +282,6 @@ impl Render for HarnessPane {
         let body = match self.section {
             HarnessSection::Tasks => self.render_tasks_view(cx),
             HarnessSection::Library => self.render_library_view(window, cx),
-            HarnessSection::Testing => self.render_testing_view(cx),
         };
 
         // No title bar and no close button: the sidebar's HARNESS nav already

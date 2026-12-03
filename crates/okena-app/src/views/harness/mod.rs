@@ -26,7 +26,6 @@ mod store_git;
 pub(crate) mod task_filter;
 mod task_tree;
 mod tasks_view;
-mod testing_view;
 
 use crate::views::components::SimpleInputState;
 use crate::views::components::source_editor::BriefInput;
@@ -447,8 +446,6 @@ impl HarnessPane {
                 // So "New" defaults to the configured agent.
                 pane.refresh_default_agent(cx);
             }
-            // Runs come with the daemon's state; there is nothing to fetch.
-            HarnessSection::Testing => {}
         }
         pane
     }

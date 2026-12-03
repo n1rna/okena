@@ -23,16 +23,11 @@ use serde::{Deserialize, Serialize};
 pub enum HarnessSection {
     Tasks,
     Library,
-    Testing,
 }
 
 impl HarnessSection {
-    pub const fn all() -> [HarnessSection; 3] {
-        [
-            HarnessSection::Tasks,
-            HarnessSection::Library,
-            HarnessSection::Testing,
-        ]
+    pub const fn all() -> [HarnessSection; 2] {
+        [HarnessSection::Tasks, HarnessSection::Library]
     }
 
     /// The section a persisted slug names. `None` for a slug this build does
@@ -42,6 +37,10 @@ impl HarnessSection {
     /// `specs` and `knowledge` are the two sections Library replaced. A window
     /// layout saved on either reopens on Library, which is where everything
     /// they showed now is.
+    ///
+    /// `testing` was a placeholder section, removed: verification runs live in
+    /// the Testing tab of the agent that ran them. A layout saved on it opens
+    /// no view.
     pub fn from_slug(slug: &str) -> Option<HarnessSection> {
         match slug {
             "specs" | "knowledge" => Some(HarnessSection::Library),
@@ -53,7 +52,6 @@ impl HarnessSection {
         match self {
             HarnessSection::Tasks => "Tasks",
             HarnessSection::Library => "Library",
-            HarnessSection::Testing => "Testing",
         }
     }
 
@@ -62,7 +60,6 @@ impl HarnessSection {
         match self {
             HarnessSection::Tasks => "tasks",
             HarnessSection::Library => "library",
-            HarnessSection::Testing => "testing",
         }
     }
 
@@ -75,9 +72,6 @@ impl HarnessSection {
             }
             HarnessSection::Library => {
                 "Knowledge, specs and any other markdown your agents work from. Git-backed origins."
-            }
-            HarnessSection::Testing => {
-                "Agents verifying their work — each run's plan, and every step as it passes or fails."
             }
         }
     }
@@ -111,6 +105,7 @@ mod tests {
             assert_eq!(HarnessSection::from_slug(s.slug()), Some(s));
         }
         assert_eq!(HarnessSection::from_slug("deployments"), None);
+        assert_eq!(HarnessSection::from_slug("testing"), None);
     }
 
     #[test]
@@ -123,7 +118,7 @@ mod tests {
         );
         // Neither is a section any more: the nav lists Library where they were.
         let labels: Vec<_> = HarnessSection::all().iter().map(|s| s.label()).collect();
-        assert_eq!(labels, ["Tasks", "Library", "Testing"]);
+        assert_eq!(labels, ["Tasks", "Library"]);
     }
 
     #[test]

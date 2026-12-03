@@ -628,16 +628,16 @@ mod agents_overview_tests {
         assert_eq!(data.main_window.harness_section, None);
 
         assert!(
-            data.set_harness_section(WindowId::Main, Some(HarnessSection::Testing))
+            data.set_harness_section(WindowId::Main, Some(HarnessSection::Library))
                 .is_some()
         );
         assert_eq!(
             data.main_window.harness_section,
-            Some(HarnessSection::Testing)
+            Some(HarnessSection::Library)
         );
         // Re-selecting the same view is not a change, so nothing is saved.
         assert!(
-            data.set_harness_section(WindowId::Main, Some(HarnessSection::Testing))
+            data.set_harness_section(WindowId::Main, Some(HarnessSection::Library))
                 .is_none()
         );
         assert!(data.set_harness_section(WindowId::Main, None).is_some());

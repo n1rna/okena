@@ -30,7 +30,6 @@ impl HarnessPane {
                 .as_ref()
                 .is_some_and(|o| !o.origins.is_empty())
                 .then_some(&self.search.input),
-            HarnessSection::Testing => None,
         }
     }
 
@@ -359,7 +358,7 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_page_with_nothing_to_narrow_has_no_island(cx: &mut TestAppContext) {
-        // No tasks loaded, and Testing never has one: the key is let through.
+        // No tasks loaded: the key is let through.
         let (pane, _, cx) = pane_in_window(HarnessSection::Tasks, cx);
         cx.update(|window, cx| {
             pane.update(cx, |p, cx| {
