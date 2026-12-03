@@ -5,6 +5,7 @@
 //! decisions a firing makes and the state kept between ticks. The daemon's
 //! `automations` loop does the I/O. See `docs/reference/automations.md`.
 
+pub mod chores;
 pub mod config;
 pub mod cron;
 pub mod github;
@@ -12,4 +13,5 @@ pub mod intake;
 pub mod plan;
 pub mod state;
 
+pub use chores::{FallbackKey, MainPullConfig, fable_fallback};
 pub use config::*;

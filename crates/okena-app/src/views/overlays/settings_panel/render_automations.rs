@@ -1294,6 +1294,25 @@ impl SettingsPanel {
                 |c| c.enabled = !c.enabled,
                 cx,
             )))
+            .child(
+                section_container(&t)
+                    .child(self.toggle_row(
+                        "automations-fable",
+                        "Carry on past the Fable limit",
+                        "When Claude stops on its Fable-limit dialog, choose its switch-models-and-continue row, so an agent nobody watches keeps going.",
+                        config.fable_fallback,
+                        |c| c.fable_fallback = !c.fable_fallback,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "automations-main-pull",
+                        "Keep main checkouts current",
+                        "Every 30 minutes, fast-forward each project's default branch from origin. A checkout with local changes on it is left alone.",
+                        config.main_pull.enabled,
+                        |c| c.main_pull.enabled = !c.main_pull.enabled,
+                        cx,
+                    )),
+            )
             .child(section_header("Integrations", &t, cx))
             .child(self.render_integrations(cx))
             .child(section_header("Jobs", &t, cx))

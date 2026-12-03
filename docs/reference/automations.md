@@ -132,6 +132,30 @@ listed, that are not drafts, not already approved by that user, and whose
 checks rolled up to success. It is off by default, and with no authors it
 approves nothing.
 
+## Unattended-box chores
+
+Two settings for a machine nobody watches, both checked each minute:
+
+- **`fable_fallback`** (on by default): when an agent's screen ends on
+  Claude's "You've reached your Fable limit" dialog, okena picks its
+  "Switch to … and continue" row, so the turn carries on on the other model
+  in the same conversation.
+- **`main_pull`** (`enabled`, `interval_minutes` 30, `projects`, empty for
+  every project that is not a worktree): fetch each project's default branch
+  and fast-forward it. A checkout on that branch moves only when its tracked
+  files are clean; on another branch, the local default branch is updated in
+  place. Nothing is ever merged or rebased.
+
+## Settings → Automations
+
+The Settings page configures one machine at a time: this one, or any
+connected remote, picked at the top. It edits that machine's
+`settings.automations` (a remote's over its connection), sets the Slack bot
+token into that machine's `automations_secrets.json` (write-only: the page
+only learns whether it is set), and shows whether GitHub (`gh`), Linear (the
+intake's task connection) and Slack (`auth.test`) answer there. Jobs can be
+added, edited, run now and deleted; intake and auto-approve have a Dry run.
+
 ## Slack
 
 ```jsonc

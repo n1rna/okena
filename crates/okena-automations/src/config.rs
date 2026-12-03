@@ -17,6 +17,10 @@ pub struct AutomationsConfig {
     pub intake: IntakeConfig,
     pub auto_approve: AutoApproveConfig,
     pub slack: SlackConfig,
+    /// Answer Claude's Fable-limit dialog by switching models and carrying
+    /// on, so an agent nobody watches does not sit on it.
+    pub fable_fallback: bool,
+    pub main_pull: crate::chores::MainPullConfig,
 }
 
 impl Default for AutomationsConfig {
@@ -27,6 +31,8 @@ impl Default for AutomationsConfig {
             intake: IntakeConfig::default(),
             auto_approve: AutoApproveConfig::default(),
             slack: SlackConfig::default(),
+            fable_fallback: true,
+            main_pull: crate::chores::MainPullConfig::default(),
         }
     }
 }

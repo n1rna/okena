@@ -12,6 +12,7 @@
 //! `docs/reference/automations.md`.
 
 mod approve;
+mod chores;
 mod gh;
 pub mod integrations;
 mod intake;
@@ -82,6 +83,8 @@ pub struct Engine {
     intake_at: i64,
     /// The last auto-approve pass, unix seconds.
     approve_at: i64,
+    /// The last main pull, unix seconds.
+    main_pull_at: i64,
     /// What the last intake round and auto-approve pass did, for status.
     pub last_intake: Option<serde_json::Value>,
     pub last_approve: Option<serde_json::Value>,
@@ -145,6 +148,7 @@ pub async fn run_automations(
         state_path,
         intake_at: 0,
         approve_at: 0,
+        main_pull_at: 0,
         last_intake: None,
         last_approve: None,
     };
@@ -210,6 +214,12 @@ impl Engine {
         if config.auto_approve.enabled && now - self.approve_at >= 55 {
             self.approve_at = now;
             self.last_approve = Some(approve::pass(self, &config, false).await);
+        }
+        if config.fable_fallback {
+            chores::fable(self).await;
+        }
+        if config.main_pull.enabled {
+            chores::main_pull(self, &config).await;
         }
         self.save();
     }
