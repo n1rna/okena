@@ -208,11 +208,24 @@ pub(super) fn injection_args(agent: &str, settings: &AppSettings) -> Vec<String>
     let Ok(exe) = std::env::current_exe() else {
         return Vec::new();
     };
+    let exe = cli_exe(exe);
     // A launch command can be a path; the flags belong to the program.
     let agent = okena_core::agents::command_name(agent);
     let mut args = mcp_args(&agent, &exe, settings);
     args.extend(status_args(&agent, &exe));
     args
+}
+
+/// The binary that answers `okena mcp` and `okena agent-event`: the running
+/// one when it is `okena`, else an `okena` beside it. A standalone
+/// `okena-daemon` has neither subcommand, so an agent pointed at it gets no
+/// tools and reports no status.
+fn cli_exe(exe: std::path::PathBuf) -> std::path::PathBuf {
+    if exe.file_stem().is_some_and(|stem| stem == "okena") {
+        return exe;
+    }
+    let sibling = exe.with_file_name(format!("okena{}", std::env::consts::EXE_SUFFIX));
+    if sibling.is_file() { sibling } else { exe }
 }
 
 /// Whether `args` show okena's MCP server was injected.
@@ -231,6 +244,17 @@ mod tests {
         toml_string,
     };
     use okena_workspace::settings::AppSettings;
+
+    #[test]
+    fn a_standalone_daemon_points_agents_at_the_okena_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = dir.path().join("okena-daemon");
+        assert_eq!(super::cli_exe(daemon.clone()), daemon, "no okena beside it");
+        let okena = dir.path().join(format!("okena{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&okena, "").unwrap();
+        assert_eq!(super::cli_exe(daemon), okena);
+        assert_eq!(super::cli_exe(okena.clone()), okena);
+    }
 
     #[test]
     fn claude_has_a_known_flag() {
