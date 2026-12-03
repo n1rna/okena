@@ -327,6 +327,10 @@ pub struct AgentSessionState {
     /// looked up, and stay listed, after that checkout is gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pushed_branches: Vec<PushedBranch>,
+    /// The loop carrying this session's PR to a goal, while there is one or
+    /// since the last one ended. Written by the daemon's loop supervisor.
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub looped: Option<crate::agent_loop::AgentLoop>,
 }
 
 /// A branch an agent session pushed.
