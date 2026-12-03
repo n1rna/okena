@@ -1600,6 +1600,67 @@ pub fn cli_project_handover(project: &str, to: &str) -> i32 {
     })
 }
 
+/// `okena project loop <project> [--goal reviewed|merged|on|off]`
+pub fn cli_project_loop(project: &str, goal: Option<&str>) -> i32 {
+    let Some(goal) = goal else {
+        return cli_project_loop_status(project);
+    };
+    let goal = match goal.trim().to_ascii_lowercase().as_str() {
+        "off" | "stop" | "none" => None,
+        "on" | "default" => Some(String::new()),
+        "reviewed" | "merged" => Some(goal.trim().to_ascii_lowercase()),
+        other => {
+            eprintln!("unknown goal `{other}`: reviewed, merged, on or off");
+            return 1;
+        }
+    };
+    with_state_post(|state| {
+        let p = resolve::resolve_project(state, project)?;
+        Ok(serde_json::json!({
+            "action": "loop_set",
+            "project_id": p.id,
+            "goal": goal,
+        }))
+    })
+}
+
+/// The loops of one session, newest first.
+fn cli_project_loop_status(project: &str) -> i32 {
+    let result = (|| {
+        let token = ensure_token()?;
+        let state = fetch_state(&token)?;
+        let p = resolve::resolve_project(&state, project)?;
+        let raw = api_action(
+            &token,
+            &serde_json::json!({ "action": "loop_status" }).to_string(),
+        )?;
+        let all: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("unreadable answer: {e}"))?;
+        let mine: Vec<serde_json::Value> = all["loops"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| l["session"] == p.id.as_str())
+            .cloned()
+            .collect();
+        Ok::<_, String>(mine)
+    })();
+    match result {
+        Ok(loops) if loops.is_empty() => {
+            println!("not looped");
+            0
+        }
+        Ok(loops) => {
+            print_json_pretty(&serde_json::Value::Array(loops).to_string());
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 /// `okena project space <project> <space>`
 pub fn cli_project_space(project: &str, space: &str) -> i32 {
     with_state_post(|state| {
