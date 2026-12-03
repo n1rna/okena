@@ -28,6 +28,7 @@ use crate::views::host_route;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
+use okena_automations::orchestrator::Mode;
 use okena_automations::{
     AutomationsConfig, GithubWatch, IntakeTrigger, Job, JobRun, LoopGoal, MergeMethod, OnConflict,
     Trigger,
@@ -88,6 +89,7 @@ pub(super) struct AutomationsPage {
     loop_nudges: Entity<SimpleInputState>,
     loop_remind: Entity<SimpleInputState>,
     loop_escalate: Entity<SimpleInputState>,
+    orchestrator_model: Entity<SimpleInputState>,
 }
 
 fn multiline_input(
@@ -145,6 +147,7 @@ impl AutomationsPage {
             loop_nudges: text_input(cx, "8", None),
             loop_remind: text_input(cx, "60", None),
             loop_escalate: text_input(cx, "240", None),
+            orchestrator_model: text_input(cx, "fable (empty: the agent's default)", None),
         }
     }
 }
@@ -336,6 +339,10 @@ impl SettingsPanel {
                 p.loop_escalate.clone(),
                 config.loops.merge.escalate_minutes.to_string(),
             ),
+            (
+                p.orchestrator_model.clone(),
+                config.orchestrator.model.clone().unwrap_or_default(),
+            ),
         ];
         for (input, value) in pairs {
             Self::set_automation_input(&input, value, cx);
@@ -498,6 +505,7 @@ impl SettingsPanel {
             number(&p.loop_remind, config.loops.merge.remind_minutes);
         config.loops.merge.escalate_minutes =
             number(&p.loop_escalate, config.loops.merge.escalate_minutes);
+        config.orchestrator.model = opt(&v(&p.orchestrator_model));
         Some(config)
     }
 
@@ -1378,6 +1386,86 @@ impl SettingsPanel {
             .into_any_element()
     }
 
+    fn render_orchestrator(&self, config: &AutomationsConfig, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let p = &self.automations;
+        let panel = cx.entity().downgrade();
+        let segments = Mode::ALL
+            .iter()
+            .map(|m| Segment {
+                id: m.id().into(),
+                label: m.label(),
+                selected: *m == config.orchestrator.mode,
+                disabled: false,
+                tooltip: None,
+            })
+            .collect::<Vec<_>>();
+        let on_mode = move |index: usize, _: &mut Window, cx: &mut App| {
+            let mode = Mode::ALL[index.min(Mode::ALL.len() - 1)];
+            let _ = panel.update(cx, |this, cx| {
+                if let Some(mut config) = this.automations.config.clone() {
+                    config.orchestrator.mode = mode;
+                    this.apply_automations(config, "Saved", cx);
+                }
+            });
+        };
+        section_container(&t)
+            .child(self.toggle_row(
+                "automations-orchestrator",
+                "Orchestrator",
+                "Off: it cannot be opened here, and its session keeps only the read tools.",
+                config.orchestrator.enabled,
+                |c| c.orchestrator.enabled = !c.orchestrator.enabled,
+                cx,
+            ))
+            .child(
+                settings_row_with_desc(
+                    "automations-orchestrator-mode",
+                    "Autonomy",
+                    config.orchestrator.mode.rule(),
+                    &t,
+                    cx,
+                    true,
+                )
+                .child(segmented_control(
+                    "automations-orchestrator-mode-pick",
+                    &segments,
+                    &t,
+                    cx,
+                    on_mode,
+                )),
+            )
+            .child(field(
+                "automations-orchestrator-model",
+                "Model",
+                "Used when its session starts.",
+                &p.orchestrator_model,
+                cx,
+            ))
+            .child(
+                h_flex().px(px(12.0)).py(px(8.0)).child(button(
+                    "automations-orchestrator-open",
+                    "Open",
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.automation_action(
+                            ActionRequest::OrchestratorOpen,
+                            |v| {
+                                if v["started"].as_bool() == Some(true) {
+                                    "Started; find it in the sidebar as Orchestrator".into()
+                                } else {
+                                    "Already open; find it in the sidebar as Orchestrator".into()
+                                }
+                            },
+                            cx,
+                        )
+                    },
+                )),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_automations(
         &mut self,
         cx: &mut Context<Self>,
@@ -1560,6 +1648,13 @@ impl SettingsPanel {
                 cx,
             ))
             .child(self.render_loops(&config, cx))
+            .child(section_header("Orchestrator", &t, cx))
+            .child(section_note(
+                "One agent session on this machine that sees every other session and, as far as its autonomy allows, messages, answers, starts, loops and stops them. The daemon enforces the autonomy on every tool call.",
+                &t,
+                cx,
+            ))
+            .child(self.render_orchestrator(&config, cx))
             .child(section_header("Slack", &t, cx))
             .child(
                 section_container(&t)
@@ -1570,7 +1665,8 @@ impl SettingsPanel {
                     .child(self.toggle_row("automations-slack-finished", "A ticket finishes", "", config.slack.events.intake_finished, |c| c.slack.events.intake_finished = !c.slack.events.intake_finished, cx))
                     .child(self.toggle_row("automations-slack-approved", "A PR is approved", "", config.slack.events.approved, |c| c.slack.events.approved = !c.slack.events.approved, cx))
                     .child(self.toggle_row("automations-slack-errors", "Something fails", "", config.slack.events.errors, |c| c.slack.events.errors = !c.slack.events.errors, cx))
-                    .child(self.toggle_row("automations-slack-loops", "A loop needs you", "A reviewer has not answered past the escalation time, or a loop ran out of nudges.", config.slack.events.loop_escalations, |c| c.slack.events.loop_escalations = !c.slack.events.loop_escalations, cx)),
+                    .child(self.toggle_row("automations-slack-loops", "A loop needs you", "A reviewer has not answered past the escalation time, or a loop ran out of nudges.", config.slack.events.loop_escalations, |c| c.slack.events.loop_escalations = !c.slack.events.loop_escalations, cx))
+                    .child(self.toggle_row("automations-slack-orchestrator", "The orchestrator notifies", "", config.slack.events.orchestrator, |c| c.slack.events.orchestrator = !c.slack.events.orchestrator, cx)),
             )
             .child(
                 h_flex()

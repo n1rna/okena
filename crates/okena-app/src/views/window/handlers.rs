@@ -187,6 +187,61 @@ impl WindowView {
         ))
     }
 
+    /// Open the orchestrator of the daemon behind `connection_id` and focus
+    /// its session. The daemon starts it when none is open, so the session
+    /// may reach this window's mirror a moment after the reply: focusing
+    /// waits for it, briefly.
+    pub(super) fn open_orchestrator(&mut self, connection_id: String, cx: &mut Context<Self>) {
+        use crate::workspace::toast::ToastManager;
+        let Some((client, _)) = self.remote_params("", &connection_id, cx) else {
+            ToastManager::error("That machine is not connected", cx);
+            return;
+        };
+        let workspace = self.workspace.clone();
+        let focus_manager = self.focus_manager.clone();
+        let window_id = self.window_id;
+        cx.spawn(async move |_this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { client.post_action(ActionRequest::OrchestratorOpen) })
+                .await;
+            let id = match result {
+                Ok(Some(reply)) => reply["project_id"].as_str().map(str::to_string),
+                Ok(None) => None,
+                Err(e) => {
+                    let _ = cx.update(|cx| {
+                        ToastManager::error(format!("Could not open the orchestrator: {e}"), cx)
+                    });
+                    return;
+                }
+            };
+            let Some(id) = id else { return };
+            let id = okena_transport::client::make_prefixed_id(&connection_id, &id);
+            for _ in 0..30 {
+                let shown = cx.update(|cx| {
+                    let known = workspace.read(cx).project(&id).is_some();
+                    if known {
+                        crate::views::components::project_nav::focus_project(
+                            &workspace,
+                            &focus_manager,
+                            window_id,
+                            &id,
+                            cx,
+                        );
+                    }
+                    known
+                });
+                if shown {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
     /// Resolve the local daemon's HTTP endpoint + bearer token, for the views
     /// that talk to its protected REST API directly (pairing, paired devices).
     /// `None` while the local daemon connection has not been established.
@@ -1557,6 +1612,11 @@ impl WindowView {
                     if let Some(col) = self.project_columns.get(&project_id).cloned() {
                         col.update(cx, |col, cx| col.show_info_panel(cx));
                     }
+                }
+                crate::workspace::requests::WorkbenchRequest::OpenOrchestrator {
+                    connection_id,
+                } => {
+                    self.open_orchestrator(connection_id, cx);
                 }
                 crate::workspace::requests::WorkbenchRequest::OpenTask {
                     provider,

@@ -292,4 +292,8 @@ pub enum WorkbenchRequest {
     DeleteSpace { space_id: String },
     /// Edit a space's task backend connection and its filters.
     EditSpaceTasks { space_id: String },
+    /// Open the orchestrator of the daemon behind `connection_id` (the local
+    /// one is `LOCAL_DAEMON_CONNECTION_ID`): start it there if it is not
+    /// open, then focus its session.
+    OpenOrchestrator { connection_id: String },
 }
