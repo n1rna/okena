@@ -576,10 +576,18 @@ impl AgentSessionPanel {
                                 ),
                         )
                     })
-                    // Only from this machine: the daemon here carries the
-                    // session, and it needs one that okena can resume.
+                    // Only for a session on this machine: the daemon here
+                    // carries it, and it needs one that okena can resume.
                     .when(
-                        !info.closed() && info.resumable && self.client.is_local_daemon(),
+                        !info.closed()
+                            && info.resumable
+                            && self.client.is_local_daemon()
+                            // The panel holds the local client for every
+                            // session; a remote one is told by its id.
+                            && crate::views::host_route::connection_of(&self.project_id)
+                                .is_none_or(|c| {
+                                    c == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID
+                                }),
                         |row| {
                             let remotes = crate::views::host_route::connected_remotes(cx);
                             row.children(remotes.into_iter().map(|(id, name)| {
