@@ -360,6 +360,8 @@ enum Session {
     Missing,
     Closed,
     Done,
+    /// Waiting for the user's review: finished once its PR is open.
+    Review,
     Open,
 }
 
@@ -390,10 +392,11 @@ async fn reconcile(engine: &mut Engine, _config: &AutomationsConfig) {
             match entry.session.as_deref().and_then(|id| ws.project(id)) {
                 None => Session::Missing,
                 Some(p) if p.closed_at.is_some() => Session::Closed,
-                Some(p) if p.agent.as_ref().and_then(|a| a.state) == Some(AgentState::Done) => {
-                    Session::Done
-                }
-                Some(_) => Session::Open,
+                Some(p) => match p.agent.as_ref().and_then(|a| a.state) {
+                    Some(AgentState::Done) => Session::Done,
+                    Some(AgentState::ReadyForReview) => Session::Review,
+                    _ => Session::Open,
+                },
             }
         };
         let (repo, branch) = (entry.repo.clone(), entry.branch.clone());
@@ -418,6 +421,8 @@ async fn reconcile(engine: &mut Engine, _config: &AutomationsConfig) {
             )),
             (Session::Done, _) => Some((EntryStatus::Done, String::new())),
             (Session::Closed, Some("OPEN")) => Some((EntryStatus::Done, String::new())),
+            // Handed over for review with its PR up: the ticket's work is done.
+            (Session::Review, Some("OPEN")) => Some((EntryStatus::Done, String::new())),
             (Session::Closed, _) => Some((
                 EntryStatus::Failed,
                 "the agent session was closed without a PR".into(),
@@ -429,7 +434,7 @@ async fn reconcile(engine: &mut Engine, _config: &AutomationsConfig) {
             (Session::Missing, _) => {
                 Some((EntryStatus::Gone, "the agent session was deleted".into()))
             }
-            (Session::Open, _) => None,
+            (Session::Open | Session::Review, _) => None,
         };
         if let Some((status, reason)) = outcome {
             entry.status = status;

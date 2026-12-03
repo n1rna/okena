@@ -96,7 +96,7 @@ that pass while the daemon is down are not replayed.
    - It starts work as the Tasks pane does (`task_start_work`: branch, worktree, agent with the task brief). The trigger's `note` is added to the brief, and a `model:<name>` label on the ticket picks the model. `<name>` goes through `intake.model_aliases` first (`{"fable-5.1": "claude-fable-5-1"}`); a name that is a family and a version (`opus-5`, `sonnet-5`) otherwise runs the family alias (`opus`, `sonnet`), as cmd-twr did.
    - It moves the ticket to In Progress, adds `okena:running` and comments with the branch and machine.
 4. **Following the agent.** Later rounds check each agent session and the branch's PR through `gh`.
-   - **Done:** the PR merged, the agent reported `done`, or the session was closed with an open PR. This writes `okena:done` and a comment with the PR.
+   - **Done:** the PR merged, the agent reported `done`, the agent reported `ready_for_review` with its PR open, or the session was closed with an open PR. This writes `okena:done` and a comment with the PR.
    - **Failed:** the session was closed without a PR, or the PR was closed unmerged. This writes `okena:failed`.
    - **Deleted session:** the ticket is left as it is.
    - Remove `okena:failed` (or `done`) from a ticket to run it again.
