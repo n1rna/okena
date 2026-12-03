@@ -10,6 +10,7 @@ pub mod config;
 pub mod cron;
 pub mod github;
 pub mod intake;
+pub mod loops;
 pub mod plan;
 pub mod state;
 

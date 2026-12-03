@@ -116,9 +116,11 @@ left as written and logged. Write `{{` and `}}` for literal braces.
 `okena automations intake --dry-run` lists what a round would start without
 writing anything.
 
-The intake does not supervise the agent beyond that. There are no nudges and no
-check of a "done" claim against review state. The agent reports its own state
-through okena's MCP (`docs/reference/agent-status.md`).
+The intake itself does not supervise the agent beyond that. A trigger with
+`"loop": "reviewed"` or `"merged"` hands the session to a [loop](#loops),
+which feeds CI failures and review threads back, and checks a "done" claim
+against the PR. The agent reports its own state through okena's MCP
+(`docs/reference/agent-status.md`).
 
 ## PR auto-approve
 
@@ -164,7 +166,7 @@ added, edited, run now and deleted; intake and auto-approve have a Dry run.
     "channel": "",               // channel id; empty DMs dm_user
     "dm_user": "you@example.com",// member id or email
     "events": { "job_started": true, "intake_started": true, "intake_finished": true,
-                "approved": false, "errors": true }
+                "approved": false, "errors": true, "loop_escalations": true }
   }
 }
 ```
@@ -180,12 +182,87 @@ The token needs `chat:write`. It also needs `users:read.email` to DM by email,
 and `im:write` to open the DM. Posting is outbound only; replies in Slack do
 not reach agents yet.
 
+## Loops
+
+A loop carries an agent session's pull request to a goal without you
+chasing it. The supervisor is code, not a model. Each minute it reads the
+PR (one `gh api graphql` call: state, head commit, mergeability, review
+decision, threads, checks, auto-merge, requested reviewers), looks at the
+agent, and wakes the agent with a nudge when there is something new for it.
+
+- **Goals.**
+  - `reviewed`: approved, CI green, no unresolved review threads.
+  - `merged`: GitHub says MERGED, and nothing less.
+- **Setting one.** Any of these sets the goal; `off` (or **Stop loop**) ends the loop:
+  - the agent panel's **Loop** (the default goal) and **Merge it** buttons;
+  - `okena project loop <session> --goal reviewed|merged|on|off`;
+  - `"loop": "reviewed"` or `"loop": "merged"` on a job or an intake trigger, which loops the session it starts. An intake loop starts out knowing the ticket's branch.
+- **Finding the PR.** The supervisor takes the first it finds: a PR the agent registered or a removed worktree left (tracked), then the newest open PR of a branch the session works on (the intake's branch, branches the agent pushed, worktrees of its tasks, its own checkout). Until one exists the phase is `implementing`.
+- **Phases.** `implementing` → `pr_open` (CI not reported yet) → `ci_and_reviews` → `done` (reviewed) or `merged`. A loop also ends `failed` (budget spent, PR closed unmerged) or `cancelled` (stopped, session closed). The agent panel shows the phase, the nudges used and who the loop waits on.
+
+### What wakes the agent
+
+One nudge per new fact, the most blocking first, and only when the agent is
+idle at its prompt. A working agent finishes its turn first, and the fact
+waits. Each nudge is a flow from the knowledge store
+([knowledge.md](knowledge.md#flows)), so a team can rewrite any of them.
+
+| Fact | Flow | Told again when |
+|---|---|---|
+| The branch conflicts with its base | `loop-conflict` | on a new head commit |
+| CI failed, with nothing still running: the failing checks and the last 60 lines of the first failing run's log | `loop-ci-failed` | on a new head commit, or another set of failing checks |
+| Unresolved review threads, or changes requested | `loop-review` | the thread count rises; changes are requested on a new head |
+| The branch is behind a base it must be up to date with | `loop-behind` | on a new head commit |
+| The agent reported `done` or `ready_for_review` with work left for it | `loop-not-done` | it reports again |
+| Idle `stall_minutes` with work left for it | `loop-stalled` | after it has worked and stopped again |
+
+Waiting is free. CI running, a reviewer who has not reviewed, or GitHub not
+having merged yet spends no nudge, and an agent that stops to wait for them is
+not nudged. A loop can wait a weekend for a review and still have its whole
+budget on Monday. After `max_nudges` nudges, the next fact ends the loop as
+failed, and you are told.
+
+### Reviewers and merging
+
+These steps never spend the budget:
+
+- **Asking a reviewer.** Once CI is green (or at once with `wait_for_ci_before_review: false`), the loop asks the next login from `merge.reviewers`. The list is shared across loops, so each loop takes the next login, and the PR's author is skipped. A PR that already has a review request keeps that reviewer.
+- **Reminding.** After `remind_minutes` without a review, while nothing is left for the agent, the loop leaves a comment mentioning the reviewer (the `loop-remind-reviewer` partial).
+- **Escalating.** After `escalate_minutes` you get a notification, and a Slack post with `slack.events.loop_escalations`. The same path tells you when a PR is closed unmerged or the budget runs out.
+- **Auto-merge** (`merged` only). The loop arms auto-merge with `gh pr merge --auto --<method>` on a non-draft PR. If GitHub clears it (a merge-queue eviction), it is armed again once per new head commit. **Stop loop**, `--goal off`, closing the session, and switching the goal to `reviewed` all disarm the auto-merge the loop armed (`gh pr merge --disable-auto`).
+
+### Config
+
+```jsonc
+"automations": {
+  "loops": {
+    "enabled": true,
+    "default_goal": "reviewed",       // what Loop and `--goal on` mean
+    "stall_minutes": 20,
+    "max_nudges": 8,
+    "merge": {
+      "method": "squash",             // squash | merge | rebase
+      "reviewers": ["alice", "bob"],  // asked in turn; empty asks nobody
+      "remind_minutes": 60,
+      "escalate_minutes": 240,
+      "wait_for_ci_before_review": true
+    }
+  }
+}
+```
+
+Loops run inside the automations loop, so `automations.enabled: false` pauses
+them too. Their state is kept in `automations_state.json` (`loops`), along with the
+30 most recent loops that ended. `okena automations status` and the
+`loop_status` action list them.
+
 ## CLI
 
 - `okena automations status [--json]`: each job with its next run, last outcome and any config problem, then the intake's tickets, auto-approve and Slack.
 - `okena automations run <job>`: fire a job now.
 - `okena automations intake [--dry-run]`: run an intake round now.
 - `okena automations approve [--dry-run]`: run an auto-approve pass now. With `--dry-run` each PR says `would_approve` or why not, and nothing is approved.
+- `okena project loop <session> [--goal reviewed|merged|on|off]`: loop a session, change its goal or stop it. Without `--goal` it shows the session's loops.
 
 Configuration is `okena settings set automations.<key> <json>`. Arrays are
 replaced whole, so set `automations.jobs` as the full list.

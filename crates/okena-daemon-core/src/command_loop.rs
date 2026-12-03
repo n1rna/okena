@@ -3021,7 +3021,9 @@ pub async fn daemon_command_loop(
                 action @ (ActionRequest::AutomationsStatus
                 | ActionRequest::AutomationsRun { .. }
                 | ActionRequest::AutomationsIntakeRun { .. }
-                | ActionRequest::AutomationsApproveRun { .. }),
+                | ActionRequest::AutomationsApproveRun { .. }
+                | ActionRequest::LoopSet { .. }
+                | ActionRequest::LoopStatus),
             ) => {
                 runtime.spawn(async move {
                     use crate::automations::{Request, ask};
@@ -3042,6 +3044,16 @@ pub async fn daemon_command_loop(
                                 .await
                                 .and_then(|r| r)
                         }
+                        ActionRequest::LoopSet { project_id, goal } => {
+                            ask(|reply| Request::LoopSet {
+                                project_id,
+                                goal,
+                                reply,
+                            })
+                            .await
+                            .and_then(|r| r)
+                        }
+                        ActionRequest::LoopStatus => ask(Request::LoopStatus).await,
                         _ => unreachable!(),
                     };
                     if let Some(reply) = reply {

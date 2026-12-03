@@ -167,6 +167,9 @@ pub struct AgentSessionInfo {
     /// Whether a closed session's working directory is gone, as the daemon
     /// that owns the disk said.
     pub cwd_missing: bool,
+    /// The loop carrying its PR through CI, review and merge, as the daemon
+    /// last wrote it.
+    pub looped: Option<okena_core::agent_loop::AgentLoop>,
 }
 
 /// Another agent session in the same ticket breakdown.
@@ -449,6 +452,7 @@ impl AgentSessionInfo {
             cwd_missing: ws
                 .remote_snapshot(project_id)
                 .is_some_and(|s| s.cwd_missing),
+            looped: project.agent.as_ref().and_then(|a| a.looped.clone()),
         })
     }
 
@@ -620,6 +624,7 @@ mod tests {
             usage: None,
             closed_at: None,
             cwd_missing: false,
+            looped: None,
         }
     }
 

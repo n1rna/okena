@@ -459,6 +459,7 @@ the partial it picks.
 | `context-lookup` | Every flow sent on its own: look context up with `okena_context_search` and `okena_context_read` |
 | `context-more` | The launch context past the brief's 4 KB budget, by title (`{list}`), with the lookup tools |
 | `automation-append` | What a job's open session is told when its trigger fires again, unless the job sets `append_prompt` |
+| `loop-remind-reviewer` | The comment a [merge loop](automations.md#loops) leaves on a PR whose reviewer has not reviewed it after `remind_minutes`: `{reviewer}`, `{pr}`, `{url}` |
 
 Some variables are still assembled by okena, because they are lists or
 optional blocks: `store_note`, `references`, `projects`, `note`, `children`,

@@ -29,7 +29,8 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
 use okena_automations::{
-    AutomationsConfig, GithubWatch, IntakeTrigger, Job, JobRun, OnConflict, Trigger,
+    AutomationsConfig, GithubWatch, IntakeTrigger, Job, JobRun, LoopGoal, MergeMethod, OnConflict,
+    Trigger,
 };
 use okena_core::api::ActionRequest;
 use okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
@@ -82,6 +83,11 @@ pub(super) struct AutomationsPage {
     slack_channel: Entity<SimpleInputState>,
     slack_dm: Entity<SimpleInputState>,
     slack_token: Entity<SimpleInputState>,
+    loop_reviewers: Entity<SimpleInputState>,
+    loop_stall: Entity<SimpleInputState>,
+    loop_nudges: Entity<SimpleInputState>,
+    loop_remind: Entity<SimpleInputState>,
+    loop_escalate: Entity<SimpleInputState>,
 }
 
 fn multiline_input(
@@ -134,6 +140,11 @@ impl AutomationsPage {
             slack_channel: text_input(cx, "Channel id (C…); empty DMs the user below", None),
             slack_dm: text_input(cx, "Member id (U…) or email", None),
             slack_token: text_input(cx, "xoxb-… (write-only)", None),
+            loop_reviewers: text_input(cx, "GitHub logins asked in turn, comma-separated", None),
+            loop_stall: text_input(cx, "20", None),
+            loop_nudges: text_input(cx, "8", None),
+            loop_remind: text_input(cx, "60", None),
+            loop_escalate: text_input(cx, "240", None),
         }
     }
 }
@@ -304,6 +315,20 @@ impl SettingsPanel {
             ),
             (p.slack_channel.clone(), config.slack.channel.clone()),
             (p.slack_dm.clone(), config.slack.dm_user.clone()),
+            (
+                p.loop_reviewers.clone(),
+                config.loops.merge.reviewers.join(", "),
+            ),
+            (p.loop_stall.clone(), config.loops.stall_minutes.to_string()),
+            (p.loop_nudges.clone(), config.loops.max_nudges.to_string()),
+            (
+                p.loop_remind.clone(),
+                config.loops.merge.remind_minutes.to_string(),
+            ),
+            (
+                p.loop_escalate.clone(),
+                config.loops.merge.escalate_minutes.to_string(),
+            ),
         ];
         for (input, value) in pairs {
             Self::set_automation_input(&input, value, cx);
@@ -458,6 +483,14 @@ impl SettingsPanel {
         config.auto_approve.authors = split_list(&v(&p.approve_authors));
         config.slack.channel = v(&p.slack_channel).trim().to_string();
         config.slack.dm_user = v(&p.slack_dm).trim().to_string();
+        config.loops.merge.reviewers = split_list(&v(&p.loop_reviewers));
+        let number = |e: &Entity<SimpleInputState>, keep: u32| v(e).trim().parse().unwrap_or(keep);
+        config.loops.stall_minutes = number(&p.loop_stall, config.loops.stall_minutes);
+        config.loops.max_nudges = number(&p.loop_nudges, config.loops.max_nudges);
+        config.loops.merge.remind_minutes =
+            number(&p.loop_remind, config.loops.merge.remind_minutes);
+        config.loops.merge.escalate_minutes =
+            number(&p.loop_escalate, config.loops.merge.escalate_minutes);
         Some(config)
     }
 
@@ -1249,6 +1282,95 @@ impl SettingsPanel {
         )
     }
 
+    fn render_loops(&self, config: &AutomationsConfig, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let p = &self.automations;
+        let panel = cx.entity().downgrade();
+        let goal_segments = [
+            (LoopGoal::Reviewed, "Reviewed"),
+            (LoopGoal::Merged, "Merged"),
+        ]
+        .iter()
+        .map(|(g, label)| Segment {
+            id: label.to_lowercase().into(),
+            label,
+            selected: *g == config.loops.default_goal,
+            disabled: false,
+            tooltip: None,
+        })
+        .collect::<Vec<_>>();
+        let methods = [
+            (MergeMethod::Squash, "Squash"),
+            (MergeMethod::Merge, "Merge"),
+            (MergeMethod::Rebase, "Rebase"),
+        ];
+        let method_segments = methods
+            .iter()
+            .map(|(m, label)| Segment {
+                id: label.to_lowercase().into(),
+                label,
+                selected: *m == config.loops.merge.method,
+                disabled: false,
+                tooltip: None,
+            })
+            .collect::<Vec<_>>();
+        let on_goal = {
+            let panel = panel.clone();
+            move |index: usize, _: &mut Window, cx: &mut App| {
+                let _ = panel.update(cx, |this, cx| {
+                    if let Some(mut config) = this.automations.config.clone() {
+                        config.loops.default_goal = if index == 0 {
+                            LoopGoal::Reviewed
+                        } else {
+                            LoopGoal::Merged
+                        };
+                        this.apply_automations(config, "Saved", cx);
+                    }
+                });
+            }
+        };
+        let on_method = move |index: usize, _: &mut Window, cx: &mut App| {
+            let method =
+                [MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase][index.min(2)];
+            let _ = panel.update(cx, |this, cx| {
+                if let Some(mut config) = this.automations.config.clone() {
+                    config.loops.merge.method = method;
+                    this.apply_automations(config, "Saved", cx);
+                }
+            });
+        };
+        section_container(&t)
+            .child(self.toggle_row(
+                "automations-loops",
+                "Run loops",
+                "Off pauses every loop on this machine without forgetting them.",
+                config.loops.enabled,
+                |c| c.loops.enabled = !c.loops.enabled,
+                cx,
+            ))
+            .child(
+                settings_row_with_desc(
+                    "automations-loops-goal",
+                    "Default goal",
+                    "Reviewed: approved, green, no open threads. Merged: auto-merge armed and reviewers chased until it merges.",
+                    &t,
+                    cx,
+                    true,
+                )
+                .child(segmented_control("automations-loops-goal-pick", &goal_segments, &t, cx, on_goal)),
+            )
+            .child(
+                settings_row("automations-loops-method", "Merge method", &t, cx, true)
+                    .child(segmented_control("automations-loops-method-pick", &method_segments, &t, cx, on_method)),
+            )
+            .child(field("automations-loops-reviewers", "Reviewers", "Asked in turn once CI is green.", &p.loop_reviewers, cx))
+            .child(field("automations-loops-remind", "Remind a reviewer after (minutes)", "", &p.loop_remind, cx))
+            .child(field("automations-loops-escalate", "Tell me after (minutes)", "", &p.loop_escalate, cx))
+            .child(field("automations-loops-stall", "Nudge an idle agent after (minutes)", "", &p.loop_stall, cx))
+            .child(field("automations-loops-nudges", "Nudges before a loop gives up", "Waiting on a reviewer never spends one.", &p.loop_nudges, cx))
+            .into_any_element()
+    }
+
     pub(super) fn render_automations(
         &mut self,
         cx: &mut Context<Self>,
@@ -1424,6 +1546,13 @@ impl SettingsPanel {
                         )),
                     ),
             )
+            .child(section_header("Loops", &t, cx))
+            .child(section_note(
+                "A looped agent is woken whenever its PR has something new for it (CI failed, review comments, conflicts) until the PR reaches its goal. Loop a session from its panel, or with `loop` on an intake trigger or a job.",
+                &t,
+                cx,
+            ))
+            .child(self.render_loops(&config, cx))
             .child(section_header("Slack", &t, cx))
             .child(
                 section_container(&t)
@@ -1433,7 +1562,8 @@ impl SettingsPanel {
                     .child(self.toggle_row("automations-slack-intake", "The intake starts a ticket", "", config.slack.events.intake_started, |c| c.slack.events.intake_started = !c.slack.events.intake_started, cx))
                     .child(self.toggle_row("automations-slack-finished", "A ticket finishes", "", config.slack.events.intake_finished, |c| c.slack.events.intake_finished = !c.slack.events.intake_finished, cx))
                     .child(self.toggle_row("automations-slack-approved", "A PR is approved", "", config.slack.events.approved, |c| c.slack.events.approved = !c.slack.events.approved, cx))
-                    .child(self.toggle_row("automations-slack-errors", "Something fails", "", config.slack.events.errors, |c| c.slack.events.errors = !c.slack.events.errors, cx)),
+                    .child(self.toggle_row("automations-slack-errors", "Something fails", "", config.slack.events.errors, |c| c.slack.events.errors = !c.slack.events.errors, cx))
+                    .child(self.toggle_row("automations-slack-loops", "A loop needs you", "A reviewer has not answered past the escalation time, or a loop ran out of nudges.", config.slack.events.loop_escalations, |c| c.slack.events.loop_escalations = !c.slack.events.loop_escalations, cx)),
             )
             .child(
                 h_flex()

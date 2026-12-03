@@ -3050,6 +3050,18 @@ pub enum ActionRequest {
     /// Whether GitHub, Linear and Slack answer on this machine, and which
     /// secrets are set: `{github, linear, slack: {ok, detail}, secrets}`.
     AutomationsIntegrations,
+    /// Loop an agent session: wake its agent whenever its PR has something
+    /// new for it until the PR reaches `goal` (`reviewed` or `merged`; empty
+    /// is `automations.loops.default_goal`). `None` stops the loop, and
+    /// disarms the auto-merge it armed. Replies with the loop's phase. See
+    /// `docs/reference/automations.md#loops`.
+    LoopSet {
+        project_id: String,
+        #[serde(default)]
+        goal: Option<String>,
+    },
+    /// Every loop: running ones, then the newest that ended.
+    LoopStatus,
 
     // ── Handover (moving an agent session to another machine) ───────────
     /// Move an agent session to the machine behind the remote connection

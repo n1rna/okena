@@ -740,6 +740,18 @@ pub enum ProjectCmd {
         #[arg(long)]
         to: String,
     },
+    /// Loop an agent session: okena wakes its agent whenever its PR has
+    /// something new for it (red CI, review threads, conflicts) until the PR
+    /// is reviewed or merged. Without --goal, shows the session's loop
+    Loop {
+        /// Agent session (id / name / path)
+        project: String,
+        /// `reviewed` (approved, green, no open threads), `merged`, `on`
+        /// (the configured default) or `off` (stop, and disarm the
+        /// auto-merge it armed)
+        #[arg(long)]
+        goal: Option<String>,
+    },
     /// Move an agent session, with the agents under it, to another space
     Space {
         /// Agent session (id / name / path)

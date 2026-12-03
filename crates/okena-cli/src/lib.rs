@@ -293,6 +293,9 @@ fn dispatch(cli: Cli) -> i32 {
             ProjectCmd::Focus { project } => commands::cli_project_focus(&project, window),
             ProjectCmd::Space { project, space } => commands::cli_project_space(&project, &space),
             ProjectCmd::Handover { project, to } => commands::cli_project_handover(&project, &to),
+            ProjectCmd::Loop { project, goal } => {
+                commands::cli_project_loop(&project, goal.as_deref())
+            }
             ProjectCmd::SetParent {
                 project,
                 parent,

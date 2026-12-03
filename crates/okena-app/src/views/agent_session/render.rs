@@ -29,6 +29,97 @@ impl AgentSessionPanel {
             .into_any_element()
     }
 
+    /// The loop's phase and budget, with the buttons that change it.
+    fn render_loop_row(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let running = info.looped.as_ref().filter(|l| !l.phase.is_finished());
+        let merging = running.is_some_and(|l| l.goal == okena_core::agent_loop::LoopGoal::Merged);
+        let button = |id: &'static str, label: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .hover(|s| s.bg(rgb(t.bg_hover)))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(if self.looping {
+                    t.text_muted
+                } else {
+                    t.text_secondary
+                }))
+                .child(label)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                })
+        };
+        let mut row = h_flex()
+            .mt(px(10.0))
+            .gap(px(4.0))
+            .items_center()
+            .flex_wrap();
+        if let Some(l) = &info.looped {
+            let color = match l.phase {
+                okena_core::agent_loop::LoopPhase::Done
+                | okena_core::agent_loop::LoopPhase::Merged => t.success,
+                okena_core::agent_loop::LoopPhase::Failed => t.error,
+                okena_core::agent_loop::LoopPhase::Cancelled => t.text_muted,
+                _ => t.warning,
+            };
+            let mut text = format!("Loop → {}: {}", l.goal.label(), l.phase.label());
+            if !l.phase.is_finished() {
+                text.push_str(&format!(" · {}/{} nudges", l.nudges, l.max_nudges));
+                if let Some(on) = &l.waiting_on {
+                    text.push_str(&format!(" · waiting on {on}"));
+                }
+            }
+            row = row.child(self.chip(text, color, cx));
+        }
+        row = row.child(if running.is_some() {
+            button(
+                "agent-panel-loop-stop",
+                "Stop loop",
+                "Stop waking the agent about its PR, and disarm the auto-merge the loop armed",
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _window, cx| this.set_loop(None, cx)),
+            )
+        } else {
+            button(
+                "agent-panel-loop",
+                "Loop",
+                "Wake the agent whenever its PR has something new for it (red CI, review threads, conflicts) until it is reviewed",
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _window, cx| this.set_loop(Some(""), cx)),
+            )
+        });
+        if !merging {
+            row = row.child(
+                button(
+                    "agent-panel-merge-it",
+                    "Merge it",
+                    "Loop until the PR is merged: arm auto-merge, ask a reviewer, and wake the agent for anything in the way",
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _window, cx| this.set_loop(Some("merged"), cx)),
+                ),
+            );
+        }
+        if let Some(detail) = info.looped.as_ref().and_then(|l| l.detail.clone()) {
+            row = row.child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(detail),
+            );
+        }
+        row.into_any_element()
+    }
+
     fn section_heading(&self, label: &str, count: Option<usize>, cx: &App) -> AnyElement {
         let t = theme(cx);
         h_flex()
@@ -537,6 +628,14 @@ impl AgentSessionPanel {
         }
         for asset in &info.assets {
             body = body.child(self.asset_row(asset, cx));
+        }
+
+        // ── Loop ─────────────────────────────────────────────────────────────
+        //
+        // The daemon's supervisor carries the PR through CI and review; this
+        // shows where it is and lets you start, stop or switch it to merging.
+        if !info.closed() {
+            body = body.child(self.render_loop_row(info, cx));
         }
 
         // ── Teardown ─────────────────────────────────────────────────────────

@@ -1321,7 +1321,9 @@ pub fn execute_action(
         | ActionRequest::AutomationsIntakeRun { .. }
         | ActionRequest::AutomationsApproveRun { .. }
         | ActionRequest::AutomationsSetSecret { .. }
-        | ActionRequest::AutomationsIntegrations => {
+        | ActionRequest::AutomationsIntegrations
+        | ActionRequest::LoopSet { .. }
+        | ActionRequest::LoopStatus => {
             ActionResult::Err("automations are handled by the daemon".to_string())
         }
         ActionRequest::AgentHandover { .. }

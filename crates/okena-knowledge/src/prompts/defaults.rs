@@ -148,6 +148,10 @@ pub const PARTIALS: &[(&str, &str)] = &[
         "automation-append",
         include_str!("templates/partials/automation-append.md"),
     ),
+    (
+        "loop-remind-reviewer",
+        include_str!("templates/partials/loop-remind-reviewer.md"),
+    ),
 ];
 
 /// The skill that tells an agent how to map a repository (ADR-0010).
