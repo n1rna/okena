@@ -2968,6 +2968,83 @@ pub fn cli_automations_run(job: &str) -> i32 {
     post_and_print(serde_json::json!({ "action": "automations_run", "job": job }))
 }
 
+/// `okena orchestrator [open]`: the session's project id on stdout, and on
+/// stderr whether it was started or already open.
+pub fn cli_orchestrator_open() -> i32 {
+    let reply: serde_json::Value =
+        match post_action_body(&serde_json::json!({ "action": "orchestrator_open" }))
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+    if reply["started"].as_bool() == Some(true) {
+        eprintln!("started the orchestrator");
+    } else {
+        eprintln!("the orchestrator is already open");
+    }
+    println!("{}", reply["project_id"].as_str().unwrap_or_default());
+    0
+}
+
+/// `okena orchestrator status [--json]`
+pub fn cli_orchestrator_status(json_mode: bool) -> i32 {
+    let status: serde_json::Value =
+        match post_action_body(&serde_json::json!({ "action": "orchestrator_status" }))
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status).unwrap_or_default()
+        );
+        return 0;
+    }
+    println!(
+        "orchestrator\t{}\tmode {}\t{}",
+        if status["enabled"].as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        },
+        status["mode"].as_str().unwrap_or("-"),
+        status["machine"].as_str().unwrap_or(""),
+    );
+    let session = &status["session"];
+    if session.is_object() {
+        println!(
+            "session\t{}\t{}\t{}",
+            session["id"].as_str().unwrap_or(""),
+            if session["closed"].as_bool() == Some(true) {
+                "closed"
+            } else {
+                "open"
+            },
+            session["activity"].as_str().unwrap_or("-"),
+        );
+    } else {
+        println!("session\tnone (okena orchestrator open)");
+    }
+    for wake in status["wakes"].as_array().into_iter().flatten() {
+        println!(
+            "wake\t{}\t{}\t{}",
+            wake["session"].as_str().unwrap_or(""),
+            wake["at"].as_str().unwrap_or(""),
+            wake["reason"].as_str().unwrap_or(""),
+        );
+    }
+    0
+}
+
 /// `okena automations intake [--dry-run]`
 pub fn cli_automations_intake(dry_run: bool) -> i32 {
     post_and_print(serde_json::json!({ "action": "automations_intake_run", "dry_run": dry_run }))

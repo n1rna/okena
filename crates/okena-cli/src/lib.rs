@@ -413,6 +413,12 @@ fn dispatch(cli: Cli) -> i32 {
             SkillCmd::Install { user, project } => commands::cli_skill_install(user, project),
         },
 
+        Command::Orchestrator { cmd } => match cmd {
+            None | Some(parser::OrchestratorCmd::Open) => commands::cli_orchestrator_open(),
+            Some(parser::OrchestratorCmd::Status { json }) => {
+                commands::cli_orchestrator_status(json)
+            }
+        },
         Command::Automations { cmd } => match cmd {
             AutomationsCmd::Status { json } => commands::cli_automations_status(json),
             AutomationsCmd::Run { job } => commands::cli_automations_run(&job),

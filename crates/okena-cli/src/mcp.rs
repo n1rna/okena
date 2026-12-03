@@ -96,7 +96,7 @@ fn dispatch(method: &str, params: &Value) -> Result<Value, Value> {
 }
 
 fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "okena_extension_tools",
             "description":
@@ -680,8 +680,209 @@ fn tool_definitions() -> Value {
                 "additionalProperties": false
             }
         }
+    ]);
+    // Apart, so neither `json!` grows past the macro recursion limit.
+    if let (Some(all), Value::Array(more)) = (tools.as_array_mut(), session_tool_definitions()) {
+        all.extend(more);
+    }
+    tools
+}
+
+/// The tools for seeing and steering other sessions. Any session may read;
+/// the rest are the orchestrator's, as far as its mode allows, which the
+/// daemon checks.
+fn session_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "okena_list_sessions",
+            "description":
+                "List the agent sessions on this machine: id, name, project, branch, \
+                 task, what the agent is doing (`activity`), what it last reported \
+                 (`state`, `status`, `question`), its pull requests and its loop. \
+                 Open sessions only unless `include_closed`. Any session may call it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_closed": {
+                        "type": "boolean",
+                        "description": "Also list closed sessions."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_read_session",
+            "description":
+                "One session in full: what okena_list_sessions shows, plus its path, \
+                 worktrees, suggested next steps, pending wake and the last lines of \
+                 its agent's screen. Any session may call it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": SESSION_ARG },
+                    "lines": {
+                        "type": "integer",
+                        "description": "Screen lines to return (default 60, at most 200)."
+                    }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_message_session",
+            "description":
+                "Type a message into another session's agent and submit it, as if the \
+                 person had. Be specific: the PR, the failing check, what to do and \
+                 where to stop. Orchestrator only; needs autonomy `nudge`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": SESSION_ARG },
+                    "text": { "type": "string", "description": "The message." }
+                },
+                "required": ["session", "text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_wake_me",
+            "description":
+                "Set your own wake-up: okena sends you `[okena] Wake: <reason>` once \
+                 the time has come and you are idle. One per session; a new one \
+                 replaces the old. Kept across restarts. Use it to watch anything, \
+                 never a shell loop. Orchestrator only; needs autonomy `nudge`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "in_minutes": {
+                        "type": "number",
+                        "description": "Minutes from now, 1 to 1440."
+                    },
+                    "at": {
+                        "type": "string",
+                        "description": "Or a time, RFC 3339 (`2026-12-03T14:00:00Z`)."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description":
+                            "What to check, what done looks like and what comes next, \
+                             written for yourself reading it cold."
+                    }
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_notify",
+            "description":
+                "Notify the person: a notification on every okena client they have \
+                 open, and a Slack message when Slack is set up. For something that \
+                 needs them or a thing they asked you to watch that finished, not for \
+                 progress. Orchestrator only; needs autonomy `nudge`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "What happened, under 60 characters."
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "What they need to know or decide."
+                    }
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_answer_question",
+            "description":
+                "Answer a session that is waiting on a question (its `activity` or \
+                 `state` is `needs_input`). Refused when it is not waiting. \
+                 Orchestrator only; needs autonomy `act`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": SESSION_ARG },
+                    "answer": { "type": "string", "description": "The answer, as you would type it." }
+                },
+                "required": ["session", "answer"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_stop_session",
+            "description":
+                "Stop a session's agent, keeping its pane so it can be resumed; with \
+                 `close` also move it to the Agents history. Orchestrator only; needs \
+                 autonomy `act`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": SESSION_ARG },
+                    "close": { "type": "boolean", "description": "Close it as well." }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_start_session",
+            "description":
+                "Start a real agent session in a project, shown in the sidebar like any \
+                 other. With `branch`, on a new worktree of that branch (made from the \
+                 branch when it exists). The `goal` is its opening prompt: write it so \
+                 it stands alone. Orchestrator only; needs autonomy `act`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {
+                        "type": "string",
+                        "description": "Name, id or path of a `repo` from okena_list_projects."
+                    },
+                    "goal": { "type": "string", "description": "What the session is to do." },
+                    "branch": {
+                        "type": "string",
+                        "description": "Work on this branch in a worktree of its own."
+                    },
+                    "name": { "type": "string", "description": "Short name for the session." },
+                    "model": { "type": "string", "description": "Model for its agent." }
+                },
+                "required": ["project", "goal"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_loop_session",
+            "description":
+                "Loop a session: okena wakes its agent whenever its pull request has \
+                 something new for it (CI failed, review threads, conflicts) until the \
+                 PR is `reviewed` (approved, green, no open threads) or `merged`. \
+                 `off` stops the loop. Orchestrator only; needs autonomy `act`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": SESSION_ARG },
+                    "goal": {
+                        "type": "string",
+                        "enum": ["reviewed", "merged", "off"],
+                        "description": "Left out: the machine's default goal."
+                    }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }
+        }
     ])
 }
+
+/// How the session tools name a session.
+const SESSION_ARG: &str =
+    "The session's id (from okena_list_sessions), its name, its task key or its branch.";
 
 /// Wrap a payload in MCP's tool-result envelope.
 ///
@@ -738,6 +939,15 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         "okena_extension_tools" => extension_tools(),
         "okena_extension_query" => extension_query(&args),
         "okena_extension_action" => extension_action(&args),
+        "okena_list_sessions"
+        | "okena_read_session"
+        | "okena_message_session"
+        | "okena_wake_me"
+        | "okena_notify"
+        | "okena_answer_question"
+        | "okena_stop_session"
+        | "okena_start_session"
+        | "okena_loop_session" => orchestrator_tool(name, &args),
         other => {
             return Err(rpc_error(
                 METHOD_NOT_FOUND,
@@ -750,6 +960,26 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         Ok(value) => tool_result(&value),
         Err(message) => tool_error(message),
     })
+}
+
+// ─── Orchestrator ────────────────────────────────────────────────────────────
+
+/// The daemon action for a session tool, sent as this server's terminal.
+///
+/// The daemon, not this server, decides whether the caller may use the tool:
+/// it knows which session is the orchestrator and what its mode is.
+fn orchestrator_body(name: &str, args: &Value, terminal_id: &str) -> Value {
+    json!({
+        "action": "orchestrator_tool",
+        "terminal_id": terminal_id,
+        "tool": name,
+        "args": args,
+    })
+}
+
+fn orchestrator_tool(name: &str, args: &Value) -> Result<Value, String> {
+    let terminal_id = session_terminal(std::env::var("OKENA_TERMINAL_ID").ok())?;
+    action(&orchestrator_body(name, args, &terminal_id))
 }
 
 // ─── Session identity ────────────────────────────────────────────────────────
@@ -2364,6 +2594,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "okena_answer_question",
                 "okena_comment_task",
                 "okena_context_read",
                 "okena_context_search",
@@ -2375,17 +2606,25 @@ mod tests {
                 "okena_get_task",
                 "okena_list_containers",
                 "okena_list_projects",
+                "okena_list_sessions",
                 "okena_list_subtasks",
+                "okena_loop_session",
+                "okena_message_session",
                 "okena_move_to_space",
+                "okena_notify",
+                "okena_read_session",
                 "okena_register_asset",
                 "okena_report_status",
                 "okena_set_task_state",
+                "okena_start_session",
                 "okena_start_work",
+                "okena_stop_session",
                 "okena_test_plan",
                 "okena_test_run_finish",
                 "okena_test_step_result",
                 "okena_test_step_start",
                 "okena_update_task",
+                "okena_wake_me",
                 "okena_whoami",
             ]
         );
@@ -2457,6 +2696,27 @@ mod tests {
         assert!(layout_has_terminal(&layout, "target"));
         assert!(layout_has_terminal(&layout, "a"));
         assert!(!layout_has_terminal(&layout, "missing"));
+    }
+
+    #[test]
+    fn a_session_tool_goes_to_the_daemon_as_this_terminal() {
+        let body = super::orchestrator_body(
+            "okena_message_session",
+            &json!({ "session": "s1", "text": "rebase on main" }),
+            "term-1",
+        );
+        match serde_json::from_value(body).expect("an action the daemon accepts") {
+            okena_core::api::ActionRequest::OrchestratorTool {
+                terminal_id,
+                tool,
+                args,
+            } => {
+                assert_eq!(terminal_id, "term-1");
+                assert_eq!(tool, "okena_message_session");
+                assert_eq!(args["text"], "rebase on main");
+            }
+            other => panic!("wrong action: {other:?}"),
+        }
     }
 
     #[test]

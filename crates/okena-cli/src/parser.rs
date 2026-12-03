@@ -217,6 +217,12 @@ pub enum Command {
         #[command(subcommand)]
         cmd: AutomationsCmd,
     },
+    /// This machine's orchestrator: the agent session that sees and steers
+    /// the others. Without a subcommand, `open`.
+    Orchestrator {
+        #[command(subcommand)]
+        cmd: Option<OrchestratorCmd>,
+    },
     /// Inspect or change app settings
     Settings {
         #[command(subcommand)]
@@ -524,6 +530,17 @@ pub enum AutomationsCmd {
         /// Only say which tickets it would start; write nothing
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OrchestratorCmd {
+    /// Start it, or find the open one; prints its session's project id
+    Open,
+    /// Whether it is on, its mode, its session and the pending wakes
+    Status {
+        #[arg(long)]
+        json: bool,
     },
 }
 
