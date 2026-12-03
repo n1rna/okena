@@ -68,7 +68,9 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         // on several tickets, each the start above.
         ActionRequest::AutomationsRun { .. }
         | ActionRequest::AutomationsIntakeRun { .. }
-        | ActionRequest::AutomationsApproveRun { .. } => ActionClientKind::LongMutation,
+        | ActionRequest::AutomationsApproveRun { .. }
+        | ActionRequest::AutomationsSetSecret { .. }
+        | ActionRequest::AutomationsIntegrations => ActionClientKind::LongMutation,
         // A handover pushes and fetches a snapshot of the checkout and cuts a
         // worktree on the other machine, hooks and all.
         ActionRequest::AgentHandover { .. }

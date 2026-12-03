@@ -12,6 +12,7 @@ okena-app-core = { path = "../okena-app-core" }
 okena-remote-server = { path = "../okena-remote-server" }
 okena-remote-client = { path = "../okena-remote-client" }
 okena-workspace = { path = "../okena-workspace" }
+okena-automations = { path = "../okena-automations" }
 okena-terminal = { path = "../okena-terminal" }
 okena-git = { path = "../okena-git" }
 okena-files = { path = "../okena-files" }

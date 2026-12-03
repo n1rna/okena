@@ -10,6 +10,8 @@ pub(in crate::views::overlays) enum SettingsCategory {
     /// The Library's origins of every type: knowledge, specs and freeform.
     Library,
     Tasks,
+    /// Jobs, the Linear intake, PR auto-approve and Slack, per machine.
+    Automations,
     Hooks,
     Extensions,
     PairedDevices,
@@ -30,6 +32,7 @@ impl SettingsCategory {
             Self::Harness => "Harness",
             Self::Library => "Library",
             Self::Tasks => "Tasks",
+            Self::Automations => "Automations",
             Self::Hooks => "Hooks",
             Self::Extensions => "Extensions",
             Self::PairedDevices => "Devices",
@@ -49,6 +52,7 @@ impl SettingsCategory {
             Self::Harness,
             Self::Library,
             Self::Tasks,
+            Self::Automations,
             Self::Hooks,
             Self::Extensions,
             Self::PairedDevices,
@@ -72,6 +76,7 @@ impl SettingsCategory {
             Self::Harness => "harness",
             Self::Library => "library",
             Self::Tasks => "tasks",
+            Self::Automations => "automations",
             Self::Hooks => "hooks",
             Self::Extensions => "extensions",
             Self::PairedDevices => "devices",

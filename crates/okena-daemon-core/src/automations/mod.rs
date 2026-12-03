@@ -13,6 +13,7 @@
 
 mod approve;
 mod gh;
+pub mod integrations;
 mod intake;
 mod jobs;
 mod slack;

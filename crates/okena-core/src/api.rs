@@ -3038,6 +3038,18 @@ pub enum ActionRequest {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Set an automations secret on this machine (`slack_bot_token`), or
+    /// remove it with an empty `value`. Written to the profile's
+    /// `automations_secrets.json`, never to settings; the reply says which
+    /// secrets are set, never their values.
+    AutomationsSetSecret {
+        name: String,
+        #[serde(default)]
+        value: String,
+    },
+    /// Whether GitHub, Linear and Slack answer on this machine, and which
+    /// secrets are set: `{github, linear, slack: {ok, detail}, secrets}`.
+    AutomationsIntegrations,
 
     // ── Handover (moving an agent session to another machine) ───────────
     /// Move an agent session to the machine behind the remote connection

@@ -8,7 +8,7 @@ use okena_transport::http::{self, HttpRequest};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const SECRETS_FILE: &str = "automations_secrets.json";
+pub(super) const SECRETS_FILE: &str = "automations_secrets.json";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,6 +64,17 @@ pub fn post(config: &SlackConfig, text: &str) -> Result<(), String> {
         serde_json::json!({ "channel": channel, "text": text, "unfurl_links": false }),
     )
     .map(|_| ())
+}
+
+/// Who the bot token signs in as: `bot @ workspace`.
+pub fn auth_test() -> Result<String, String> {
+    let token = secrets().slack_bot_token;
+    let v = call(token.trim(), "auth.test", serde_json::json!({}))?;
+    Ok(format!(
+        "{} @ {}",
+        v["user"].as_str().unwrap_or("bot"),
+        v["team"].as_str().unwrap_or("Slack")
+    ))
 }
 
 fn call(token: &str, method: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {

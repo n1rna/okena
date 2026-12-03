@@ -710,6 +710,17 @@ impl SettingsState {
         self.save_and_notify(cx);
     }
 
+    /// Replace this machine's automations configuration (Settings →
+    /// Automations). The daemon reads it each minute.
+    pub fn set_automations(
+        &mut self,
+        config: okena_automations::AutomationsConfig,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.automations = config;
+        self.save_and_notify(cx);
+    }
+
     /// Run gh from this path (or directory). Blank looks it up.
     pub fn set_gh_path(&mut self, value: String, cx: &mut Context<Self>) {
         self.settings.gh_path = opt_trimmed(value);

@@ -2015,6 +2015,8 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::AutomationsRun { .. }
         | ActionRequest::AutomationsIntakeRun { .. }
         | ActionRequest::AutomationsApproveRun { .. }
+        | ActionRequest::AutomationsSetSecret { .. }
+        | ActionRequest::AutomationsIntegrations
         | ActionRequest::AgentHandover { .. }
         | ActionRequest::AgentHandoverUpload { .. }
         | ActionRequest::AgentHandoverReceive { .. }

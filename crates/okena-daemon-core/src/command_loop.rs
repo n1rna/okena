@@ -3053,6 +3053,36 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
+            // Secrets and integration checks touch the network and files,
+            // never the automations loop's state.
+            RemoteCommand::Action(
+                action @ (ActionRequest::AutomationsSetSecret { .. }
+                | ActionRequest::AutomationsIntegrations),
+            ) => {
+                runtime.spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        use crate::automations::integrations;
+                        match action {
+                            ActionRequest::AutomationsSetSecret { name, value } => {
+                                integrations::set_secret(&name, &value)
+                            }
+                            _ => {
+                                let settings = okena_workspace::settings::load_settings();
+                                Ok(integrations::check(&settings.automations.intake.connection))
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // A handover runs git and HTTP for a while, and its last step
             // comes back through this loop, so it is awaited off it.
             RemoteCommand::Action(
