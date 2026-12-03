@@ -93,3 +93,7 @@ chasing CI.
 WU2 first (WU3 and WU4 render through it). Then WU1, WU3 and WU4 in parallel (separate modules). WU5 last.
 
 ## Run log
+- WU2 → 897e7a7f. WU1 → c494aff1 (+ loops section at the WU3 merge). WU5 → 4f511075.
+- WU3 merged from `t3/loops-ci-review-merge` (b91da443). Deviation: the supervisor reads each PR itself (`gh api graphql` once per loop per minute) because `git_poll` only polls projects a client is showing, so a headless box would never move a loop. Not ported yet: merge-queue eviction, marking a draft ready, re-requesting a reviewer after a dismissed approval, merging directly where auto-merge is off.
+- WU4 merged from `t3/ssh-machine-join`. Reach runs before Pair (pairing goes through the tunnel). The box builds the desktop's own commit, so it must be pushed. **Not yet witnessed end to end**: no throwaway Linux box with SSH was available (no Docker on the Mac or the devbox, and joining the devbox itself would restart its live `okena-daemon` tmux session). A Settings → Machines page (remove, direct reach) is still to do.
+- Devbox restart raced the old daemon's lock (held by an exiting child); `/data/okena/restart.sh` now waits on `flock` of the profile lock.
