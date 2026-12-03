@@ -76,10 +76,21 @@ chasing CI.
   - **Keep main current**: every N minutes fetch each project's default branch and fast-forward its main checkout when clean (`automations.main_pull`).
 - **Acceptance.** Tests on the dialog detector over captured screen text; main fast-forwards on the devbox.
 
+### WU6 — The orchestrator: one agent that sees and steers the rest (M)
+
+- **Problem.** cmd-twr's Sauron is the one place to ask what is going on and to tell work to start or change, from the desk or the phone. Okena agents can start work (`okena_start_work`) but cannot see, message, answer or stop other sessions, cannot wake themselves, and cannot reach the user.
+- **Scope.**
+  - MCP tools for agents: `okena_list_sessions`, `okena_read_session` (status, report, PRs, loop, last screen), `okena_message_session`, `okena_answer_question`, `okena_stop_session`, `okena_start_session` (free-form), `okena_loop_session`, `okena_wake_me` (one pending wake per session, delivered when idle, persisted), `okena_notify` (desktop/mobile notification + Slack when configured).
+  - An autonomy setting `automations.orchestrator.mode` = `observe | nudge | act`, enforced by the daemon on every tool call by the orchestrator session, not by its prompt.
+  - The `orchestrator` flow (brief), overridable from knowledge, with the Sauron playbook's intent: answer first, name sessions by ticket or branch, start real sessions not subagents, say what a refused tool would have done.
+  - One pinned orchestrator session per machine: started from the sidebar ("Orchestrator") or `okena orchestrator`, resumed across restarts, reachable from desktop and mobile like any session.
+- **Acceptance.** Tests: a tool call above the mode is refused; a wake is delivered once, only when idle, and survives a restart; list/read return the sessions the workspace holds. Witness on the devbox: ask it what is running and to message one session.
+- **Touch points.** the agent MCP server (wherever `okena_start_work` is), `okena-core/src/api.rs`, `automations/` (wake ticker), `okena-knowledge` flows, sidebar, CLI.
+
 ## Out of scope (explicit)
 
 - The cmd-twr Dockerfile/entrypoint and team IaC (later, per the user).
-- Plain and Sentry triage, the inbound Slack bridge, Sauron (the orchestrator chat) — next sprint; they reuse WU2 and WU3.
+- Plain and Sentry triage, the inbound Slack bridge — next sprint; they reuse WU2 and WU3.
 
 ## Decisions
 
