@@ -531,7 +531,7 @@ impl AgentSessionPanel {
         // closed): said here, with the way to stop it.
         let open_pr = info.assets.iter().any(crate::views::components::is_open_pr);
         let stray_loop = (!open_pr && !info.closed())
-            .then(|| info.looped.as_ref())
+            .then_some(info.looped.as_ref())
             .flatten()
             .map(|l| {
                 let (text, color) = Self::loop_summary(l, &t);

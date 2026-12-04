@@ -209,7 +209,7 @@ impl WindowView {
                 Ok(Some(reply)) => reply["project_id"].as_str().map(str::to_string),
                 Ok(None) => None,
                 Err(e) => {
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         ToastManager::error(format!("Could not open the orchestrator: {e}"), cx)
                     });
                     return;

@@ -137,7 +137,7 @@ impl HarnessPane {
                     let showing = okena_workspace::harness_state::active_harness(this.window_id, cx)
                         == Some(HarnessSection::Home);
                     if showing {
-                        this.refresh_home(tick % PR_EVERY == 0, cx);
+                        this.refresh_home(tick.is_multiple_of(PR_EVERY), cx);
                     }
                 });
                 if alive.is_err() {

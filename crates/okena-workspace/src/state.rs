@@ -2148,11 +2148,11 @@ impl Workspace {
         started_by: Option<String>,
         cx: &mut impl WorkspaceCx,
     ) {
-        if let Some(project) = self.project_mut(project_id) {
-            if project.started_by != started_by {
-                project.started_by = started_by;
-                self.notify_data(cx);
-            }
+        if let Some(project) = self.project_mut(project_id)
+            && project.started_by != started_by
+        {
+            project.started_by = started_by;
+            self.notify_data(cx);
         }
     }
 

@@ -1153,8 +1153,8 @@ impl Sidebar {
                 .any(|row| row.card.wants_attention());
             i += used.max(1);
             let id = repo.as_ref().map(|(id, _)| id.clone());
-            let bucket = match buckets.iter_mut().position(|b| b.id == id) {
-                Some(at) => &mut buckets[at],
+            let at = match buckets.iter().position(|b| b.id == id) {
+                Some(at) => at,
                 None => {
                     buckets.push(ProjectBucket {
                         id,
@@ -1165,9 +1165,10 @@ impl Sidebar {
                         agents: 0,
                         attention: false,
                     });
-                    buckets.last_mut().expect("just pushed")
+                    buckets.len() - 1
                 }
             };
+            let bucket = &mut buckets[at];
             bucket.agents += 1;
             bucket.attention |= attention;
             // Its machine's orchestrator leads the section of the repo it runs in.
