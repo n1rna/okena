@@ -307,6 +307,11 @@ fn dispatch(cli: Cli) -> i32 {
             ProjectCmd::Loop { project, goal } => {
                 commands::cli_project_loop(&project, goal.as_deref())
             }
+            ProjectCmd::Nest {
+                project,
+                parent,
+                none: _,
+            } => commands::cli_project_nest(&project, parent.as_deref()),
             ProjectCmd::SetParent {
                 project,
                 parent,

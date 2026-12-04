@@ -821,6 +821,18 @@ pub enum ProjectCmd {
         /// Space to move it to (id or name)
         space: String,
     },
+    /// List an agent session under the session that started it, for links
+    /// okena did not see made (sessions brought in from another tool)
+    Nest {
+        /// Agent session to nest (id / name / path)
+        project: String,
+        /// The session that started it (id / name / path)
+        #[arg(required_unless_present = "none", conflicts_with = "none")]
+        parent: Option<String>,
+        /// Stand it on its own again
+        #[arg(long)]
+        none: bool,
+    },
     /// Move a project under a parent as one of its worktrees, keeping its
     /// terminals running
     ///

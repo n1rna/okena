@@ -92,7 +92,7 @@ impl Engine {
                     json!({ "stopped": true, "closed": close, "session": target.id, "name": target.name }),
                 )
             }
-            Tool::StartSession => self.start_session(args).await,
+            Tool::StartSession => self.start_session(args, caller_session.as_deref()).await,
             Tool::LoopSession => {
                 let target = self.target(args, caller_session.as_deref())?;
                 let goal = args
@@ -549,7 +549,10 @@ impl Engine {
 
     /// Start a session in a project, on a worktree of its own when a branch
     /// is given.
-    async fn start_session(&self, args: &Value) -> Result<Value, String> {
+    ///
+    /// The new session is listed under `caller`, the session that asked for
+    /// it, as a sub-agent is under the agent that started it.
+    async fn start_session(&self, args: &Value, caller: Option<&str>) -> Result<Value, String> {
         let project = required(args, "project")?;
         let goal = required(args, "goal")?;
         let (mut project_id, mut root) = self.resolve_project(&project).ok_or_else(|| {
@@ -605,6 +608,20 @@ impl Engine {
             }
         }
         let started = self.action(start).await?.unwrap_or_default();
+        if let (Some(caller), Some(id)) = (caller, started["project_id"].as_str()) {
+            // Only the list's nesting rides on it: a failure here leaves a
+            // started session standing on its own, not a failed start.
+            if let Err(e) = self
+                .action(json!({
+                    "action": "agent_set_started_by",
+                    "project_id": id,
+                    "started_by": caller,
+                }))
+                .await
+            {
+                log::warn!("orchestrator: could not nest {id} under {caller}: {e}");
+            }
+        }
         Ok(json!({ "started": started, "worktree": worktree }))
     }
 }

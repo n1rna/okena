@@ -2886,6 +2886,14 @@ pub enum ActionRequest {
     ToggleProjectPinned {
         project_id: String,
     },
+    /// Nest an agent session under the session that started it, or, with
+    /// `None`, stand it on its own. For links okena could not see being made:
+    /// sessions brought in from another tool, or started outside okena.
+    AgentSetStartedBy {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_by: Option<String>,
+    },
     /// Reorder a worktree within its parent project's `worktree_ids`.
     ReorderWorktree {
         parent_id: String,
@@ -4228,6 +4236,10 @@ mod tests {
             },
             ActionRequest::ToggleProjectPinned {
                 project_id: "p1".into(),
+            },
+            ActionRequest::AgentSetStartedBy {
+                project_id: "p1".into(),
+                started_by: Some("p2".into()),
             },
             ActionRequest::ReorderWorktree {
                 parent_id: "p1".into(),

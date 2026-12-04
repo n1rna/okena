@@ -824,6 +824,10 @@ pub fn execute_action(
         ActionRequest::ToggleProjectPinned { project_id } => {
             project::toggle_project_pinned(ws, project_id, cx)
         }
+        ActionRequest::AgentSetStartedBy {
+            project_id,
+            started_by,
+        } => project::set_started_by(ws, project_id, started_by, cx),
         ActionRequest::ReorderWorktree {
             parent_id,
             worktree_id,
@@ -2915,6 +2919,86 @@ mod reconnect_shell_tests {
         assert!(plans[0].initial_command.is_some());
         assert_eq!(plans[1].route, wsl);
         assert!(plans[1].initial_command.is_none());
+    }
+}
+
+#[cfg(test)]
+mod started_by_tests {
+    //! Nesting a session under the one that started it, after the fact.
+    use super::reconnect_shell_tests::{RecordingBackend, TestCx};
+    use super::{ActionResult, AppSettings, execute_action};
+    use crate::workspace::focus::FocusManager;
+    use crate::workspace::state::{WindowId, Workspace, WorkspaceData};
+    use okena_core::api::ActionRequest;
+    use okena_terminal::TerminalsRegistry;
+    use std::sync::Arc;
+
+    /// Three custom sessions and a plain project.
+    fn workspace() -> Workspace {
+        let session = |id: &str| {
+            serde_json::json!({ "id": id, "name": id, "path": "/p", "layout": null,
+                "custom_session": "g" })
+        };
+        let data: WorkspaceData = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "projects": [
+                session("lead"), session("a"), session("b"),
+                { "id": "repo", "name": "repo", "path": "/p", "layout": null },
+            ],
+            "project_order": ["lead", "a", "b", "repo"],
+            "folders": [],
+        }))
+        .expect("workspace fixture");
+        Workspace::new(data)
+    }
+
+    fn nest(ws: &mut Workspace, id: &str, under: Option<&str>) -> ActionResult {
+        execute_action(
+            ActionRequest::AgentSetStartedBy {
+                project_id: id.into(),
+                started_by: under.map(str::to_string),
+            },
+            ws,
+            WindowId::Main,
+            &mut FocusManager::new(),
+            &RecordingBackend::default(),
+            &(Arc::new(Default::default()) as TerminalsRegistry),
+            &AppSettings::default(),
+            &mut TestCx,
+        )
+    }
+
+    fn starter<'a>(ws: &'a Workspace, id: &str) -> Option<&'a str> {
+        ws.project(id).and_then(|p| p.started_by.as_deref())
+    }
+
+    #[test]
+    fn a_session_nests_under_another_and_stands_alone_again() {
+        let mut ws = workspace();
+        assert!(matches!(nest(&mut ws, "a", Some("lead")), ActionResult::Ok(_)));
+        assert!(matches!(nest(&mut ws, "b", Some("a")), ActionResult::Ok(_)));
+        assert_eq!(starter(&ws, "a"), Some("lead"));
+        assert_eq!(starter(&ws, "b"), Some("a"));
+        assert!(matches!(nest(&mut ws, "a", None), ActionResult::Ok(_)));
+        assert_eq!(starter(&ws, "a"), None);
+    }
+
+    #[test]
+    fn a_session_cannot_end_up_under_itself() {
+        let mut ws = workspace();
+        nest(&mut ws, "a", Some("lead"));
+        nest(&mut ws, "b", Some("a"));
+        assert!(matches!(nest(&mut ws, "a", Some("a")), ActionResult::Err(_)));
+        assert!(matches!(nest(&mut ws, "lead", Some("b")), ActionResult::Err(_)));
+        assert_eq!(starter(&ws, "lead"), None);
+    }
+
+    #[test]
+    fn only_sessions_nest() {
+        let mut ws = workspace();
+        assert!(matches!(nest(&mut ws, "a", Some("repo")), ActionResult::Err(_)));
+        assert!(matches!(nest(&mut ws, "repo", Some("a")), ActionResult::Err(_)));
+        assert!(matches!(nest(&mut ws, "a", Some("gone")), ActionResult::Err(_)));
     }
 }
 

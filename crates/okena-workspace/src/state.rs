@@ -2115,6 +2115,22 @@ impl Workspace {
         }
     }
 
+    /// Record which session started `project_id` (`None`: none did).
+    /// The caller checks the link makes sense; see `ProjectData::started_by`.
+    pub fn set_project_started_by(
+        &mut self,
+        project_id: &str,
+        started_by: Option<String>,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if let Some(project) = self.project_mut(project_id) {
+            if project.started_by != started_by {
+                project.started_by = started_by;
+                self.notify_data(cx);
+            }
+        }
+    }
+
     /// Spawn a fresh extra window onto `extra_windows` and return its id.
     ///
     /// Delegates to `data.spawn_extra_window`, which appends a new

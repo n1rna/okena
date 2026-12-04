@@ -1952,6 +1952,13 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         ActionRequest::ToggleProjectPinned { project_id } => ActionRequest::ToggleProjectPinned {
             project_id: s(&project_id),
         },
+        ActionRequest::AgentSetStartedBy {
+            project_id,
+            started_by,
+        } => ActionRequest::AgentSetStartedBy {
+            project_id: s(&project_id),
+            started_by: started_by.map(|id| s(&id)),
+        },
         ActionRequest::ReorderWorktree {
             parent_id,
             worktree_id,

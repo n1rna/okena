@@ -97,6 +97,7 @@ For terminals running `claude` with Claude Remote on (Settings → Terminal).
   `add` on a linked git worktree nests it under the project of its repository's main
   checkout, `--top-level` adds it on its own; `set-parent <project> <parent>|--top-level`
   moves an existing worktree project without touching its terminals)
+- List an agent session under the one that started it: `okena project nest <session> <parent>` (`--none` undoes it)
 - Move an agent session (and the agents under it) to another space: `okena project space <session> <space>` — the space by id or name
 - Layout: `okena term new | close | rename | split <h|v> | tab | focus | minimize | fullscreen`
   (`split h` = stacked top/bottom, `split v` = side by side left/right)

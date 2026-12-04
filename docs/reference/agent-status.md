@@ -45,6 +45,12 @@ shown verbatim.
   counts them. A card's badge is its ticket key when it has one (its kind
   otherwise); more tickets add `+N`, and hovering the badge lists them all.
   Cards working in several repos name their projects under the title.
+  A session started by another (`ProjectData::started_by`: set by
+  `okena_start_work`, by the orchestrator's `okena_start_session`, or after
+  the fact with `okena project nest <session> <parent>`) is listed under its
+  parent's card as one line (state dot, ticket key, name, state; its last
+  status on hover) on a thin guide line, in the parent's project section. A
+  fold row under the parent counts them and hides them.
 - **Sidebar → AGENTS** — a flat, cross-project list of every pane in the
   active space that reports a status and belongs to no agent session (a
   `claude` started by hand in a project); sessions have their own cards in

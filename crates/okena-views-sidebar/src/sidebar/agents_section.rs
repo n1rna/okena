@@ -427,6 +427,130 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// A sub-agent as one line under its parent: state dot, ticket key,
+    /// name, state. The parent's card already says where the work is and
+    /// what it is for; a sub-agent only needs to say which one and how it is
+    /// doing. Same click, double-click rename and menu as a card.
+    fn render_agent_line(
+        &self,
+        row: &SessionRow,
+        color: AgentColor,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let id = row.info.id.clone();
+        let renaming = is_renaming(&self.project_rename, &id);
+        let name = row.info.name.clone();
+        let state_color = Self::card_color(row.card, &t);
+        let attention = row.card.wants_attention();
+        let focused = row.focused;
+        let key = row.tickets.first().map(|(key, _)| key.clone());
+        let title = match row.tickets.first() {
+            Some((key, title)) if &row.info.name == key && !title.trim().is_empty() => {
+                title.clone()
+            }
+            _ => row.info.name.clone(),
+        };
+        // What it last said, on hover: the line has no room for it.
+        let tip: Option<SharedString> = row
+            .status
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("{title}\n{s}").into());
+        let AgentColor { hue, lightness } = color;
+        let accent = hsla(hue, 0.55, lightness, 0.9);
+        let hover_fill = okena_ui::theme::with_alpha(t.bg_hover, 1.0);
+
+        h_flex()
+            .id(SharedString::from(format!("agent-session-{id}")))
+            .debug_selector(|| format!("agent-card-{}", row.info.id))
+            .cursor_pointer()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(6.0))
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .when(focused, |d| {
+                d.bg(okena_ui::theme::with_alpha(t.button_primary_bg, 0.08))
+            })
+            .when(!focused, |d| d.hover(move |s| s.bg(hover_fill)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(rgb(state_color)),
+            )
+            .children(key.map(|key| {
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(accent)
+                    .child(key)
+            }))
+            .child(if renaming {
+                sidebar_rename_input(
+                    ElementId::Name(format!("agent-rename-{id}").into()),
+                    &self.project_rename,
+                    &t,
+                    cx,
+                )
+                .map(IntoElement::into_any_element)
+                .unwrap_or_else(|| div().flex_1().into_any_element())
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(okena_ui::tokens::ui_text(12.0, cx))
+                    .text_color(rgb(if focused || attention {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    }))
+                    .child(title)
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(4.0))
+                    .rounded(px(3.0))
+                    .when(attention, |d| {
+                        d.bg(okena_ui::theme::with_alpha(state_color, 0.2))
+                    })
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(if attention { state_color } else { t.text_muted }))
+                    .child(row.card.label()),
+            )
+            .when_some(tip, |d, tip| {
+                d.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener({
+                    let id = id.clone();
+                    move |this, event: &MouseDownEvent, _window, cx| {
+                        this.agent_menu = Some((id.clone(), event.position));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.check_project_double_click(&id) {
+                    this.start_project_rename(id.clone(), name.clone(), window, cx);
+                } else {
+                    this.focus_project_from_sidebar(id.clone(), true, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
     fn render_agent_card(
         &self,
         row: &SessionRow,
@@ -697,11 +821,11 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// An agent and, when it has any, its sub-agents inside a container.
+    /// An agent and, when it has any, its sub-agents as lines under it.
     ///
-    /// A container rather than an indent: an epic's agent and the agents on
-    /// its stories are one piece of work, and a boundary around them says so
-    /// where a few pixels of whitespace only hinted at it. The header counts
+    /// The parent keeps its card; its sub-agents hang off a guide line below
+    /// it, one line each, so the family reads as one piece of work without a
+    /// second card per worker. The fold row counts
     /// the sub-agents that want you, so a collapsed glance still tells you
     /// whether to look inside — and it is what folds them away: clicking it
     /// hides the sub-agents under the parent's card, which changes nothing
@@ -733,7 +857,11 @@ impl Sidebar {
             used += consumed;
         }
         let nested = root.depth > 0;
-        let card = self.render_agent_card(root, nested, color, group_repo, cx);
+        let card = if nested {
+            self.render_agent_line(root, color, cx)
+        } else {
+            self.render_agent_card(root, false, color, group_repo, cx)
+        };
         if children.is_empty() {
             return (card, used);
         }
@@ -744,68 +872,70 @@ impl Sidebar {
             .sidebar_tree(cx)
             .is_some_and(|tree| tree.collapsed_agent_groups.contains(&root.info.id));
         let fold_id = root.info.id.clone();
-        // A quiet frame: the cards inside carry the family's colour on their
-        // accent bars, so the frame itself needs none.
+        // No frame: the sub-agents hang off a thin guide under their parent,
+        // one line each, so a coordinator with five workers reads as one
+        // card and a short list rather than six cards.
+        let guide = if attention {
+            okena_ui::theme::with_alpha(t.warning, 0.6)
+        } else {
+            okena_ui::theme::with_alpha(t.border, 0.9)
+        };
         let group = v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(4.0))
-            .p(px(4.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if attention {
-                okena_ui::theme::with_alpha(t.warning, 0.5)
-            } else {
-                okena_ui::theme::with_alpha(t.border, 0.5)
-            })
-            .bg(okena_ui::theme::with_alpha(t.bg_secondary, 0.35))
+            .gap(px(1.0))
             .child(card)
             .child(
-                h_flex()
-                    .id(SharedString::from(format!("agent-group-fold-{fold_id}")))
-                    .debug_selector(|| format!("agent-fold-{fold_id}"))
-                    .px(px(4.0))
-                    .gap(px(3.0))
-                    .items_center()
-                    .cursor_pointer()
-                    .rounded(px(3.0))
-                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .ml(px(if nested { 6.0 } else { 9.0 }))
+                    .pl(px(4.0))
+                    .border_l_1()
+                    .border_color(guide)
                     .child(
-                        svg()
-                            .path(if folded {
-                                "icons/chevron-right.svg"
-                            } else {
-                                "icons/chevron-down.svg"
-                            })
-                            .flex_shrink_0()
-                            .size(px(10.0))
-                            .text_color(rgb(t.text_muted)),
+                        h_flex()
+                            .id(SharedString::from(format!("agent-group-fold-{fold_id}")))
+                            .debug_selector(|| format!("agent-fold-{fold_id}"))
+                            .px(px(4.0))
+                            .py(px(1.0))
+                            .gap(px(3.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(rgb(t.bg_hover)))
+                            .child(
+                                svg()
+                                    .path(if folded {
+                                        "icons/chevron-right.svg"
+                                    } else {
+                                        "icons/chevron-down.svg"
+                                    })
+                                    .flex_shrink_0()
+                                    .size(px(9.0))
+                                    .text_color(rgb(t.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ui_text_ms(cx))
+                                    .text_color(rgb(if attention {
+                                        t.warning
+                                    } else {
+                                        t.text_muted
+                                    }))
+                                    .child(subtree_summary(&child_states)),
+                            )
+                            .on_click(cx.listener({
+                                let fold_id = fold_id.clone();
+                                move |this, _, _window, cx| {
+                                    this.toggle_agent_group(&fold_id, cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            })),
                     )
-                    .child(
-                        div()
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(if attention { t.warning } else { t.text_muted }))
-                            .child(subtree_summary(&child_states)),
-                    )
-                    .on_click(cx.listener({
-                        let fold_id = fold_id.clone();
-                        move |this, _, _window, cx| {
-                            this.toggle_agent_group(&fold_id, cx);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    })),
-            )
-            .when(!folded, |d| {
-                d.child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(4.0))
-                        .pl(px(6.0))
-                        .children(children),
-                )
-            });
+                    .when(!folded, |d| d.children(children)),
+            );
         (group.into_any_element(), used)
     }
 

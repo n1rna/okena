@@ -1709,6 +1709,21 @@ pub fn cli_project_set_parent(project: &str, parent: Option<&str>) -> i32 {
     })
 }
 
+/// `okena project nest <session> (<parent> | --none)`
+pub fn cli_project_nest(project: &str, parent: Option<&str>) -> i32 {
+    with_state_post(|state| {
+        let p = resolve::resolve_project(state, project)?;
+        let parent_id = parent
+            .map(|parent| resolve::resolve_project(state, parent).map(|p| p.id.clone()))
+            .transpose()?;
+        Ok(serde_json::json!({
+            "action": "agent_set_started_by",
+            "project_id": p.id,
+            "started_by": parent_id,
+        }))
+    })
+}
+
 /// `okena project focus <project> [--window]`
 pub fn cli_project_focus(project: &str, window: Option<&str>) -> i32 {
     with_state_post(|state| {
