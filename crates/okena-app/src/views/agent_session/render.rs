@@ -667,11 +667,8 @@ impl AgentSessionPanel {
         // it needs one that okena can resume.
         let movable = !info.closed()
             && info.resumable
-            && self.client.is_local_daemon()
-            // The panel holds the local client for every session; a remote one
-            // is told by its id.
-            && crate::views::host_route::connection_of(&self.project_id)
-                .is_none_or(|c| c == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID);
+            // The panel holds the client of the session's own daemon.
+            && self.client.is_local_daemon();
         if movable {
             for (id, name) in crate::views::host_route::connected_remotes(cx) {
                 let tip = match &self.moving {

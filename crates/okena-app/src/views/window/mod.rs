@@ -1202,7 +1202,15 @@ impl WindowView {
                 window_id,
             }
         });
-        let info_panel_ctx = self.local_daemon_action_client(cx).ok().map(|client| {
+        // The panel acts on the session where it lives: a devbox session's
+        // close, stop and delete go to the devbox's daemon, which knows it by
+        // its own id, not to the local one, which knows it only as a mirror.
+        let info_panel_client = self
+            .remote_params("", conn_id, cx)
+            .map(|(client, _)| client)
+            .ok_or(())
+            .or_else(|_| self.local_daemon_action_client(cx).map_err(|_| ()));
+        let info_panel_ctx = info_panel_client.ok().map(|client| {
             crate::views::agent_session::InfoPanelContext {
                 client,
                 request_broker: self.request_broker.clone(),
