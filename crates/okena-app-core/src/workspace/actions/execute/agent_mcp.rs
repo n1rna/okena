@@ -239,10 +239,9 @@ pub fn args_have_mcp(args: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        args_have_mcp, claude_hook_settings, codex_notify, default_mcp_args, shell_quote,
-        toml_string,
-    };
+    #[cfg(not(windows))]
+    use super::shell_quote;
+    use super::{args_have_mcp, claude_hook_settings, codex_notify, default_mcp_args, toml_string};
     use okena_workspace::settings::AppSettings;
 
     #[test]
