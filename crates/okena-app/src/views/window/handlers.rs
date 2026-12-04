@@ -164,6 +164,16 @@ impl WindowView {
         });
     }
 
+    /// Open or close the agent launcher, from the sidebar's + or its shortcut.
+    pub(super) fn toggle_agent_launcher(&mut self, cx: &mut Context<Self>) {
+        match self.local_daemon_action_client(cx) {
+            Ok(client) => self
+                .overlay_manager
+                .update(cx, |om, cx| om.toggle_agent_launcher(client, cx)),
+            Err(error) => crate::views::panels::toast::ToastManager::error(error, cx),
+        }
+    }
+
     pub(super) fn local_daemon_action_client(
         &self,
         cx: &Context<Self>,
@@ -1863,6 +1873,7 @@ impl WindowView {
                         om.open_settings_panel_at(workspace, page, section, endpoint, client, cx);
                     });
                 }
+                OverlayRequest::AgentLauncher => self.toggle_agent_launcher(cx),
                 OverlayRequest::NewAgentDialog(prefill) => {
                     let client = match prefill.connection_id.as_deref() {
                         Some(connection) if connection != okena_transport::client::LOCAL_DAEMON_CONNECTION_ID => {

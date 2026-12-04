@@ -10,7 +10,7 @@ use super::{
     JumpToNextPrompt, JumpToPreviousFailedCommand, JumpToPreviousPrompt, MinimizeTerminal,
     NewProject, NewWindow, NextSpace, OpenSettingsFile, Paste, PreviousSpace, Quit, ResetZoom,
     RestartDaemon, ReviewChanges, SaveDocument, ScrollDown, ScrollUp, Search, SearchNext,
-    SearchPrev, SendEscape, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette,
+    SearchPrev, SendEscape, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
     ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowSessionManager,
     ShowSettings, ShowThemeSelector, ShowWhatsNew, SplitHorizontal, SplitVertical,
@@ -612,6 +612,15 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
             description: "Open command palette for quick access to all commands",
             category: "Global",
             factory: || Box::new(ShowCommandPalette),
+        },
+    );
+    map.insert(
+        "ShowAgentLauncher",
+        ActionDescription {
+            name: "Start Agent",
+            description: "Start an agent in a project or on a machine",
+            category: "Global",
+            factory: || Box::new(ShowAgentLauncher),
         },
     );
     map.insert(
