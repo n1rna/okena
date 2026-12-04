@@ -190,8 +190,7 @@ impl AgentSessionPanel {
         strip.child(buttons).into_any_element()
     }
 
-    /// A section's label with its count, and a hairline running to the edge
-    /// so the sections read as blocks rather than one long list.
+    /// A section's label with its count.
     fn section_heading(&self, label: &str, count: Option<usize>, cx: &App) -> AnyElement {
         let t = theme(cx);
         h_flex()
@@ -221,7 +220,6 @@ impl AgentSessionPanel {
                     .child(format!("{n}"))
                     .into_any_element()
             }))
-            .child(div().flex_1().h(px(1.0)).bg(with_alpha(t.border, 0.6)))
             .into_any_element()
     }
 
