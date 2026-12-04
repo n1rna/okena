@@ -312,7 +312,7 @@ impl SettingsPanel {
         self.library.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::LibraryOrigins)
                     .and_then(|v| v.ok_or_else(|| "Missing library origins".to_string()))
@@ -375,7 +375,7 @@ impl SettingsPanel {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || client.post_action(action)).await;
+            let result = crate::blocking::unblock(move || client.post_action(action)).await;
             cx.update(|cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.library.busy = false;

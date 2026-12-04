@@ -228,7 +228,7 @@ impl HarnessPane {
         };
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(action)
                     .and_then(|v| v.ok_or_else(|| "Missing session result".to_string()))

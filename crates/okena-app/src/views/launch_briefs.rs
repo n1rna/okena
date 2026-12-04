@@ -75,7 +75,7 @@ pub(crate) fn brief_for(
 fn fetch(client: RemoteActionClient, flow: &'static str, cx: &mut App) {
     cx.spawn(async move |cx| {
         let asked = client.clone();
-        let result = smol::unblock(move || {
+        let result = crate::blocking::unblock(move || {
             asked.post_action(ActionRequest::PromptRender {
                 flow: flow.to_string(),
                 vars: Default::default(),

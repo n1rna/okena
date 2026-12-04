@@ -22,7 +22,7 @@ impl Okena {
         );
         let daemon_pid = request.daemon_pid;
         cx.spawn(async move |this, cx| {
-            let replaced = smol::unblock(move || {
+            let replaced = crate::blocking::unblock(move || {
                 okena_ext_updater::daemon_client::wait_for_replacement_daemon(daemon_pid)
             })
             .await;

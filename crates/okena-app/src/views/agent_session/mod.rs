@@ -328,7 +328,7 @@ impl AgentSessionPanel {
             let client = self.client.clone();
             let connection_id = connection_id.clone();
             cx.spawn(async move |this, cx| {
-                let result = smol::unblock(move || {
+                let result = crate::blocking::unblock(move || {
                     client
                         .post_action(okena_core::api::ActionRequest::TaskGetMany {
                             provider: provider.clone(),
@@ -396,7 +396,7 @@ impl AgentSessionPanel {
         let daemon_id =
             okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(okena_core::api::ActionRequest::AgentSendInstruction {
                     project_id: daemon_id,
                     text,
@@ -476,7 +476,7 @@ impl AgentSessionPanel {
         let daemon_id =
             okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
         cx.spawn(async move |_this, cx| {
-            let result = smol::unblock(move || client.post_action(action(daemon_id))).await;
+            let result = crate::blocking::unblock(move || client.post_action(action(daemon_id))).await;
             if let Err(error) = result {
                 cx.update(|cx| {
                     crate::views::panels::toast::ToastManager::error(
@@ -538,7 +538,7 @@ impl AgentSessionPanel {
             cx,
         );
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(okena_core::api::ActionRequest::AgentHandover {
                     project_id: daemon_id,
                     to,
@@ -591,7 +591,7 @@ impl AgentSessionPanel {
         let daemon_id =
             okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(okena_core::api::ActionRequest::LoopSet {
                     project_id: daemon_id,
                     goal: goal.map(str::to_string),
@@ -623,7 +623,7 @@ impl AgentSessionPanel {
         let daemon_id =
             okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
         cx.spawn(async move |_this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(okena_core::api::ActionRequest::AgentClose {
                     project_id: daemon_id,
                 })
@@ -656,7 +656,7 @@ impl AgentSessionPanel {
             okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
         let broker = self.request_broker.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(okena_core::api::ActionRequest::AgentReopen {
                     project_id: daemon_id,
                     fresh,
@@ -703,7 +703,7 @@ impl AgentSessionPanel {
         cx.notify();
 
         cx.spawn(async move |_this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(okena_core::api::ActionRequest::TaskDeleteWorkspace {
                         project_id: daemon_id,

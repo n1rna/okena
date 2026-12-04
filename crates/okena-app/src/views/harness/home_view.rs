@@ -81,7 +81,7 @@ impl HarnessPane {
         self.home.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let machines = smol::unblock(move || {
+            let machines = crate::blocking::unblock(move || {
                 targets
                     .into_iter()
                     .map(|(id, name, client)| MachineStatus {
@@ -97,7 +97,7 @@ impl HarnessPane {
             .await;
             let prs = if with_prs {
                 Some(
-                    smol::unblock(move || {
+                    crate::blocking::unblock(move || {
                         local
                             .post_action(ActionRequest::PullRequestsMine)
                             .map(|v| v.unwrap_or(Value::Null))
@@ -159,7 +159,7 @@ impl HarnessPane {
         self.home.running_job = Some(format!("{machine}/{job}"));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::AutomationsRun { job })
             })
             .await;

@@ -215,7 +215,7 @@ impl HarnessPane {
     pub(super) fn load_knowledge_layering(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::LibraryLayering)
                     .and_then(|v| v.ok_or_else(|| "Missing reply".to_string()))
@@ -353,7 +353,7 @@ impl HarnessPane {
         let client = self.client.clone();
         let wanted = path.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::LibraryOverrides { path })
                     .and_then(|v| v.ok_or_else(|| "Missing reply".to_string()))
@@ -395,7 +395,7 @@ impl HarnessPane {
         let target = root.clone();
         cx.spawn(async move |this, cx| {
             let wanted = path.clone();
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::LibraryOverride { root, path })
                     .map(|_| ())

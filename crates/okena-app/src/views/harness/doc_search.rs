@@ -333,7 +333,7 @@ impl HarnessPane {
                     return;
                 }
             }
-            let result = smol::unblock(move || -> Result<Found, String> {
+            let result = crate::blocking::unblock(move || -> Result<Found, String> {
                 let value = client
                     .post_action(request)?
                     .ok_or_else(|| "Missing search results".to_string())?;

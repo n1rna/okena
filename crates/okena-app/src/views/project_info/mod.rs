@@ -191,7 +191,7 @@ impl ProjectInfoPanel {
         let client = self.client.clone();
         let project_ids = vec![project_id];
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::ContextSearch {
                         // Everything, ranked by the daemon; the box narrows it
@@ -230,7 +230,7 @@ impl ProjectInfoPanel {
     fn refresh_roots(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let origins = smol::unblock(move || {
+            let origins = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::LibraryOrigins)
                     .and_then(|v| {
@@ -397,7 +397,7 @@ impl ProjectInfoPanel {
         let client = self.client.clone();
         let project_id = self.daemon_project_id();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::ProjectMapRead { project_id })
                     .and_then(|v| v.ok_or_else(|| "Missing project map".to_string()))
@@ -433,7 +433,7 @@ impl ProjectInfoPanel {
         self.links_reading = true;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::ProjectLinks)
                     .and_then(|v| v.ok_or_else(|| "Missing project links".to_string()))
@@ -476,7 +476,7 @@ impl ProjectInfoPanel {
 
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::ProjectsScan {
                         project_ids,
@@ -506,7 +506,7 @@ impl ProjectInfoPanel {
     fn refresh_default_agent(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::GetSettings)
                     .and_then(|v| v.ok_or_else(|| "Missing settings".to_string()))
@@ -540,7 +540,7 @@ impl ProjectInfoPanel {
         let client = self.client.clone();
         let project_id = self.daemon_project_id();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::ProjectScan {
                         project_id,

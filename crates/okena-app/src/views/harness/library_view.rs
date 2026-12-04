@@ -261,7 +261,7 @@ impl HarnessPane {
         let client = self.client.clone();
         let wanted = self.library.root_key.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || -> Result<Loaded, String> {
+            let result = crate::blocking::unblock(move || -> Result<Loaded, String> {
                 let origins = client
                     .post_action(ActionRequest::LibraryOrigins)
                     .and_then(|v| v.ok_or_else(|| "Missing library origins".to_string()))
@@ -455,7 +455,7 @@ impl HarnessPane {
         let root = self.library.root_key.clone();
         let wanted = path.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::LibraryRead { root, path })
                     .and_then(|v| v.ok_or_else(|| "Missing document".to_string()))

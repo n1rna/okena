@@ -670,7 +670,7 @@ impl HarnessPane {
         let provider = self.tasks.provider.clone();
 
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TasksAuthStatus)
                     .and_then(|v| v.ok_or_else(|| "Missing auth status".to_string()))
@@ -732,7 +732,7 @@ impl HarnessPane {
             .clone();
 
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TasksList { provider, scope })
                     .and_then(|v| v.ok_or_else(|| "Missing task list".to_string()))
@@ -817,7 +817,7 @@ impl HarnessPane {
 
         cx.spawn(async move |this, cx| {
             let label = provider.clone();
-            let (found, error) = smol::unblock(move || {
+            let (found, error) = crate::blocking::unblock(move || {
                 super::task_tree::walk_ancestors(&listed, |ids| {
                     client
                         .post_action(ActionRequest::TaskGetMany {
@@ -936,7 +936,7 @@ impl HarnessPane {
         let client = self.client.clone();
         let wanted = task.id.external_id.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::PromptRender {
                     flow: flow.to_string(),
                     vars: Default::default(),
@@ -1453,7 +1453,7 @@ impl HarnessPane {
     pub(super) fn refresh_default_agent(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::GetSettings)
                     .and_then(|v| v.ok_or_else(|| "Missing settings".to_string()))
@@ -1627,7 +1627,7 @@ impl HarnessPane {
         let provider = self.tasks.provider.clone();
 
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TaskStartWork {
                         context: extras.context,
@@ -1830,7 +1830,7 @@ impl HarnessPane {
 
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TaskGet {
                         provider,
@@ -1964,7 +1964,7 @@ impl HarnessPane {
         let provider = self.tasks.provider.clone();
         let key = external_id.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TaskChildren {
                         provider,
@@ -2546,7 +2546,7 @@ impl HarnessPane {
         let client = self.client.clone();
         let daemon_id = okena_transport::client::strip_prefix(&project_id, client.connection_id());
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TaskDeleteWorkspace {
                         project_id: daemon_id,

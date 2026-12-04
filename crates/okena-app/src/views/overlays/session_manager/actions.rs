@@ -16,7 +16,7 @@ impl SessionManager {
 
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::ListSessions)
                     .and_then(|value| value.ok_or_else(|| "Missing session list".to_string()))
@@ -127,7 +127,7 @@ impl SessionManager {
                 self.error_message = None;
                 let client = self.client.clone();
                 cx.spawn(async move |this, cx| {
-                    let result = smol::unblock(move || {
+                    let result = crate::blocking::unblock(move || {
                         client.post_action(ActionRequest::RenameSession { old_name, new_name })
                     })
                     .await;
@@ -170,7 +170,7 @@ impl SessionManager {
         let name = name.to_string();
         cx.spawn(async move |this, cx| {
             let result =
-                smol::unblock(move || client.post_action(ActionRequest::DeleteSession { name }))
+                crate::blocking::unblock(move || client.post_action(ActionRequest::DeleteSession { name }))
                     .await;
 
             cx.update(|cx| {
