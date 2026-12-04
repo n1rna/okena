@@ -6,7 +6,7 @@ use crate::theme::{ThemeColors, theme};
 use crate::ui::tokens::{ui_text_md, ui_text_ms, ui_text_sm, ui_text_xl};
 use crate::views::layout::layout_container::LayoutContainer;
 use crate::views::layout::pane_drag::PaneMoveState;
-use crate::views::layout::split_pane::{ActiveDrag, DragState};
+use crate::views::layout::split_pane::ActiveDrag;
 use crate::workspace::request_broker::RequestBroker;
 use crate::workspace::settings::HeaderDensity;
 use crate::workspace::state::{
@@ -196,8 +196,6 @@ pub struct ProjectColumn {
     /// This column's rendered width, captured each frame. Drives whether the
     /// info panel can sit beside the terminal or has to replace it.
     column_width: f32,
-    /// Width of the info panel when it floats over the terminal's right side.
-    info_panel_width: f32,
     /// Whether the info panel is expanded across the whole column rather than
     /// floating over its right side.
     info_expanded: bool,
@@ -206,36 +204,12 @@ pub struct ProjectColumn {
     info_showing: bool,
 }
 
-/// Default width of the info panel when it sits beside the terminal.
-const DEFAULT_INFO_PANEL_WIDTH: f32 = 320.0;
-/// Bounds on the drag. Narrower and the sections are unreadable; wider and the
-/// terminal it sits beside stops being usable, which is the thing you are
-/// actually working in.
-const MIN_INFO_PANEL_WIDTH: f32 = 240.0;
-const MAX_INFO_PANEL_WIDTH: f32 = 560.0;
-/// Below this column width the panel takes the whole column instead of sitting
-/// beside the terminal.
-///
-/// Set so the terminal keeps a usable width once the panel and its handle are
-/// subtracted — a terminal squeezed under ~40 columns is worse than no terminal
-/// at all, which is what the side-by-side layout would otherwise produce in a
-/// narrow overview column.
-const INFO_PANEL_SPLIT_MIN_COLUMN: f32 = MIN_INFO_PANEL_WIDTH + 420.0;
-
-// Compile-time invariants for the constants above. Asserted rather than tested
-// because they are facts about the numbers, not behaviour: getting one wrong
-// should fail the build, not a test run.
-const _: () = {
-    assert!(MIN_INFO_PANEL_WIDTH < DEFAULT_INFO_PANEL_WIDTH);
-    assert!(DEFAULT_INFO_PANEL_WIDTH < MAX_INFO_PANEL_WIDTH);
-    // A column at the threshold must fit the panel's default width, not just
-    // its minimum.
-    assert!(INFO_PANEL_SPLIT_MIN_COLUMN > DEFAULT_INFO_PANEL_WIDTH);
-    // And still leave the terminal beside it usable — otherwise the split
-    // produces a terminal too narrow to work in, which is the whole reason a
-    // narrow column takes the panel full-width instead.
-    assert!(INFO_PANEL_SPLIT_MIN_COLUMN - MIN_INFO_PANEL_WIDTH >= 400.0);
-};
+/// Width of the floating info panel.
+const INFO_PANEL_WIDTH: f32 = 380.0;
+/// Below this column width the panel covers the whole column instead of
+/// floating over its right side: the terminal beside it would be too narrow to
+/// read around.
+const INFO_PANEL_SPLIT_MIN_COLUMN: f32 = INFO_PANEL_WIDTH + 300.0;
 
 /// Which info panel a column shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -456,7 +430,6 @@ impl ProjectColumn {
             show_info: None,
             last_window_info: false,
             column_width: 0.0,
-            info_panel_width: DEFAULT_INFO_PANEL_WIDTH,
             info_expanded: false,
             info_showing: false,
         }
@@ -588,34 +561,6 @@ impl ProjectColumn {
         self.column_width >= INFO_PANEL_SPLIT_MIN_COLUMN
     }
 
-    /// Apply an info-panel drag. Clamped so it can neither vanish nor swallow
-    /// the terminal beside it.
-    pub fn set_info_panel_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        let clamped = width.clamp(MIN_INFO_PANEL_WIDTH, MAX_INFO_PANEL_WIDTH);
-        if (self.info_panel_width - clamped).abs() > f32::EPSILON {
-            self.info_panel_width = clamped;
-            cx.notify();
-        }
-    }
-
-    /// Drag handle on the floating panel's left edge. Drawn in the panel's
-    /// own fill so it reads as the panel's edge, lighting up under the
-    /// pointer like every other divider.
-    fn render_info_panel_handle(&self, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let project_id = self.project_id.clone();
-        let width = self.info_panel_width;
-        let active_drag = self.active_drag.clone();
-        okena_ui::resize_handle::ResizeHandle::new(false, t.bg_primary, t.border_active, move |position, _| {
-            *active_drag.borrow_mut() = Some(DragState::InfoPanel {
-                project_id,
-                initial_mouse_x: f32::from(position.x),
-                initial_width: width,
-            });
-        })
-        .into_any_element()
-    }
-
     /// The column's content with its info panel floating over it.
     ///
     /// A card over the terminal's right side rather than a pane beside it, so
@@ -631,7 +576,7 @@ impl ProjectColumn {
         const INSET: f32 = 8.0;
         let narrow = !self.info_panel_fits_beside();
         let expanded = self.info_expanded || narrow;
-        let width = self.info_panel_width;
+        let width = INFO_PANEL_WIDTH;
         let main = main(self, cx);
         let kind = info_kind(project);
         let panel = self.info_panel(project, cx);
@@ -666,17 +611,6 @@ impl ProjectColumn {
                 )
                 .into_any_element()
         });
-        // Outside the card, which clips: just left of its edge.
-        let handle = (!expanded && floating.is_some()).then(|| {
-            div()
-                .absolute()
-                .top(px(INSET + 12.0))
-                .bottom(px(INSET + 12.0))
-                .right(px(INSET + width + 2.0))
-                .child(self.render_info_panel_handle(cx))
-                .into_any_element()
-        });
-
         div()
             .id("project-column-content")
             .flex_1()
@@ -684,7 +618,6 @@ impl ProjectColumn {
             .relative()
             .overflow_hidden()
             .children(main.map(|main| div().size_full().child(main)))
-            .children(handle)
             .children(floating)
             .into_any_element()
     }

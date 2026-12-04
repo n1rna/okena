@@ -1171,23 +1171,6 @@ impl Render for WindowView {
                                     }
                                 }
                             }
-                            DragState::InfoPanel {
-                                project_id,
-                                initial_mouse_x,
-                                initial_width,
-                            } => {
-                                // The panel is on the right of the column, so
-                                // dragging the handle left widens it — the
-                                // delta is subtracted, not added.
-                                let delta = f32::from(event.position.x) - initial_mouse_x;
-                                let new_width = initial_width - delta;
-                                let project_id = project_id.clone();
-                                if let Some(col) = this.project_columns.get(&project_id).cloned() {
-                                    col.update(cx, |col, cx| {
-                                        col.set_info_panel_width(new_width, cx);
-                                    });
-                                }
-                            }
                             DragState::HookPanel {
                                 project_id,
                                 initial_mouse_y,

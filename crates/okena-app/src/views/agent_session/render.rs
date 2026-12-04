@@ -29,107 +29,182 @@ impl AgentSessionPanel {
             .into_any_element()
     }
 
-    /// The loop's phase and budget, with the buttons that change it.
-    fn render_loop_row(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+    /// The loop's state in a few words, and the colour it is drawn in.
+    fn loop_summary(
+        l: &okena_core::agent_loop::AgentLoop,
+        t: &okena_ui::theme::ThemeColors,
+    ) -> (String, u32) {
+        use okena_core::agent_loop::LoopPhase;
+        let color = match l.phase {
+            LoopPhase::Done | LoopPhase::Merged => t.success,
+            LoopPhase::Failed => t.error,
+            LoopPhase::Cancelled => t.text_muted,
+            _ => t.warning,
+        };
+        let mut text = format!("Loop → {} · {}", l.goal.label(), l.phase.label());
+        if !l.phase.is_finished() {
+            text.push_str(&format!(" · {}/{} nudges", l.nudges, l.max_nudges));
+            if let Some(on) = &l.waiting_on {
+                text.push_str(&format!(" · waiting on {on}"));
+            }
+        }
+        (text, color)
+    }
+
+    /// A small bordered button for the PR strip and the top bar.
+    fn pill_button(
+        &self,
+        id: impl Into<ElementId>,
+        icon: Option<&'static str>,
+        label: impl Into<SharedString>,
+        tone: u32,
+        filled: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let t = theme(cx);
+        let busy = self.looping;
+        h_flex()
+            .id(id)
+            .flex_shrink_0()
+            .cursor_pointer()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(24.0))
+            .px(px(9.0))
+            .rounded(px(6.0))
+            .border_1()
+            .when(filled, |d| {
+                d.bg(with_alpha(tone, 0.16))
+                    .border_color(with_alpha(tone, 0.45))
+                    .hover(move |s| s.bg(with_alpha(tone, 0.26)))
+            })
+            .when(!filled, |d| {
+                d.border_color(rgb(t.border))
+                    .hover(|s| s.bg(rgb(t.bg_hover)))
+            })
+            .text_size(ui_text_ms(cx))
+            .text_color(rgb(if busy && filled { t.text_muted } else { tone }))
+            .children(icon.map(|icon| {
+                svg()
+                    .path(icon)
+                    .flex_shrink_0()
+                    .size(px(12.0))
+                    .text_color(rgb(tone))
+            }))
+            .child(label.into())
+    }
+
+    /// What can be done with the session's open PR, under it: loop the agent
+    /// on it until it is reviewed, or carry it all the way to merged. While a
+    /// loop runs, where it is and the way to stop it.
+    fn render_pr_loop(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let running = info.looped.as_ref().filter(|l| !l.phase.is_finished());
         let merging = running.is_some_and(|l| l.goal == okena_core::agent_loop::LoopGoal::Merged);
-        let button = |id: &'static str, label: &'static str, tip: &'static str| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(4.0))
-                .hover(|s| s.bg(rgb(t.bg_hover)))
-                .text_size(ui_text_ms(cx))
-                .text_color(rgb(if self.looping {
-                    t.text_muted
-                } else {
-                    t.text_secondary
-                }))
-                .child(label)
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
-                })
-        };
-        let mut row = h_flex()
-            .mt(px(10.0))
-            .gap(px(4.0))
-            .items_center()
-            .flex_wrap();
+        let mut strip = v_flex().w_full().min_w_0().gap(px(6.0));
         if let Some(l) = &info.looped {
-            let color = match l.phase {
-                okena_core::agent_loop::LoopPhase::Done
-                | okena_core::agent_loop::LoopPhase::Merged => t.success,
-                okena_core::agent_loop::LoopPhase::Failed => t.error,
-                okena_core::agent_loop::LoopPhase::Cancelled => t.text_muted,
-                _ => t.warning,
-            };
-            let mut text = format!("Loop → {}: {}", l.goal.label(), l.phase.label());
-            if !l.phase.is_finished() {
-                text.push_str(&format!(" · {}/{} nudges", l.nudges, l.max_nudges));
-                if let Some(on) = &l.waiting_on {
-                    text.push_str(&format!(" · waiting on {on}"));
-                }
+            let (text, color) = Self::loop_summary(l, &t);
+            strip = strip.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(color))
+                            .child(text),
+                    ),
+            );
+            if let Some(detail) = l.detail.clone() {
+                strip = strip.child(self.note(detail, cx));
             }
-            row = row.child(self.chip(text, color, cx));
         }
-        row = row.child(if running.is_some() {
-            button(
-                "agent-panel-loop-stop",
-                "Stop loop",
-                "Stop waking the agent about its PR, and disarm the auto-merge the loop armed",
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _window, cx| this.set_loop(None, cx)),
-            )
-        } else {
-            button(
-                "agent-panel-loop",
-                "Loop",
-                "Wake the agent whenever its PR has something new for it (red CI, review threads, conflicts) until it is reviewed",
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _window, cx| this.set_loop(Some(""), cx)),
-            )
-        });
-        if !merging {
-            row = row.child(
-                button(
-                    "agent-panel-merge-it",
-                    "Merge it",
-                    "Loop until the PR is merged: arm auto-merge, ask a reviewer, and wake the agent for anything in the way",
+        let mut buttons = h_flex().gap(px(6.0)).flex_wrap();
+        if running.is_some() {
+            buttons = buttons.child(
+                self.pill_button(
+                    "agent-panel-loop-stop",
+                    Some("icons/stop.svg"),
+                    "Stop loop",
+                    t.text_secondary,
+                    false,
+                    cx,
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _window, cx| this.set_loop(Some("merged"), cx)),
-                ),
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new(
+                        "Stop waking the agent about its PR, and disarm the auto-merge the loop armed",
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _window, cx| this.set_loop(None, cx))),
+            );
+        } else {
+            buttons = buttons.child(
+                self.pill_button(
+                    "agent-panel-loop",
+                    Some("icons/refresh.svg"),
+                    "Loop until reviewed",
+                    t.text_secondary,
+                    false,
+                    cx,
+                )
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new(
+                        "Wake the agent whenever its PR has something new for it (red CI, review threads, conflicts) until it is approved",
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _window, cx| this.set_loop(Some(""), cx))),
             );
         }
-        if let Some(detail) = info.looped.as_ref().and_then(|l| l.detail.clone()) {
-            row = row.child(
-                div()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_muted))
-                    .child(detail),
+        if !merging {
+            buttons = buttons.child(
+                self.pill_button(
+                    "agent-panel-merge-it",
+                    Some("icons/git-pull-request.svg"),
+                    "Merge it",
+                    t.success,
+                    true,
+                    cx,
+                )
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new(
+                        "Loop until the PR is merged: arm auto-merge, ask a reviewer, and wake the agent for anything in the way",
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _window, cx| this.set_loop(Some("merged"), cx))),
             );
         }
-        row.into_any_element()
+        strip.child(buttons).into_any_element()
     }
 
+    /// A section's label with its count, and a hairline running to the edge
+    /// so the sections read as blocks rather than one long list.
     fn section_heading(&self, label: &str, count: Option<usize>, cx: &App) -> AnyElement {
         let t = theme(cx);
         h_flex()
+            .w_full()
             .items_center()
-            .justify_between()
-            .pt(px(8.0))
-            .pb(px(2.0))
+            .gap(px(6.0))
+            .pt(px(14.0))
+            .pb(px(4.0))
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(ui_text_ms(cx))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(t.text_muted))
                     .child(label.to_string()),
             )
@@ -137,11 +212,16 @@ impl AgentSessionPanel {
             // list reads as "none found" rather than "not countable".
             .children(count.map(|n| {
                 div()
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(t.bg_secondary))
                     .text_size(ui_text_ms(cx))
                     .text_color(rgb(t.text_muted))
                     .child(format!("{n}"))
                     .into_any_element()
             }))
+            .child(div().flex_1().h(px(1.0)).bg(with_alpha(t.border, 0.6)))
             .into_any_element()
     }
 
@@ -385,27 +465,11 @@ impl AgentSessionPanel {
         self.chip(activity.label(), activity.color(&t), cx)
     }
 
-    fn asset_row(&self, asset: &okena_core::session_assets::SessionAsset, cx: &App) -> AnyElement {
-        crate::views::components::render_asset_row(asset, theme(cx).bg_primary, cx)
-    }
-
-    /// The scrolling body: every section, in the same order at both densities.
-    fn render_info(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+    /// The panel's top, outside the scroll: who the session is and how it is
+    /// doing, what it runs on, and everything that acts on the session as a
+    /// whole — its agent's controls, and closing, moving or deleting it.
+    fn render_hero(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-
-        let mut body = v_flex()
-            .id(SharedString::from(format!(
-                "agent-panel-body-{}",
-                info.project_id
-            )))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(10.0))
-            .pb(px(12.0))
-            .gap(px(4.0));
-
-        // ── Session ──────────────────────────────────────────────────────────
         let mut facts = vec![self.chip(info.kind.label().to_string(), t.button_primary_bg, cx)];
         if let Some((extension, item)) = &info.origin {
             // Named as the user knows it, when this client has the extension.
@@ -465,8 +529,98 @@ impl AgentSessionPanel {
             });
         }
 
-        body = body
-            .child(self.section_heading("SESSION", None, cx))
+        // A loop with no open PR to sit on (still implementing, or its PR
+        // closed): said here, with the way to stop it.
+        let open_pr = info.assets.iter().any(crate::views::components::is_open_pr);
+        let stray_loop = (!open_pr && !info.closed())
+            .then(|| info.looped.as_ref())
+            .flatten()
+            .map(|l| {
+                let (text, color) = Self::loop_summary(l, &t);
+                let running = !l.phase.is_finished();
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(color))
+                            .child(text),
+                    )
+                    .when(running, |row| {
+                        row.child(
+                            self.pill_button(
+                                "agent-panel-loop-stop",
+                                None,
+                                "Stop loop",
+                                t.text_secondary,
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _window, cx| this.set_loop(None, cx))),
+                        )
+                    })
+                    .into_any_element()
+            });
+
+        let embedded = !self.density.has_header();
+        let activity = info.activity();
+        let title_row = embedded.then(|| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(8.0))
+                        .rounded_full()
+                        .bg(rgb(activity.color(&t))),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(ui_text(14.0, cx))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.text_primary))
+                                .child(info.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_ms(cx))
+                                .text_color(rgb(activity.color(&t)))
+                                .child(activity.label()),
+                        ),
+                )
+                .when(self.density.allows_delete(), |row| {
+                    row.child(self.render_session_actions(info, cx))
+                })
+                .into_any_element()
+        });
+
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .min_w_0()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .pt(px(10.0))
+            .pb(px(10.0))
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .children(title_row)
             .child(
                 h_flex()
                     .w_full()
@@ -485,9 +639,111 @@ impl AgentSessionPanel {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .pt(px(4.0))
                     .child(self.path_chip(&info.root, cx)),
+            )
+            .children(stray_loop)
+            .into_any_element()
+    }
+
+    /// Close, move and delete, at the top where you look for them: each ends
+    /// the session's place here, so none hides at the bottom of a scroll.
+    fn render_session_actions(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let mut row = h_flex().flex_shrink_0().items_center().gap(px(4.0));
+        if !info.closed() {
+            row = row.child(
+                self.pill_button("agent-panel-close", None, "Close", t.text_secondary, false, cx)
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new(
+                            "Stop the agent and move it to closed agents, \
+                             keeping its worktrees and everything it had",
+                        )
+                        .build(window, cx)
+                    })
+                    // No confirm card: nothing is lost, and the closed view
+                    // resumes it.
+                    .on_click(cx.listener(|this, _, _window, cx| this.close_session(cx))),
             );
+        }
+        // Only for a session on this machine: the daemon here carries it, and
+        // it needs one that okena can resume.
+        let movable = !info.closed()
+            && info.resumable
+            && self.client.is_local_daemon()
+            // The panel holds the local client for every session; a remote one
+            // is told by its id.
+            && crate::views::host_route::connection_of(&self.project_id)
+                .is_none_or(|c| c == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID);
+        if movable {
+            for (id, name) in crate::views::host_route::connected_remotes(cx) {
+                let tip = match &self.moving {
+                    Some(to) if *to == name => format!("Moving to {name}…"),
+                    _ => format!(
+                        "Move to {name}: stop the agent here and continue it there, \
+                         with its branch, uncommitted changes and conversation"
+                    ),
+                };
+                let tip = SharedString::from(tip);
+                row = row.child(
+                    okena_ui::icon_button::icon_button_sized(
+                        SharedString::from(format!("agent-panel-move-{id}")),
+                        "icons/server.svg",
+                        24.0,
+                        13.0,
+                        &t,
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.move_to(id.clone(), name.clone(), cx)
+                    })),
+                );
+            }
+        }
+        row.child(
+            okena_ui::icon_button::icon_button_sized(
+                "agent-panel-delete",
+                "icons/trash.svg",
+                24.0,
+                13.0,
+                &t,
+            )
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Delete session…").build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _window, cx| {
+                // Two steps on purpose: this removes checkouts. The defaults
+                // come back every time it opens.
+                this.pending_delete = Some(DeleteChoice::default());
+                cx.notify();
+            })),
+        )
+        .into_any_element()
+    }
+
+    /// The scrolling body: every section, in the same order at both densities.
+    fn render_info(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+
+        let mut body = v_flex()
+            .id(SharedString::from(format!(
+                "agent-panel-body-{}",
+                info.project_id
+            )))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(10.0))
+            .pb(px(12.0))
+            .gap(px(4.0));
+
+        // The armed delete first: it is the answer to the top bar's button.
+        if self.density.allows_delete()
+            && let Some(choice) = self.pending_delete
+        {
+            body = body.child(self.render_delete_confirm(info, choice, cx));
+        }
 
         // What it needs from you, first: an agent waiting on a decision is
         // the one thing on this panel that is blocking work.
@@ -626,126 +882,18 @@ impl AgentSessionPanel {
                 cx,
             ));
         }
-        for asset in &info.assets {
-            body = body.child(self.asset_row(asset, cx));
-        }
-
-        // ── Loop ─────────────────────────────────────────────────────────────
-        //
-        // The daemon's supervisor carries the PR through CI and review; this
-        // shows where it is and lets you start, stop or switch it to merging.
-        if !info.closed() {
-            body = body.child(self.render_loop_row(info, cx));
-        }
-
-        // ── Teardown ─────────────────────────────────────────────────────────
-        //
-        // Close beside Delete: both end the session's place in the Agents
-        // list, but Close keeps everything and Delete takes it down.
-        if self.density.allows_delete() {
-            body = body.child(match self.pending_delete {
-                Some(choice) => self.render_delete_confirm(info, choice, cx),
-                None => h_flex()
-                    .mt(px(10.0))
-                    .gap(px(4.0))
-                    .when(!info.closed(), |row| {
-                        row.child(
-                            div()
-                                .id("agent-panel-close")
-                                .cursor_pointer()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(4.0))
-                                .hover(|s| s.bg(rgb(t.bg_hover)))
-                                .text_size(ui_text_ms(cx))
-                                .text_color(rgb(t.text_secondary))
-                                .child("Close")
-                                .tooltip(|window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(
-                                        "Stop the agent and move it to closed agents, \
-                                         keeping its worktrees and everything it had",
-                                    )
-                                    .build(window, cx)
-                                })
-                                // No confirm card: nothing is lost, and the
-                                // closed view resumes it.
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _window, cx| this.close_session(cx)),
-                                ),
-                        )
-                    })
-                    // Only for a session on this machine: the daemon here
-                    // carries it, and it needs one that okena can resume.
-                    .when(
-                        !info.closed()
-                            && info.resumable
-                            && self.client.is_local_daemon()
-                            // The panel holds the local client for every
-                            // session; a remote one is told by its id.
-                            && crate::views::host_route::connection_of(&self.project_id)
-                                .is_none_or(|c| {
-                                    c == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID
-                                }),
-                        |row| {
-                            let remotes = crate::views::host_route::connected_remotes(cx);
-                            row.children(remotes.into_iter().map(|(id, name)| {
-                                let moving = self.moving.is_some();
-                                let label = match &self.moving {
-                                    Some(to) if *to == name => format!("Moving to {name}…"),
-                                    _ => format!("Move to {name}"),
-                                };
-                                let tip = format!(
-                                    "Stop the agent here and continue it on {name}: its branch, \
-                                     uncommitted changes and conversation go along"
-                                );
-                                div()
-                                    .id(SharedString::from(format!("agent-panel-move-{id}")))
-                                    .cursor_pointer()
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(4.0))
-                                    .hover(|s| s.bg(rgb(t.bg_hover)))
-                                    .text_size(ui_text_ms(cx))
-                                    .text_color(rgb(if moving { t.text_muted } else { t.text_secondary }))
-                                    .child(label)
-                                    .tooltip(move |window, cx| {
-                                        gpui_component::tooltip::Tooltip::new(tip.clone())
-                                            .build(window, cx)
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _window, cx| {
-                                            this.move_to(id.clone(), name.clone(), cx)
-                                        }),
-                                    )
-                            }))
-                        },
-                    )
-                    .child(
-                        div()
-                            .id("agent-panel-delete")
-                            .cursor_pointer()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(4.0))
-                            .hover(|s| s.bg(with_alpha(t.error, 0.1)))
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(t.error))
-                            .child("Delete")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _window, cx| {
-                                    // Two steps on purpose: this removes
-                                    // checkouts. The defaults come back every
-                                    // time it opens.
-                                    this.pending_delete = Some(DeleteChoice::default());
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .into_any_element(),
-            });
+        // The loop is about a PR, so it lives on one: the first open one.
+        let loop_on = (!info.closed())
+            .then(|| info.assets.iter().position(crate::views::components::is_open_pr))
+            .flatten();
+        for (i, asset) in info.assets.iter().enumerate() {
+            let footer = (loop_on == Some(i)).then(|| self.render_pr_loop(info, cx));
+            body = body.child(crate::views::components::render_asset_row_with(
+                asset,
+                theme(cx).bg_primary,
+                footer,
+                cx,
+            ));
         }
 
         body.into_any_element()
@@ -1256,8 +1404,15 @@ impl Render for AgentSessionPanel {
         let mut root = v_flex().size_full().bg(rgb(t.bg_primary));
         if self.density.has_header() {
             root = root.child(self.render_header(&info, tab, testing, cx));
-        } else if let Some(testing_live) = testing {
-            root = root.child(self.render_tab_strip(tab, testing_live, cx));
+        } else {
+            // Who the session is stays on top whatever tab is showing.
+            root = root.child(self.render_hero(&info, cx));
+            if let Some(testing_live) = testing {
+                root = root.child(self.render_tab_strip(tab, testing_live, cx));
+            }
+        }
+        if self.density.has_header() && tab == PanelTab::Info {
+            root = root.child(self.render_hero(&info, cx));
         }
         root.child(body)
     }

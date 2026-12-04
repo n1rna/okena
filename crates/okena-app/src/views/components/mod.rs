@@ -39,4 +39,4 @@ pub use ui_helpers::{
 };
 pub use worktree_card::{WorktreeSummary, render_worktree_card};
 pub mod asset_row;
-pub use asset_row::render_asset_row;
+pub use asset_row::{is_open_pr, render_asset_row, render_asset_row_with};
