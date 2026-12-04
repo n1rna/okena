@@ -303,6 +303,17 @@ pub struct WindowView {
 }
 
 impl WindowView {
+    /// The column of the project that owns the focused terminal, or of the
+    /// focused project when it has no terminal yet.
+    pub(crate) fn focused_project_column(&self, cx: &App) -> Option<Entity<ProjectColumn>> {
+        let fm = self.focus_manager.read(cx);
+        let project_id = fm
+            .focused_terminal_state()
+            .map(|state| state.project_id)
+            .or_else(|| fm.focused_project_id().map(String::from))?;
+        self.project_columns.get(&project_id).cloned()
+    }
+
     pub fn new(
         window_id: WindowId,
         workspace: Entity<Workspace>,

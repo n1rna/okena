@@ -5,7 +5,7 @@ use crate::keybindings::{
     About, AddTab, CheckForUpdates, ClearFocus, CloseWindow, CreateWorktree, EqualizeLayout,
     FocusActiveProject, FocusSidebar, InstallUpdate, NewProject, NewWindow, OpenSettingsFile,
     FocusIslandSearch, NextSpace, PreviousSpace, RestartDaemon, ReviewChanges, ShowAiProxyActivity,
-    ShowBranchSwitcher, ShowCommandPalette, ShowContentSearch, ShowDiffViewer, ShowFileSearch,
+    ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowContentSearch, ShowDiffViewer, ShowFileSearch,
     ShowHarness, ShowHookLog, ShowKeybindings, ShowLogConsole, ShowPairingDialog,
     ShowProfileManager, ShowProjectSwitcher, ShowSessionManager, ShowSettings, ShowThemeSelector,
     ShowWhatsNew, StartAllServices, StopAllServices, SwitchToSpace1, SwitchToSpace2,
@@ -1367,16 +1367,18 @@ impl Render for WindowView {
                 // Resolve the project that owns the focused terminal (falls
                 // back to the explicitly-focused project for projects without
                 // any terminal yet).
-                let project_id = {
-                    let fm = this.focus_manager.read(cx);
-                    fm.focused_terminal_state()
-                        .map(|state| state.project_id)
-                        .or_else(|| fm.focused_project_id().map(String::from))
-                };
-                if let Some(project_id) = project_id
-                    && let Some(col) = this.project_columns.get(&project_id).cloned()
-                {
+                if let Some(col) = this.focused_project_column(cx) {
                     col.update(cx, |col, cx| col.show_branch_picker(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInfoPanel, _window, cx| {
+                if let Some(col) = this.focused_project_column(cx) {
+                    col.update(cx, |col, cx| col.toggle_info_panel(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInfoPanelExpanded, _window, cx| {
+                if let Some(col) = this.focused_project_column(cx) {
+                    col.update(cx, |col, cx| col.toggle_info_expanded(cx));
                 }
             }))
             // Handle equalize layout action

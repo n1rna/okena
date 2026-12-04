@@ -10,7 +10,7 @@ use super::{
     JumpToNextPrompt, JumpToPreviousFailedCommand, JumpToPreviousPrompt, MinimizeTerminal,
     NewProject, NewWindow, NextSpace, OpenSettingsFile, Paste, PreviousSpace, Quit, ResetZoom,
     RestartDaemon, ReviewChanges, SaveDocument, ScrollDown, ScrollUp, Search, SearchNext,
-    SearchPrev, SendEscape, ShowAiProxyActivity, ShowBranchSwitcher, ShowCommandPalette,
+    SearchPrev, SendEscape, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
     ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowSessionManager,
     ShowSettings, ShowThemeSelector, ShowWhatsNew, SplitHorizontal, SplitVertical,
@@ -828,6 +828,25 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
             description: "Open the branch switcher for the focused project",
             category: "Git",
             factory: || Box::new(ShowBranchSwitcher),
+        },
+    );
+
+    map.insert(
+        "ToggleInfoPanel",
+        ActionDescription {
+            name: "Toggle Info Panel",
+            description: "Show or hide the focused project's or session's info panel",
+            category: "Layout",
+            factory: || Box::new(ToggleInfoPanel),
+        },
+    );
+    map.insert(
+        "ToggleInfoPanelExpanded",
+        ActionDescription {
+            name: "Expand Info Panel",
+            description: "Expand the focused info panel across its column, or shrink it back",
+            category: "Layout",
+            factory: || Box::new(ToggleInfoPanelExpanded),
         },
     );
 

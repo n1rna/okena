@@ -442,6 +442,23 @@ impl KeybindingConfig {
             ],
         );
 
+        // Not ctrl-i elsewhere: that is Tab to a terminal.
+        bindings.insert(
+            "ToggleInfoPanel".to_string(),
+            vec![
+                cmd_default("cmd-i", None),
+                ctrl_default("ctrl-shift-i", None),
+            ],
+        );
+
+        bindings.insert(
+            "ToggleInfoPanelExpanded".to_string(),
+            vec![
+                cmd_default("cmd-shift-i", None),
+                ctrl_default("ctrl-alt-i", None),
+            ],
+        );
+
         bindings.insert(
             "NewProject".to_string(),
             vec![cmd_default("cmd-n", None), ctrl_default("ctrl-n", None)],
