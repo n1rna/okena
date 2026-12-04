@@ -1,7 +1,7 @@
 use alacritty_terminal::grid::{Dimensions, GridCell, Row};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
 use super::Terminal;
@@ -180,6 +180,10 @@ fn write_history<L>(buf: &mut Vec<u8>, view: &HistoryView<'_, L>, current: &mut 
 fn write_row(buf: &mut Vec<u8>, row: &Row<Cell>, current: &mut SgrState, end: usize) {
     let default_fg = Color::Named(NamedColor::Foreground);
     let default_bg = Color::Named(NamedColor::Background);
+    // The OSC 8 link open at this point of the row. A link is closed at the
+    // end of every row and opened again on the next with the same id, which
+    // keeps a wrapped link one link on the replaying end.
+    let mut link: Option<Hyperlink> = None;
 
     for col_idx in 0..end {
         let cell = &row[Column(col_idx)];
@@ -187,6 +191,12 @@ fn write_row(buf: &mut Vec<u8>, row: &Row<Cell>, current: &mut SgrState, end: us
         // Skip wide char spacer cells
         if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
             continue;
+        }
+
+        let cell_link = cell.hyperlink();
+        if cell_link != link {
+            write_hyperlink(buf, cell_link.as_ref());
+            link = cell_link;
         }
 
         // Determine desired SGR state
@@ -229,6 +239,34 @@ fn write_row(buf: &mut Vec<u8>, row: &Row<Cell>, current: &mut SgrState, end: us
             buf.extend_from_slice(mark.encode_utf8(&mut utf8_buf).as_bytes());
         }
     }
+
+    if link.is_some() {
+        write_hyperlink(buf, None);
+    }
+}
+
+/// Open an OSC 8 hyperlink, or close the open one with `None`.
+///
+/// Without it a snapshot keeps a link's text and colour but not its target,
+/// so a client that attaches (or catches up) after an agent printed a link
+/// shows text it cannot open.
+fn write_hyperlink(buf: &mut Vec<u8>, link: Option<&Hyperlink>) {
+    // The parser that read them stops at BEL/ESC, so control bytes can only
+    // be absent here; dropping any keeps the sequence closed regardless.
+    fn clean(s: &str) -> impl Iterator<Item = char> + '_ {
+        s.chars().filter(|c| !c.is_control())
+    }
+    buf.extend_from_slice(b"\x1b]8;");
+    if let Some(link) = link {
+        let mut text = String::from("id=");
+        text.extend(clean(link.id()).filter(|c| *c != ':' && *c != ';'));
+        text.push(';');
+        text.extend(clean(link.uri()));
+        buf.extend_from_slice(text.as_bytes());
+    } else {
+        buf.push(b';');
+    }
+    buf.extend_from_slice(b"\x1b\\");
 }
 
 /// Write CSI cursor position: `\x1b[{row};{col}H`
@@ -473,6 +511,32 @@ mod tests {
             vec![('e', vec!['\u{0301}']), ('x', Vec::new())],
             "the mirror lost the mark or shifted a column"
         );
+    }
+
+    #[test]
+    fn a_snapshot_keeps_where_each_hyperlink_points() {
+        let source = terminal("source");
+        source.process_output(
+            b"see \x1b]8;id=pr;https://example.com/pr/1\x1b\\the PR\x1b]8;;\x1b\\ and \
+              \x1b]8;;https://example.com/b\x1b\\b\x1b]8;;\x1b\\.",
+        );
+        let link_at = |t: &Terminal, col| t.hyperlink_at(col, 0);
+        assert_eq!(link_at(&source, 5).as_deref(), Some("https://example.com/pr/1"));
+
+        let mirror = terminal("mirror");
+        mirror.process_output(&source.render_snapshot());
+        assert_eq!(first_row(&mirror), "see the PR and b.");
+        assert_eq!(link_at(&mirror, 3), None, "the space before the link");
+        for col in 4..10 {
+            assert_eq!(
+                link_at(&mirror, col).as_deref(),
+                Some("https://example.com/pr/1"),
+                "column {col}"
+            );
+        }
+        assert_eq!(link_at(&mirror, 10), None, "the link ends with its text");
+        assert_eq!(link_at(&mirror, 15).as_deref(), Some("https://example.com/b"));
+        assert_eq!(link_at(&mirror, 16), None);
     }
 
     #[test]
