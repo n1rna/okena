@@ -212,9 +212,7 @@ impl Engine {
             "project_ids": [home_id],
             "purpose": { "kind": "orchestrator" },
         });
-        if let Some(command) = &oc.agent_command {
-            start["agent_command"] = command.clone().into();
-        }
+        start["agent_command"] = self.agent_command(oc.agent_command.as_deref()).into();
         if let Some(model) = oc.model.as_deref().filter(|m| !m.trim().is_empty()) {
             start["model"] = model.into();
         }
@@ -594,7 +592,10 @@ impl Engine {
             "root": root,
             "project_ids": [project_id],
         });
-        for key in ["name", "model", "agent_command"] {
+        start["agent_command"] = self
+            .agent_command(args.get("agent_command").and_then(Value::as_str))
+            .into();
+        for key in ["name", "model"] {
             if let Some(v) = args
                 .get(key)
                 .and_then(Value::as_str)

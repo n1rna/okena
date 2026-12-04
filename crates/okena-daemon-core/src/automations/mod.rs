@@ -114,6 +114,15 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The agent CLI a session the automations start runs: the one asked
+    /// for, else the harness default, else `claude`. Without the last step a
+    /// machine with no default set got a bare shell where its agent should
+    /// be, in a session nobody is watching to notice.
+    pub fn agent_command(&self, asked: Option<&str>) -> String {
+        let configured = self.settings.lock().harness.agent_command.clone();
+        pick_agent_command(asked, configured.as_deref())
+    }
+
     /// Text a person wrote, with partials from this machine's knowledge
     /// roots filled in. A placeholder that names nothing stays as written.
     pub fn render_text(&self, template: &str, vars: &okena_knowledge::prompts::Vars<'_>) -> String {
@@ -511,4 +520,28 @@ fn hostname() -> String {
         .filter(|h| !h.is_empty())
         .map(|h| h.split('.').next().unwrap_or(&h).to_string())
         .unwrap_or_else(|| "this machine".into())
+}
+
+/// See [`Engine::agent_command`].
+fn pick_agent_command(asked: Option<&str>, configured: Option<&str>) -> String {
+    [asked, configured]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|c| !c.is_empty())
+        .unwrap_or("claude")
+        .to_string()
+}
+
+#[cfg(test)]
+mod agent_command_tests {
+    use super::pick_agent_command;
+
+    #[test]
+    fn a_session_gets_an_agent_even_with_no_default_set() {
+        assert_eq!(pick_agent_command(None, None), "claude");
+        assert_eq!(pick_agent_command(Some(" "), Some("")), "claude");
+        assert_eq!(pick_agent_command(None, Some("codex")), "codex");
+        assert_eq!(pick_agent_command(Some("copilot"), Some("codex")), "copilot");
+    }
 }

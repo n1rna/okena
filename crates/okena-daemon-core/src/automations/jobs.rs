@@ -243,9 +243,7 @@ pub async fn fire(
                 "project_ids": [project_id],
                 "purpose": { "kind": "automation", "job": key },
             });
-            if let Some(command) = &job.agent_command {
-                start["agent_command"] = command.clone().into();
-            }
+            start["agent_command"] = engine.agent_command(job.agent_command.as_deref()).into();
             if let Some(model) = &job.model {
                 start["model"] = model.clone().into();
             }

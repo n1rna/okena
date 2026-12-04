@@ -64,7 +64,7 @@ that pass while the daemon is down are not replayed.
   - `github_runs`: polls each watch's newest completed runs through `gh` (ETags, so an unchanged list costs no quota). The first poll only remembers what is there, so adding a job never fires on history. A run fires when its conclusion is listed (empty list: any) and every `require_jobs` job succeeded (`build` also covers matrix children `build / …`). Every new matching run of one poll goes to one firing.
   - `manual`: only `okena automations run`.
 - **`run`**: `prompt` (the text), `skill` (`/<name>`), or `command` (the body of the project's `.claude/commands/<name>.md`). A GitHub firing adds a `[github]` block per run: workflow, run number, conclusion, sha, title, branch, the named jobs' outcomes and the run's URL.
-- **The session**: a free-form agent session rooted at the project, named after the job, tagged `{"kind": "automation", "job": <id>}`. `agent_command` and `model` override the harness defaults.
+- **The session**: a free-form agent session rooted at the project, named after the job, tagged `{"kind": "automation", "job": <id>}`. `agent_command` and `model` override the harness defaults; with no agent command anywhere it runs `claude`.
 - **`on_conflict`**, when a session the job started is still open:
   - `skip` (default): do nothing.
   - `restart`: close it and start afresh.
@@ -277,7 +277,7 @@ restart.
     "enabled": true,
     "mode": "act",            // observe | nudge | act
     "model": "fable",         // optional; else the agent CLI's default
-    "agent_command": null,    // optional; else harness.agent_command
+    "agent_command": null,    // optional; else harness.agent_command, else claude
     "project": ""             // where its session runs; empty: the first git checkout that is not a worktree or the home folder
   }
 }
