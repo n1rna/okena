@@ -272,6 +272,7 @@ fn reconcile_info(
     column_choice: &mut Option<bool>,
     last_window: &mut bool,
     window: bool,
+    shown_by_default: bool,
 ) -> bool {
     if !available {
         return false;
@@ -280,7 +281,7 @@ fn reconcile_info(
         *last_window = window;
         *column_choice = None;
     }
-    column_choice.unwrap_or(window)
+    column_choice.unwrap_or(window || shown_by_default)
 }
 
 impl ProjectColumn {
@@ -546,12 +547,22 @@ impl ProjectColumn {
         if available && content == ColumnContent::Closed {
             return true;
         }
-        let window_flag = self.workspace.read(cx).grid_show_info(self.window_id);
+        let ws = self.workspace.read(cx);
+        let window_flag = ws.grid_show_info(self.window_id);
+        // An agent session opens with its panel beside it: what it is doing
+        // and what it made is most of why you opened it. Only where the panel
+        // fits beside the terminal, so it never hides the agent's screen
+        // unasked; closing it sticks for the column.
+        let shown_by_default = self.info_panel_fits_beside()
+            && ws
+                .project(&self.project_id)
+                .is_some_and(|p| info_kind(p) == InfoKind::Agent);
         reconcile_info(
             available,
             &mut self.show_info,
             &mut self.last_window_info,
             window_flag,
+            shown_by_default,
         )
     }
 
@@ -2449,12 +2460,22 @@ mod info_tests {
     ) -> (bool, Option<bool>, bool) {
         let mut choice = column_choice;
         let mut last = last_window;
-        let showing = reconcile_info(available, &mut choice, &mut last, window);
+        let showing = reconcile_info(available, &mut choice, &mut last, window, false);
         (showing, choice, last)
     }
 
     fn project(json: serde_json::Value) -> crate::workspace::state::ProjectData {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn a_session_shows_its_panel_until_its_column_closes_it() {
+        let mut choice = None;
+        let mut last = false;
+        assert!(reconcile_info(true, &mut choice, &mut last, false, true));
+        choice = Some(false);
+        assert!(!reconcile_info(true, &mut choice, &mut last, false, true));
+        assert!(!reconcile_info(false, &mut None, &mut false, false, true));
     }
 
     #[test]
