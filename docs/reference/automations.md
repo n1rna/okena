@@ -286,7 +286,7 @@ restart.
 Its tools come from okena's MCP (`okena mcp`). Each call carries the
 caller's terminal, and the daemon checks the caller before doing anything:
 the orchestrator session gets the tools its mode allows, every other session
-only the read tools. A refused call does nothing and says which mode it
+the read tools (and see below for the sessions it started). A refused call does nothing and says which mode it
 needs. The mode is the daemon's to enforce, not the prompt's.
 
 | Mode | Tools |
@@ -294,6 +294,11 @@ needs. The mode is the daemon's to enforce, not the prompt's.
 | `observe` | `okena_list_sessions` (id, name, project, machine, branch, task, activity, reported state and question, PRs, loop), `okena_read_session` (the same, plus path, worktrees, suggestions, its pending wake and the last lines of its agent's screen) |
 | `nudge` | the above, `okena_message_session`, `okena_wake_me { in_minutes \| at, reason }`, `okena_notify { title?, text }` |
 | `act` | the above, `okena_answer_question` (only to a session waiting on a question), `okena_stop_session { close? }`, `okena_start_session { project, goal, branch?, name?, model? }` (with `branch`, on a new worktree of it); the new session is listed under the session that started it, `okena_loop_session { session, goal: reviewed \| merged \| off }` |
+
+Any session, whatever the mode, may also use `okena_message_session` and
+`okena_answer_question` on the sessions it started, and on theirs (by
+`started_by`, as the agents list nests them): a coordinator steering the
+agents it started with `okena_start_work`. Nothing else they can do grows.
 
 A session is named by its id, its name, its task key or a branch it pushed.
 No tool acts on the caller's own session.

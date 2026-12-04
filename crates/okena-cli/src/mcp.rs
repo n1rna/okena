@@ -735,7 +735,8 @@ fn session_tool_definitions() -> Value {
             "description":
                 "Type a message into another session's agent and submit it, as if the \
                  person had. Be specific: the PR, the failing check, what to do and \
-                 where to stop. Orchestrator only; needs autonomy `nudge`.",
+                 where to stop. For the sessions you started (and the ones they \
+                 started); the orchestrator, with autonomy `nudge`, for any session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -802,8 +803,9 @@ fn session_tool_definitions() -> Value {
             "name": "okena_answer_question",
             "description":
                 "Answer a session that is waiting on a question (its `activity` or \
-                 `state` is `needs_input`). Refused when it is not waiting. \
-                 Orchestrator only; needs autonomy `act`.",
+                 `state` is `needs_input`). Refused when it is not waiting. For the \
+                 sessions you started (and the ones they started); the orchestrator, \
+                 with autonomy `act`, for any session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

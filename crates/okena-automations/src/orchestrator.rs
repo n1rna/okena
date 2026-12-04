@@ -139,6 +139,16 @@ impl Tool {
         Tool::ALL.into_iter().find(|t| t.name() == name)
     }
 
+    /// Whether any session may use it on a session it started.
+    ///
+    /// A coordinator starts an agent per group of tasks and is briefed to
+    /// answer their questions and keep the boundaries it drew; it needs to
+    /// talk to them for that. The orchestrator's mode limits the
+    /// orchestrator, not this.
+    pub const fn for_own_sessions(self) -> bool {
+        matches!(self, Tool::MessageSession | Tool::AnswerQuestion)
+    }
+
     /// The lowest mode that allows it.
     pub const fn mode(self) -> Mode {
         match self {
@@ -174,12 +184,37 @@ pub fn permit(caller: Caller, tool: Tool) -> Result<(), String> {
             mode.id(),
         )),
         Caller::Session if needed == Mode::Observe => Ok(()),
+        Caller::Session if tool.for_own_sessions() => Err(format!(
+            "okena_{} works on the sessions you started (and the ones they started); this \
+             one is not among them. Nothing was done.",
+            tool.name()
+        )),
         Caller::Session => Err(format!(
             "okena_{} is only for this machine's orchestrator session; other sessions may only \
-             list and read sessions. Nothing was done.",
+             list and read sessions, and message or answer the sessions they started. Nothing \
+             was done.",
             tool.name()
         )),
     }
+}
+
+/// Whether `session` was started by `starter`, directly or by a session
+/// `starter` started. `started_by` reads a session's starter.
+pub fn started_under(
+    session: &str,
+    starter: &str,
+    started_by: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let mut at = session.to_string();
+    // Nesting refuses cycles; the cap only guards a hand-edited workspace.
+    for _ in 0..64 {
+        match started_by(&at) {
+            Some(parent) if parent == starter => return true,
+            Some(parent) => at = parent,
+            None => return false,
+        }
+    }
+    false
 }
 
 /// The shortest and longest a wake may be set for.
@@ -302,6 +337,32 @@ mod tests {
                 "{tool:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_session_reaches_the_sessions_it_started_and_their_own() {
+        let starter = |id: &str| match id {
+            "a" | "b" => Some("lead".to_string()),
+            "a1" => Some("a".to_string()),
+            "loop1" => Some("loop2".to_string()),
+            "loop2" => Some("loop1".to_string()),
+            _ => None,
+        };
+        assert!(started_under("a", "lead", starter));
+        assert!(started_under("a1", "lead", starter), "a grandchild");
+        assert!(started_under("a1", "a", starter));
+        assert!(!started_under("b", "a", starter), "a sibling");
+        assert!(!started_under("lead", "a", starter), "its own starter");
+        assert!(!started_under("lone", "lead", starter));
+        assert!(!started_under("loop1", "lead", starter), "a cycle ends");
+    }
+
+    #[test]
+    fn only_messages_and_answers_reach_a_started_session() {
+        let own: Vec<_> = Tool::ALL.into_iter().filter(|t| t.for_own_sessions()).collect();
+        assert_eq!(own, vec![Tool::MessageSession, Tool::AnswerQuestion]);
+        let refusal = permit(Caller::Session, Tool::MessageSession).unwrap_err();
+        assert!(refusal.contains("sessions you started"), "{refusal}");
     }
 
     #[test]

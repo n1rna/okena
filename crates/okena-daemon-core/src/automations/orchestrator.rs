@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use okena_automations::AutomationsConfig;
-use okena_automations::orchestrator::{Caller, Tool, permit, wake_time};
+use okena_automations::orchestrator::{Caller, Tool, permit, started_under, wake_time};
 use okena_core::agent_activity::AgentActivity;
 use okena_state::ProjectData;
 use serde_json::{Value, json};
@@ -41,7 +41,18 @@ impl Engine {
             }
             _ => Caller::Session,
         };
-        permit(caller, tool)?;
+        if let Err(refusal) = permit(caller, tool) {
+            // Any session may message and answer the sessions it started.
+            let own = caller == Caller::Session
+                && tool.for_own_sessions()
+                && caller_session.as_deref().is_some_and(|me| {
+                    self.target(args, Some(me))
+                        .is_ok_and(|target| self.started_under(&target.id, me))
+                });
+            if !own {
+                return Err(refusal);
+            }
+        }
         match tool {
             Tool::ListSessions => self.list_sessions(args).await,
             Tool::ReadSession => self.read_session(args).await,
@@ -302,6 +313,14 @@ impl Engine {
                 );
             }
         }
+    }
+
+    /// Whether `session` was started by `starter`, or by a session it started.
+    fn started_under(&self, session: &str, starter: &str) -> bool {
+        let ws = self.workspace.lock();
+        started_under(session, starter, |id| {
+            ws.project(id).and_then(|p| p.started_by.clone())
+        })
     }
 
     fn is_orchestrator(&self, session: &str) -> bool {
@@ -827,7 +846,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(e.contains("only for this machine's orchestrator"), "{e}");
+        assert!(e.contains("sessions you started"), "{e}");
         assert!(sent.lock().is_empty());
 
         engine
@@ -838,6 +857,69 @@ mod tests {
             sent.lock().as_slice(),
             [ActionRequest::AgentStop { project_id }] if project_id == "worker"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_coordinator_messages_the_agents_it_started_and_no_others() {
+        let (mut engine, rx) = engine();
+        let sent = answer_all(rx);
+        {
+            let mut ws = engine.workspace.lock();
+            let mut lead = project("lead", "/work/repo", Some("t-lead"), true);
+            lead.started_by = None;
+            let mut child = project("child", "/work/repo", Some("t-child"), true);
+            child.started_by = Some("lead".into());
+            let mut grandchild = project("grandchild", "/work/repo", Some("t-gc"), true);
+            grandchild.started_by = Some("child".into());
+            let mut data = ws.data().clone();
+            data.projects.extend([lead, child, grandchild]);
+            data.project_order = data.projects.iter().map(|p| p.id.clone()).collect();
+            *ws = Workspace::new(data);
+        }
+        // The orchestrator's mode does not limit a coordinator.
+        let c = config(Mode::Observe);
+        for to in ["child", "grandchild"] {
+            let out = engine
+                .orchestrator_tool(
+                    &c,
+                    "t-lead",
+                    "okena_message_session",
+                    &json!({ "session": to, "text": "keep to netsuite.md" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(out["session"], to);
+        }
+        assert!(matches!(
+            sent.lock().as_slice(),
+            [
+                ActionRequest::AgentSendInstruction { project_id: a, .. },
+                ActionRequest::AgentSendInstruction { project_id: b, .. },
+            ] if a == "child" && b == "grandchild"
+        ));
+
+        // Not a session it started, and not a tool beyond talking to one.
+        let e = engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_message_session",
+                &json!({ "session": "worker", "text": "hi" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.contains("sessions you started"), "{e}");
+        let e = engine
+            .orchestrator_tool(&c, "t-child", "okena_message_session", &json!({ "session": "lead", "text": "hi" }))
+            .await
+            .unwrap_err();
+        assert!(e.contains("sessions you started"), "{e}");
+        let e = engine
+            .orchestrator_tool(&c, "t-lead", "okena_stop_session", &json!({ "session": "child" }))
+            .await
+            .unwrap_err();
+        assert!(e.contains("only for this machine's orchestrator"), "{e}");
+        assert_eq!(sent.lock().len(), 2);
     }
 
     #[tokio::test]
