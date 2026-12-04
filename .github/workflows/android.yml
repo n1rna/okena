@@ -48,8 +48,9 @@ concurrency:
 jobs:
   bundle:
     runs-on: ubuntu-latest
-    # 20, not 10: PR runs read main's caches only, and a cold ccache run takes ~15 min.
-    timeout-minutes: 20
+    # 30, not 10: PR runs read main's caches only; a cold ccache run takes ~15 min
+    # to build and the whole job ran past 20 with every step passing.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: mobile/rn
