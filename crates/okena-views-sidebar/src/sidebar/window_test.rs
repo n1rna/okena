@@ -331,7 +331,7 @@ fn dragging_a_pinned_agent_within_the_pinned_ones_only_moves_it(cx: &mut TestApp
 #[gpui::test]
 fn dragging_below_the_last_pinned_agent_pins_at_the_end(cx: &mut TestAppContext) {
     let (_sidebar, actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
-    drag(vcx, "agent-card-u1", "agent-pin-tail");
+    drag(vcx, "agent-card-u1", "agent-pin-tail-");
     // After p2 in the order without u1 (repo, p1, p2, …).
     assert_eq!(dispatched(&actions), ["move u1 3", "pin u1"]);
 }
@@ -662,4 +662,43 @@ fn folding_a_project_hides_its_agents_and_nothing_else(cx: &mut TestAppContext) 
     assert!(dispatched(&actions).is_empty(), "a fold is the window's, not the daemon's");
     press(vcx, "agent-project-project:api");
     assert!(vcx.debug_bounds("agent-card-fix").is_some());
+}
+
+#[gpui::test]
+fn a_machine_without_an_orchestrator_offers_to_start_one(cx: &mut TestAppContext) {
+    let (_sidebar, _actions, vcx) = draw(cx, agents_by_project_data(), SidebarList::Agents);
+    let start = center(vcx, "agent-orchestrator-start-local-daemon");
+    let first_heading = center(vcx, "agent-project-project:api");
+    assert!(start.y < first_heading.y, "the orchestrator sits above the projects");
+}
+
+#[gpui::test]
+fn a_running_orchestrator_takes_the_place_of_its_placeholder(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    let mut orchestrator = agent("orch", false);
+    orchestrator.path = "/a".to_string();
+    orchestrator.agent_purpose = Some(okena_core::harness::AgentPurpose::Orchestrator);
+    data.projects.push(orchestrator);
+    data.project_order.push("orch".to_string());
+    let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    assert!(vcx.debug_bounds("agent-orchestrator-start-local-daemon").is_none());
+    let orch = center(vcx, "agent-card-orch");
+    // On top, not in the section of the repo it runs in.
+    assert!(orch.y < center(vcx, "agent-project-project:api").y);
+}
+
+#[gpui::test]
+fn a_pinned_agent_leads_its_own_projects_section(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    let mut second = agent("web-pinned", true);
+    second.path = "/w".to_string();
+    data.projects.push(second);
+    data.project_order.push("web-pinned".to_string());
+    let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    let y = |vcx: &mut VisualTestContext, s: &'static str| f32::from(center(vcx, s).y);
+    let web = y(vcx, "agent-project-project:web");
+    let pinned = y(vcx, "agent-card-web-pinned");
+    let job = y(vcx, "agent-card-web-job");
+    let api = y(vcx, "agent-project-project:api");
+    assert!(api < web && web < pinned && pinned < job);
 }

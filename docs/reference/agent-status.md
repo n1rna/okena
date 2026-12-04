@@ -34,15 +34,16 @@ shown verbatim.
 - **Tab** — the pane's icon is recolored by lifecycle (blocked = red, error =
   terminal red, working = yellow, done = green, idle = muted). Hovering the tab shows the agent's
   free-form status text.
-- **Sidebar → Agents list (sessions)** — pinned sessions first, as arranged;
-  the rest under a heading per project, projects by name and sessions tied to
-  no repo last under "No project". A session's project is the repo of the
+- **Sidebar → Agents list (sessions)** — each machine's orchestrator on top
+  (a card that starts it while it is not running), then the sessions under a
+  heading per project, projects by name and sessions tied to no repo last
+  under "No project". Within a project, pinned sessions come first, as
+  arranged, in a primary-tinted card; the rest follow in the header's sort. A session's project is the repo of the
   worktrees on its tickets, else the repos it was given, else the checkout it
   runs in (`agent_links::session_repos`). A heading folds its sessions away and
   counts them. A card's badge is its ticket key when it has one (its kind
   otherwise); more tickets add `+N`, and hovering the badge lists them all.
-  Pinned cards, and cards working in several repos, name their projects under
-  the title.
+  Cards working in several repos name their projects under the title.
 - **Sidebar → AGENTS** — a flat, cross-project list of every pane in the
   active space that reports a status and belongs to no agent session (a
   `claude` started by hand in a project); sessions have their own cards in

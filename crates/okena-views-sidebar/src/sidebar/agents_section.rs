@@ -93,6 +93,8 @@ pub(super) struct SessionRow {
     /// The repos it works in, first the one it is most about: id and name.
     /// Filled in by the Agents list, which groups by the first.
     pub(super) repos: Vec<(String, String)>,
+    /// Whether it is its machine's orchestrator, which the list keeps on top.
+    pub(super) orchestrator: bool,
 }
 
 /// A project heading in the Agents list: the repo, and the agent groups
@@ -101,6 +103,9 @@ struct ProjectBucket {
     /// The repo's project id; `None` for agents tied to no repo.
     id: Option<String>,
     name: String,
+    /// The pinned agent groups, first under the heading, as arranged.
+    pinned: Vec<AnyElement>,
+    /// The rest, in the header's sort.
     groups: Vec<AnyElement>,
     /// Top-level agents in it, sub-agents not counted.
     agents: usize,
@@ -236,6 +241,10 @@ impl Sidebar {
                 .map(|t| (t.display_key.clone(), t.title.clone()))
                 .collect(),
             repos: Vec::new(),
+            orchestrator: matches!(
+                p.purpose(),
+                Some(okena_core::harness::AgentPurpose::Orchestrator)
+            ),
         }
     }
 
@@ -361,6 +370,17 @@ impl Sidebar {
                 .text_color(rgb(kind_color))
                 .child(text)
         };
+        if row.orchestrator {
+            return div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .rounded(px(3.0))
+                .bg(okena_ui::theme::with_alpha(t.term_magenta, 0.15))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(t.term_magenta))
+                .child("orchestrator")
+                .into_any_element();
+        }
         let Some((key, _)) = row.tickets.first() else {
             return chip(row.role.badge().to_string()).into_any_element();
         };
@@ -460,15 +480,23 @@ impl Sidebar {
         // look like a second, different state.
         let AgentColor { hue, lightness } = color;
         let accent = hsla(hue, 0.55, lightness, 0.9);
+        // A pinned card is one you chose to keep in view, so it stands a step
+        // above the rest: a primary-tinted edge and wash, short of the
+        // selected card's.
+        let pinned = row.pinned && !nested;
         let border = if focused {
             okena_ui::theme::with_alpha(t.button_primary_bg, 0.7)
         } else if attention {
             okena_ui::theme::with_alpha(state_color, 0.45)
+        } else if pinned {
+            okena_ui::theme::with_alpha(t.button_primary_bg, 0.35)
         } else {
             okena_ui::theme::with_alpha(t.border, if nested { 0.5 } else { 0.7 })
         };
         let fill = if focused {
             okena_ui::theme::with_alpha(t.button_primary_bg, 0.06)
+        } else if pinned {
+            okena_ui::theme::with_alpha(t.button_primary_bg, 0.035)
         } else {
             okena_ui::theme::with_alpha(t.bg_secondary, 1.0)
         };
@@ -542,13 +570,13 @@ impl Sidebar {
                     })
                     // The pin is the group's, so only its top-level card
                     // says so.
-                    .when(row.pinned && !nested, |d| {
+                    .when(pinned, |d| {
                         d.child(
                             svg()
                                 .path("icons/bookmark.svg")
                                 .flex_shrink_0()
                                 .size(px(11.0))
-                                .text_color(rgb(t.text_muted)),
+                                .text_color(rgb(t.button_primary_bg)),
                         )
                     })
                     .children(memory.map(|memory| {
@@ -846,16 +874,18 @@ impl Sidebar {
     /// the first pinned agent, or below the last.
     fn render_pin_zone(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         drop: AgentDrop,
         invite: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
         let active = t.border_active;
+        let id: SharedString = id.into();
+        let selector = id.to_string();
         div()
             .id(id)
-            .debug_selector(|| id.to_string())
+            .debug_selector(move || selector.clone())
             .w_full()
             .h(px(6.0))
             // With nothing pinned yet there is no tier to aim at, so while an
@@ -918,72 +948,88 @@ impl Sidebar {
             })
             .collect();
 
-        // The tab header already says AGENTS, so an empty list says why it is
-        // empty rather than showing nothing at all.
-        if sessions.is_empty() {
-            return v_flex()
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .text_size(ui_text_ms(cx))
-                        .text_color(rgb(t.text_muted))
-                        .child(
-                            "No agent sessions. Start work on a task, draft a change \
-                             in the Library, or use + above.",
-                        ),
-                )
-                .into_any_element();
-        }
+        // Every machine's orchestrator on top: its session when it runs, a
+        // card that starts it when it does not.
+        let local = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+        let mut machines: Vec<(String, Option<String>)> = vec![(local.to_string(), None)];
+        machines.extend(
+            self.remote_connection_snapshots(cx)
+                .into_iter()
+                .filter(|c| {
+                    c.config.id != local
+                        && matches!(
+                            c.status,
+                            okena_transport::client::ConnectionStatus::Connected
+                        )
+                })
+                .map(|c| (c.config.id, Some(c.config.name))),
+        );
+        // Read now: the workspace borrow cannot outlast the cards drawn below.
+        let machine_of: HashMap<String, String> = sessions
+            .iter()
+            .filter(|row| row.orchestrator)
+            .map(|row| {
+                let machine = by_id
+                    .get(row.info.id.as_str())
+                    .and_then(|p| p.connection_id.clone())
+                    .unwrap_or_else(|| local.to_string());
+                (row.info.id.clone(), machine)
+            })
+            .collect();
 
         // Each top-level agent with its sub-agents is one group, and the unit
-        // that is pinned and arranged. The unpinned ones sit under the project
-        // they work in; the pinned tier is the user's own arrangement, so each
-        // pinned card names its project instead.
-        let mut pinned: Vec<AnyElement> = Vec::new();
+        // that is pinned and arranged. Every group sits under the project it
+        // works in, the pinned ones first under the heading.
+        let mut orchestrators: Vec<(String, AnyElement)> = Vec::new();
         let mut buckets: Vec<ProjectBucket> = Vec::new();
         let mut first_pinned: Option<String> = None;
         let active = t.border_active;
         let mut i = 0;
         while i < sessions.len() {
             let root = &sessions[i];
-            if !root.pinned {
-                let repo = root.repos.first().cloned();
-                let (group, used) = self.render_agent_group(
-                    &sessions[i..],
-                    None,
-                    repo.as_ref().map(|(id, _)| id.as_str()),
-                    cx,
-                );
-                let attention = sessions[i..i + used.max(1)]
-                    .iter()
-                    .any(|row| row.card.wants_attention());
+            if root.orchestrator && root.depth == 0 {
+                let (group, used) = self.render_agent_group(&sessions[i..], None, None, cx);
                 i += used.max(1);
-                let id = repo.as_ref().map(|(id, _)| id.clone());
-                let bucket = match buckets.iter_mut().position(|b| b.id == id) {
-                    Some(at) => &mut buckets[at],
-                    None => {
-                        buckets.push(ProjectBucket {
-                            id,
-                            name: repo.map_or_else(|| "No project".to_string(), |(_, name)| name),
-                            groups: Vec::new(),
-                            agents: 0,
-                            attention: false,
-                        });
-                        buckets.last_mut().expect("just pushed")
-                    }
-                };
-                bucket.groups.push(group);
-                bucket.agents += 1;
-                bucket.attention |= attention;
+                let machine = machine_of.get(&root.info.id).cloned().unwrap_or_default();
+                orchestrators.push((machine, group));
                 continue;
             }
-            let (group, used) = self.render_agent_group(&sessions[i..], None, None, cx);
+            let repo = root.repos.first().cloned();
+            let (group, used) = self.render_agent_group(
+                &sessions[i..],
+                None,
+                repo.as_ref().map(|(id, _)| id.as_str()),
+                cx,
+            );
+            let attention = sessions[i..i + used.max(1)]
+                .iter()
+                .any(|row| row.card.wants_attention());
             i += used.max(1);
+            let id = repo.as_ref().map(|(id, _)| id.clone());
+            let bucket = match buckets.iter_mut().position(|b| b.id == id) {
+                Some(at) => &mut buckets[at],
+                None => {
+                    buckets.push(ProjectBucket {
+                        id,
+                        name: repo.map_or_else(|| "No project".to_string(), |(_, name)| name),
+                        pinned: Vec::new(),
+                        groups: Vec::new(),
+                        agents: 0,
+                        attention: false,
+                    });
+                    buckets.last_mut().expect("just pushed")
+                }
+            };
+            bucket.agents += 1;
+            bucket.attention |= attention;
+            if !root.pinned {
+                bucket.groups.push(group);
+                continue;
+            }
             // Dropped on a pinned agent, another lands just above it.
             let target = root.info.id.clone();
             first_pinned.get_or_insert_with(|| target.clone());
-            pinned.push(
+            bucket.pinned.push(
                 div()
                     .id(SharedString::from(format!("agent-pinned-{target}")))
                     .w_full()
@@ -1002,7 +1048,17 @@ impl Sidebar {
             );
         }
 
-        let has_pinned = !pinned.is_empty();
+        let mut top: Vec<AnyElement> = Vec::new();
+        for (machine, name) in machines {
+            match orchestrators.iter().position(|(m, _)| *m == machine) {
+                Some(at) => top.push(orchestrators.remove(at).1),
+                None => top.push(self.render_orchestrator_placeholder(machine, name, cx)),
+            }
+        }
+        // An orchestrator of a machine no longer connected still shows.
+        top.extend(orchestrators.into_iter().map(|(_, group)| group));
+
+        let has_pinned = first_pinned.is_some();
         let head = self.render_pin_zone(
             "agent-pin-head",
             match first_pinned {
@@ -1012,42 +1068,109 @@ impl Sidebar {
             !has_pinned && cx.has_active_drag(),
             cx,
         );
+        // The tab header already says AGENTS, so an empty list says why it is
+        // empty rather than showing nothing at all.
+        let empty = sessions.iter().all(|row| row.orchestrator).then(|| {
+            div()
+                .px(px(4.0))
+                .py(px(10.0))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(t.text_muted))
+                .child(
+                    "No agent sessions. Start work on a task, draft a change \
+                     in the Library, or use + above.",
+                )
+        });
         v_flex()
             .w_full()
             .px(px(8.0))
             .pb(px(4.0))
+            .child(v_flex().w_full().gap(px(6.0)).children(top))
             .child(head)
-            .when(has_pinned, |d| {
-                d.child(v_flex().w_full().gap(px(6.0)).children(pinned))
-                    // Below the last pinned agent: still pinned, at the end.
-                    .child(self.render_pin_zone(
-                        "agent-pin-tail",
-                        AgentDrop::EndOfPinned,
-                        false,
-                        cx,
-                    ))
-            })
-            // Let go anywhere among the rest, a pinned agent is unpinned and
-            // the sort places it; an unpinned one has nowhere new to go.
+            .children(empty)
             .child(
                 v_flex()
-                    .id("agent-unpinned")
-                    .debug_selector(|| "agent-unpinned".to_string())
                     .w_full()
                     .gap(px(6.0))
-                    .rounded(px(8.0))
-                    .can_drop(|drag, _, _| {
-                        drag.downcast_ref::<AgentDrag>()
-                            .is_some_and(|drag| drag.pinned)
-                    })
-                    .drag_over::<AgentDrag>(move |style, _, _, _| {
-                        style.bg(okena_ui::theme::with_alpha(active, 0.12))
-                    })
-                    .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
-                        this.drop_agent(&drag.project_id, AgentDrop::Unpinned, cx);
-                    }))
                     .children(self.render_project_buckets(buckets, cx)),
             )
+            .into_any_element()
+    }
+
+    /// A machine's orchestrator while it is not running: a quiet dashed card
+    /// that starts it, so the one agent that steers the others is always a
+    /// click away in the list where the others are.
+    fn render_orchestrator_placeholder(
+        &self,
+        connection_id: String,
+        machine: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let hover_border = okena_ui::theme::with_alpha(t.term_magenta, 0.6);
+        let broker = self.request_broker.clone();
+        let selector = format!("agent-orchestrator-start-{connection_id}");
+        h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .cursor_pointer()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_dashed()
+            .border_color(okena_ui::theme::with_alpha(t.border, 0.9))
+            .hover(move |s| s.border_color(hover_border))
+            .child(
+                svg()
+                    .path("icons/sparkles.svg")
+                    .flex_shrink_0()
+                    .size(px(13.0))
+                    .text_color(rgb(t.term_magenta)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(okena_ui::tokens::ui_text(13.0, cx))
+                            .text_color(rgb(t.text_primary))
+                            .child(match &machine {
+                                Some(name) => format!("Orchestrator · {name}"),
+                                None => "Orchestrator".to_string(),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_muted))
+                            .child("Not running · click to start"),
+                    ),
+            )
+            .child(
+                svg()
+                    .path("icons/play.svg")
+                    .flex_shrink_0()
+                    .size(px(12.0))
+                    .text_color(rgb(t.text_muted)),
+            )
+            .on_click(move |_, _window, cx| {
+                let connection_id = connection_id.clone();
+                broker.update(cx, |b, cx| {
+                    b.push_workbench_request(
+                        okena_workspace::requests::WorkbenchRequest::OpenOrchestrator {
+                            connection_id,
+                        },
+                        cx,
+                    );
+                });
+            })
             .into_any_element()
     }
 
@@ -1145,7 +1268,42 @@ impl Sidebar {
                                 }
                             })),
                     )
-                    .when(!folded, |d| d.children(bucket.groups))
+                    .when(!folded, |d| {
+                        let key = bucket.id.clone().unwrap_or_default();
+                        let has_pinned = !bucket.pinned.is_empty();
+                        d.children(bucket.pinned)
+                            // Below its last pinned agent: still pinned, after
+                            // every pinned one.
+                            .when(has_pinned, |d| {
+                                d.child(self.render_pin_zone(
+                                    format!("agent-pin-tail-{key}"),
+                                    AgentDrop::EndOfPinned,
+                                    false,
+                                    cx,
+                                ))
+                            })
+                            // Let go anywhere among the rest, a pinned agent
+                            // is unpinned and the sort places it; an unpinned
+                            // one has nowhere new to go.
+                            .child(
+                                v_flex()
+                                    .id(SharedString::from(format!("agent-unpinned-{key}")))
+                                    .w_full()
+                                    .gap(px(6.0))
+                                    .rounded(px(8.0))
+                                    .can_drop(|drag, _, _| {
+                                        drag.downcast_ref::<AgentDrag>()
+                                            .is_some_and(|drag| drag.pinned)
+                                    })
+                                    .drag_over::<AgentDrag>(move |style, _, _, _| {
+                                        style.bg(okena_ui::theme::with_alpha(t.border_active, 0.12))
+                                    })
+                                    .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
+                                        this.drop_agent(&drag.project_id, AgentDrop::Unpinned, cx);
+                                    }))
+                                    .children(bucket.groups),
+                            )
+                    })
                     .into_any_element()
             })
             .collect()

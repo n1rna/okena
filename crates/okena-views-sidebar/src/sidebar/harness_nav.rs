@@ -81,55 +81,6 @@ impl Sidebar {
             })
             .collect();
 
-        // The orchestrator of this machine, and of each connected remote:
-        // the one session that sees and steers the others, so it sits with
-        // the overviews rather than in the list of sessions.
-        let mut orchestrators: Vec<(String, SharedString)> = vec![(
-            okena_transport::LOCAL_DAEMON_CONNECTION_ID.to_string(),
-            "Orchestrator".into(),
-        )];
-        if let Some(get_connections) = &self.get_remote_connections {
-            orchestrators.extend(
-                get_connections(cx)
-                    .into_iter()
-                    .filter(|s| {
-                        s.config.id != okena_transport::LOCAL_DAEMON_CONNECTION_ID
-                            && matches!(
-                                s.status,
-                                okena_transport::client::ConnectionStatus::Connected
-                            )
-                    })
-                    .map(|s| {
-                        (
-                            s.config.id,
-                            format!("Orchestrator ({})", s.config.name).into(),
-                        )
-                    }),
-            );
-        }
-        let orchestrators: Vec<AnyElement> = orchestrators
-            .into_iter()
-            .map(|(connection_id, label)| {
-                let broker = self.request_broker.clone();
-                self.nav_item(
-                    SharedString::from(format!("harness-nav-orchestrator-{connection_id}")),
-                    label,
-                    false,
-                    cx,
-                )
-                .on_click(move |_, _window, cx| {
-                    let connection_id = connection_id.clone();
-                    broker.update(cx, |b, cx| {
-                        b.push_workbench_request(
-                            WorkbenchRequest::OpenOrchestrator { connection_id },
-                            cx,
-                        );
-                    });
-                })
-                .into_any_element()
-            })
-            .collect();
-
         // The Extensions page closes the harness list: managing what extends
         // okena is okena's own view, like the ones above it.
         let active_extension = okena_workspace::harness_state::active_extension(self.window_id, cx);
@@ -197,7 +148,6 @@ impl Sidebar {
         v_flex()
             .child(self.nav_heading("HARNESS", cx))
             .children(overviews)
-            .children(orchestrators)
             .children(items)
             .child(manage)
             .child(divider())

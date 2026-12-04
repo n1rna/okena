@@ -261,9 +261,10 @@ them too. Their state is kept in `automations_state.json` (`loops`), along with 
 
 One agent session per machine that sees every other session and, as far as
 its autonomy allows, steers them: the place to ask what is going on and to
-tell work to start or change, from the desk or the phone. Open it from the
-sidebar's HARNESS nav (**Orchestrator**, and **Orchestrator (name)** for each
-connected remote), from Settings → Automations → Orchestrator → **Open**, or
+tell work to start or change, from the desk or the phone. It sits at the
+top of the sidebar's Agents list, one per machine (this one and each connected
+remote); while it is not running, its place is a dashed **Orchestrator** card
+that starts it. Open it there, from Settings → Automations → Orchestrator → **Open**, or
 with `okena orchestrator`. The daemon remembers its session in
 `automations_state.json`: opening it again hands back the open one (resuming
 its agent if it was stopped), and a closed one is replaced by a new session.
