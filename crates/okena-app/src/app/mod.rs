@@ -784,7 +784,7 @@ impl Okena {
             }
             let window_layout_saves = final_window_layout_saves.clone();
             async move {
-                if let Err(error) = smol::unblock(move || {
+                if let Err(error) = crate::blocking::unblock(move || {
                     flush_window_layout_saves_before_final(&window_layout_saves, || {
                         crate::workspace::persistence::save_window_layout(
                             &final_layout,
@@ -858,7 +858,7 @@ impl Okena {
                         // Register after the snapshot but before the first yield,
                         // so quit cannot miss a stale snapshot queued for blocking I/O.
                         let save_job = window_layout_saves.start();
-                        let save_result = smol::unblock(move || {
+                        let save_result = crate::blocking::unblock(move || {
                             let _save_job = save_job;
                             crate::workspace::persistence::save_window_layout(
                                 &data,

@@ -237,7 +237,7 @@ impl HarnessPane {
 
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || client.post_action(action)).await;
+            let result = crate::blocking::unblock(move || client.post_action(action)).await;
             cx.update(|cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.roots.busy = false;

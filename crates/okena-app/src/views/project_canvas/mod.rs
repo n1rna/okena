@@ -149,7 +149,7 @@ impl ProjectCanvas {
             .map(|c| (c.clone(), self.daemon_id(c)))
             .collect();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 let links = client
                     .post_action(ActionRequest::ProjectLinks)
                     .and_then(|v| v.ok_or_else(|| "Missing project links".to_string()))
@@ -193,7 +193,7 @@ impl ProjectCanvas {
     fn refresh_default_agent(&self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::GetSettings)
                     .and_then(|v| v.ok_or_else(|| "Missing settings".to_string()))
@@ -478,7 +478,7 @@ impl ProjectCanvas {
 
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::ProjectsScan {
                         project_ids,

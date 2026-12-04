@@ -63,7 +63,7 @@ impl HarnessPane {
         let root = self.draft_target();
         let context = super::context_dialog::picked_context(self.library.pickers.as_ref(), cx);
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::LibraryDraft {
                         context,

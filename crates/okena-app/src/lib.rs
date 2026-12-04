@@ -24,6 +24,7 @@ pub mod action_dispatch;
 pub mod agent_close;
 pub mod app;
 pub mod app_menu;
+pub mod blocking;
 pub mod elements;
 pub mod git;
 pub mod keybindings;

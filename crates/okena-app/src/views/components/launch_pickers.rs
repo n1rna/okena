@@ -342,7 +342,7 @@ impl LaunchPickers {
             if !current {
                 return;
             }
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::ContextSearch {
                     query,
                     project_ids,
@@ -415,7 +415,7 @@ impl LaunchPickers {
         };
         let client = self.host_client(cx);
         smol::spawn(async move {
-            let _ = smol::unblock(move || {
+            let _ = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::ContextHit { item: reference })
             })
             .await;
@@ -429,7 +429,7 @@ impl LaunchPickers {
         cx.notify();
         let client = self.host_client(cx);
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::ProjectScan {
                     project_id,
                     agent_command: None,

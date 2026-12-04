@@ -223,7 +223,7 @@ impl SpaceDialog {
     fn load_connections(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TaskConnections)
                     .map(|v| {
@@ -274,7 +274,7 @@ impl SpaceDialog {
         self.facets_for = Some(provider.clone());
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TasksList {
                         provider,
@@ -308,7 +308,7 @@ impl SpaceDialog {
         };
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::SpaceContents { space_id })
                     .map(|v| {
@@ -349,7 +349,7 @@ impl SpaceDialog {
         self.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::TaskConnectionAdd {
                     kind: kind.to_string(),
                     name,
@@ -418,7 +418,7 @@ impl SpaceDialog {
         self.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(action)?;
                 if let Some(next) = follow_up {
                     client.post_action(next)?;

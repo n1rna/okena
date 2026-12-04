@@ -230,7 +230,7 @@ impl NewAgentDialog {
         let focus_manager = self.focus_manager.clone();
         let window_id = self.window_id;
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::AgentStartSession {
                         goal,

@@ -200,7 +200,7 @@ pub fn confirm(connection: &str, extension: String, confirmation: String, approv
         return;
     };
     cx.spawn(async move |cx| {
-        let result = smol::unblock(move || {
+        let result = crate::blocking::unblock(move || {
             client.post_action(ActionRequest::ExtensionConfirm {
                 id: extension,
                 confirmation,

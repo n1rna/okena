@@ -83,7 +83,7 @@ impl WhatsNewModal {
         self.state = NotesState::Loading;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 okena_ext_updater::daemon_client::fetch_release_notes(&running)
             })
             .await

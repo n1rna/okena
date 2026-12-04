@@ -259,7 +259,7 @@ impl SettingsPanel {
         self.automations.loaded_for = Some(machine.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 let config = match local {
                     Some(c) => c,
                     None => {
@@ -378,7 +378,7 @@ impl SettingsPanel {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result =
-                smol::unblock(move || post(&client, ActionRequest::SetSettings { patch })).await;
+                crate::blocking::unblock(move || post(&client, ActionRequest::SetSettings { patch })).await;
             cx.update(|cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.automations.busy = false;
@@ -400,7 +400,7 @@ impl SettingsPanel {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let (status, integrations) = smol::unblock(move || {
+            let (status, integrations) = crate::blocking::unblock(move || {
                 (
                     post(&client, ActionRequest::AutomationsStatus).ok(),
                     post(&client, ActionRequest::AutomationsIntegrations).ok(),
@@ -439,7 +439,7 @@ impl SettingsPanel {
         self.automations.busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || post(&client, action)).await;
+            let result = crate::blocking::unblock(move || post(&client, action)).await;
             cx.update(|cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.automations.busy = false;

@@ -1737,7 +1737,7 @@ impl Render for WindowView {
                     info.set_status(okena_ext_updater::UpdateStatus::Checking);
                     cx.notify();
                     cx.spawn(async move |this, cx| {
-                        match smol::unblock(okena_ext_updater::daemon_client::request_check).await {
+                        match crate::blocking::unblock(okena_ext_updater::daemon_client::request_check).await {
                             Ok(snapshot) => info.apply_snapshot(snapshot),
                             Err(e) => info.set_status(okena_ext_updater::UpdateStatus::Failed {
                                 error: e.to_string(),
@@ -1760,7 +1760,7 @@ impl Render for WindowView {
                         return;
                     }
                     cx.spawn(async move |this, cx| {
-                        match smol::unblock(okena_ext_updater::daemon_client::request_install).await
+                        match crate::blocking::unblock(okena_ext_updater::daemon_client::request_install).await
                         {
                             Ok(snapshot) => info.apply_snapshot(snapshot),
                             Err(e) => info.set_status(okena_ext_updater::UpdateStatus::Failed {

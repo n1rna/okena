@@ -229,7 +229,7 @@ impl HarnessPane {
         let client = self.client.clone();
         let request = op.clone().into_request(root);
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(request)
                     .and_then(|v| v.ok_or_else(|| "Missing sync state".to_string()))

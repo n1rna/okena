@@ -95,7 +95,7 @@ impl HarnessPane {
             .tasks
             .clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TaskContainers { provider, scope })
                     .and_then(|v| v.ok_or_else(|| "Missing teams".to_string()))
@@ -176,7 +176,7 @@ impl HarnessPane {
 
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TaskCreate {
                         provider,
@@ -275,7 +275,7 @@ impl HarnessPane {
         // resolves it, and so the MCP tools default to the right parent.
         let link = okena_core::tasks::TaskRef::from(task);
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 // Two round trips rather than one: rendering has to happen
                 // where the store registry is, and starting a session with a
                 // half-rendered brief would be worse than a moment's wait.
@@ -635,7 +635,7 @@ impl HarnessPane {
         let name = format!("Draft: {title}");
         let draft = title.clone();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 let (goal, models) = render_brief(&client, "task-create", vars)?;
                 let model = launch_model(&models, &agent, model);
                 client
@@ -791,7 +791,7 @@ fn launch_model(models: &AgentModels, agent: &str, picked: Option<String>) -> Op
 }
 /// Ask the daemon to render a launch brief.
 ///
-/// Blocking, to be called inside `smol::unblock` beside the action that sends
+/// Blocking, to be called inside `crate::blocking::unblock` beside the action that sends
 /// the result. An incomplete render — a template asking for something the flow
 /// does not fill — is returned as an error rather than sent: a brief with a
 /// visible `{placeholder}` in it reaches the agent as nonsense, and the person

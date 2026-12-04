@@ -172,7 +172,7 @@ impl AboutModal {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let mut confirmed_current =
-                match smol::unblock(okena_ext_updater::daemon_client::request_check).await {
+                match crate::blocking::unblock(okena_ext_updater::daemon_client::request_check).await {
                     Ok(snapshot) => {
                         info.apply_snapshot(snapshot);
                         None
@@ -199,7 +199,7 @@ impl AboutModal {
                 }
                 smol::Timer::after(std::time::Duration::from_millis(400)).await;
                 if let Ok(snapshot) =
-                    smol::unblock(okena_ext_updater::daemon_client::fetch_status).await
+                    crate::blocking::unblock(okena_ext_updater::daemon_client::fetch_status).await
                 {
                     info.apply_snapshot(snapshot);
                 }

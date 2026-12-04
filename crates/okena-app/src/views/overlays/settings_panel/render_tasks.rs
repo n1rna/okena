@@ -34,7 +34,7 @@ impl SettingsPanel {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client
                     .post_action(ActionRequest::TasksAuthStatus)
                     .and_then(|v| v.ok_or_else(|| "Missing auth status".to_string()))
@@ -86,7 +86,7 @@ impl SettingsPanel {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::TasksConnectApiKey {
                     provider,
                     api_key: key,
@@ -125,7 +125,7 @@ impl SettingsPanel {
         self.tasks_busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::TasksDisconnect { provider })
             })
             .await;
@@ -163,7 +163,7 @@ impl SettingsPanel {
         self.tasks_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::TaskConnectionAdd {
                     kind: kind.to_string(),
                     name,
@@ -199,7 +199,7 @@ impl SettingsPanel {
         self.tasks_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::TaskConnectionRemove { connection_id })
             })
             .await;
@@ -232,7 +232,7 @@ impl SettingsPanel {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
+            let result = crate::blocking::unblock(move || {
                 client.post_action(ActionRequest::TaskConnectionRename { connection_id, name })
             })
             .await;
