@@ -11,6 +11,7 @@ mod doc_search;
 mod editor;
 mod file_ops;
 mod file_sidebar;
+mod home_view;
 mod island;
 mod knowledge_draft;
 mod knowledge_override;
@@ -26,7 +27,6 @@ mod store_git;
 pub(crate) mod task_filter;
 mod task_tree;
 mod tasks_view;
-mod testing_view;
 
 use crate::views::components::SimpleInputState;
 use crate::views::components::source_editor::BriefInput;
@@ -247,6 +247,8 @@ pub(crate) fn provider_hint(provider: &str) -> &'static str {
 
 pub struct HarnessPane {
     pub(crate) client: okena_transport::remote_action::RemoteActionClient,
+    /// The Home page's state.
+    pub(crate) home: home_view::HomeState,
     /// Lets a view open an overlay — the settings modal, mainly — without
     /// knowing anything about the window that owns it.
     pub(crate) request_broker: Entity<okena_workspace::request_broker::RequestBroker>,
@@ -378,6 +380,7 @@ impl HarnessPane {
         let search = doc_search::DocSearch::new(cx);
         let mut pane = Self {
             client: ctx.client,
+            home: home_view::HomeState::default(),
             request_broker: ctx.request_broker,
             workspace: ctx.workspace,
             focus_manager: ctx.focus_manager,
@@ -437,6 +440,7 @@ impl HarnessPane {
             window_focus: ctx.window_focus,
         };
         match section {
+            HarnessSection::Home => pane.show_home(cx),
             HarnessSection::Tasks => {
                 pane.refresh_auth(cx);
                 // So the dialog can default to the daemon's configured agent.
@@ -447,8 +451,6 @@ impl HarnessPane {
                 // So "New" defaults to the configured agent.
                 pane.refresh_default_agent(cx);
             }
-            // Runs come with the daemon's state; there is nothing to fetch.
-            HarnessSection::Testing => {}
         }
         pane
     }

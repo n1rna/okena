@@ -3015,6 +3015,146 @@ pub async fn daemon_command_loop(
         };
 
         let command = match command {
+            // Answered by the automations loop, which may be busy for a
+            // while (a run starts a session), so it is awaited off this loop.
+            RemoteCommand::Action(
+                action @ (ActionRequest::AutomationsStatus
+                | ActionRequest::AutomationsRun { .. }
+                | ActionRequest::AutomationsIntakeRun { .. }
+                | ActionRequest::AutomationsApproveRun { .. }
+                | ActionRequest::LoopSet { .. }
+                | ActionRequest::LoopStatus
+                | ActionRequest::OrchestratorTool { .. }
+                | ActionRequest::OrchestratorOpen
+                | ActionRequest::OrchestratorStatus),
+            ) => {
+                runtime.spawn(async move {
+                    use crate::automations::{Request, ask};
+                    let result = match action {
+                        ActionRequest::AutomationsStatus => ask(Request::Status).await,
+                        ActionRequest::AutomationsRun { job } => {
+                            ask(|reply| Request::RunJob { job, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::AutomationsIntakeRun { dry_run } => {
+                            ask(|reply| Request::RunIntake { dry_run, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::AutomationsApproveRun { dry_run } => {
+                            ask(|reply| Request::RunApprove { dry_run, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::LoopSet { project_id, goal } => {
+                            ask(|reply| Request::LoopSet {
+                                project_id,
+                                goal,
+                                reply,
+                            })
+                            .await
+                            .and_then(|r| r)
+                        }
+                        ActionRequest::LoopStatus => ask(Request::LoopStatus).await,
+                        ActionRequest::OrchestratorTool {
+                            terminal_id,
+                            tool,
+                            args,
+                        } => ask(|reply| Request::OrchestratorTool {
+                            terminal_id,
+                            tool,
+                            args,
+                            reply,
+                        })
+                        .await
+                        .and_then(|r| r),
+                        ActionRequest::OrchestratorOpen => {
+                            ask(Request::OrchestratorOpen).await.and_then(|r| r)
+                        }
+                        ActionRequest::OrchestratorStatus => ask(Request::OrchestratorStatus).await,
+                        _ => unreachable!(),
+                    };
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
+            // Secrets and integration checks touch the network and files,
+            // never the automations loop's state.
+            RemoteCommand::Action(
+                action @ (ActionRequest::AutomationsSetSecret { .. }
+                | ActionRequest::AutomationsIntegrations
+                | ActionRequest::PullRequestsMine),
+            ) => {
+                runtime.spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        use crate::automations::integrations;
+                        match action {
+                            ActionRequest::AutomationsSetSecret { name, value } => {
+                                integrations::set_secret(&name, &value)
+                            }
+                            ActionRequest::PullRequestsMine => {
+                                crate::automations::my_prs::fetch()
+                            }
+                            _ => {
+                                let settings = okena_workspace::settings::load_settings();
+                                Ok(integrations::check(&settings.automations.intake.connection))
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
+            // A handover runs git and HTTP for a while, and its last step
+            // comes back through this loop, so it is awaited off it.
+            RemoteCommand::Action(
+                action @ (ActionRequest::AgentHandover { .. }
+                | ActionRequest::AgentHandoverUpload { .. }
+                | ActionRequest::AgentHandoverReceive { .. }),
+            ) => {
+                runtime.spawn(async move {
+                    let result = crate::handover::handle(action).await;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
+            // A join runs `ssh` for minutes; the rest read settings and the
+            // tunnels. All off the loop.
+            RemoteCommand::Action(
+                action @ (ActionRequest::MachineJoin { .. }
+                | ActionRequest::MachineJoinStatus { .. }
+                | ActionRequest::MachineList
+                | ActionRequest::MachineRemove { .. }),
+            ) => {
+                runtime.spawn(async move {
+                    let result = crate::machines::handle(action).await;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // Talks to the AI proxy over its management socket (and may start
             // it), so it runs off the loop.
             RemoteCommand::Action(ActionRequest::AiProxy { request }) => {

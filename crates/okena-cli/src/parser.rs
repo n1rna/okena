@@ -38,6 +38,9 @@ pub enum Command {
         /// Output JSON instead of the default plain text
         #[arg(long)]
         json: bool,
+        /// Print only the port the server listens on, once it answers
+        #[arg(long, conflicts_with = "json")]
+        port: bool,
     },
     /// Print raw workspace state (JSON)
     State,
@@ -95,6 +98,11 @@ pub enum Command {
         /// Output the raw `GET /v1/usage` JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Machines joined over SSH: join a Linux box, list them, forget one
+    Machine {
+        #[command(subcommand)]
+        cmd: MachineCmd,
     },
     /// The AI proxy's Claude account pool
     Ai {
@@ -203,6 +211,18 @@ pub enum Command {
         cmd: SkillCmd,
     },
 
+    /// Scheduled and triggered agent runs, the Linear intake, PR
+    /// auto-approve (configured under `automations` in settings)
+    Automations {
+        #[command(subcommand)]
+        cmd: AutomationsCmd,
+    },
+    /// This machine's orchestrator: the agent session that sees and steers
+    /// the others. Without a subcommand, `open`.
+    Orchestrator {
+        #[command(subcommand)]
+        cmd: Option<OrchestratorCmd>,
+    },
     /// Inspect or change app settings
     Settings {
         #[command(subcommand)]
@@ -488,6 +508,43 @@ pub enum UpdateCmd {
 }
 
 #[derive(Subcommand)]
+pub enum AutomationsCmd {
+    /// Run one PR auto-approve pass now
+    Approve {
+        /// Report what would be approved; approve nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Each job with its next run and last outcome, then the intake's tickets
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fire a job now, whatever its trigger says
+    Run {
+        /// The job's id or name
+        job: String,
+    },
+    /// Run a Linear intake round now
+    Intake {
+        /// Only say which tickets it would start; write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OrchestratorCmd {
+    /// Start it, or find the open one; prints its session's project id
+    Open,
+    /// Whether it is on, its mode, its session and the pending wakes
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum SettingsCmd {
     /// Show current settings (optionally a single dotted key, e.g. sidebar.width)
     Show {
@@ -562,6 +619,43 @@ pub enum SkillCmd {
         /// Install into the current project: ./.claude/skills/okena
         #[arg(long, conflicts_with = "user")]
         project: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum MachineCmd {
+    /// Join a Linux box you can `ssh` to: okena installs and runs its daemon
+    /// there, tunnels to it and pairs, and the box becomes a remote
+    /// connection. Prints each step's progress; exits 0 once paired.
+    Join {
+        /// What `ssh` takes: `user@host` or an `~/.ssh/config` alias
+        destination: String,
+        /// The connection's name (default: the host)
+        #[arg(long)]
+        name: Option<String>,
+        /// The repository okena is built from on the box (default:
+        /// `settings.machines.repo_url`, else okena's own)
+        #[arg(long)]
+        repo_url: Option<String>,
+        /// Print the final job as JSON instead of progress lines
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the machines joined over SSH and their tunnels
+    ///
+    /// One tab-separated line per machine: name, destination, how it is
+    /// reached (`tunnel` or `direct`), host:port here, the daemon's port
+    /// there, and the tunnel's state.
+    Ls {
+        /// Output a JSON array instead
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a machine: stop its tunnel and drop its connection. The daemon
+    /// keeps running on the box.
+    Rm {
+        /// Its name or connection id
+        name: String,
     },
 }
 
@@ -698,12 +792,46 @@ pub enum ProjectCmd {
         /// Project (id / name / path)
         project: String,
     },
+    /// Move an agent session to another machine (a remote connection, e.g.
+    /// your devbox): its branch, uncommitted changes and Claude conversation
+    /// go along, and the agent resumes there
+    Handover {
+        /// Agent session (id / name / path)
+        project: String,
+        /// Remote connection to move it to (name or id)
+        #[arg(long)]
+        to: String,
+    },
+    /// Loop an agent session: okena wakes its agent whenever its PR has
+    /// something new for it (red CI, review threads, conflicts) until the PR
+    /// is reviewed or merged. Without --goal, shows the session's loop
+    Loop {
+        /// Agent session (id / name / path)
+        project: String,
+        /// `reviewed` (approved, green, no open threads), `merged`, `on`
+        /// (the configured default) or `off` (stop, and disarm the
+        /// auto-merge it armed)
+        #[arg(long)]
+        goal: Option<String>,
+    },
     /// Move an agent session, with the agents under it, to another space
     Space {
         /// Agent session (id / name / path)
         project: String,
         /// Space to move it to (id or name)
         space: String,
+    },
+    /// List an agent session under the session that started it, for links
+    /// okena did not see made (sessions brought in from another tool)
+    Nest {
+        /// Agent session to nest (id / name / path)
+        project: String,
+        /// The session that started it (id / name / path)
+        #[arg(required_unless_present = "none", conflicts_with = "none")]
+        parent: Option<String>,
+        /// Stand it on its own again
+        #[arg(long)]
+        none: bool,
     },
     /// Move a project under a parent as one of its worktrees, keeping its
     /// terminals running

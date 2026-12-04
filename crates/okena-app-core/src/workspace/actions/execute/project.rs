@@ -541,6 +541,45 @@ pub(super) fn toggle_project_pinned(
     })
 }
 
+/// Nest the session `project_id` under `started_by`, or stand it alone.
+///
+/// Refused when either is not an agent session, and when it would make a
+/// session its own ancestor: the lists draw a session under its starter, and
+/// a cycle has no top to draw from.
+pub(super) fn set_started_by(
+    ws: &mut Workspace,
+    project_id: String,
+    started_by: Option<String>,
+    cx: &mut impl WorkspaceCx,
+) -> ActionResult {
+    let is_session = |ws: &Workspace, id: &str| {
+        ws.project(id)
+            .is_some_and(|p| p.agent_role().is_some() && p.worktree_info.is_none())
+    };
+    if !is_session(ws, &project_id) {
+        return ActionResult::Err(format!("`{project_id}` is not an agent session"));
+    }
+    if let Some(parent) = &started_by {
+        if !is_session(ws, parent) {
+            return ActionResult::Err(format!("`{parent}` is not an agent session"));
+        }
+        // Walk up from the new parent: meeting the session means a cycle.
+        let mut at = Some(parent.clone());
+        let mut steps = 0;
+        while let Some(id) = at {
+            if id == project_id || steps > 64 {
+                return ActionResult::Err(
+                    "that would put the session under itself".to_string(),
+                );
+            }
+            at = ws.project(&id).and_then(|p| p.started_by.clone());
+            steps += 1;
+        }
+    }
+    ws.set_project_started_by(&project_id, started_by, cx);
+    ActionResult::Ok(None)
+}
+
 pub(super) fn reorder_worktree(
     ws: &mut Workspace,
     parent_id: String,

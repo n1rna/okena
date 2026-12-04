@@ -21,17 +21,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HarnessSection {
+    /// What is going on across every machine: agents, background work,
+    /// schedules, and the pull requests with your name on them.
+    Home,
     Tasks,
     Library,
-    Testing,
 }
 
 impl HarnessSection {
     pub const fn all() -> [HarnessSection; 3] {
         [
+            HarnessSection::Home,
             HarnessSection::Tasks,
             HarnessSection::Library,
-            HarnessSection::Testing,
         ]
     }
 
@@ -42,6 +44,10 @@ impl HarnessSection {
     /// `specs` and `knowledge` are the two sections Library replaced. A window
     /// layout saved on either reopens on Library, which is where everything
     /// they showed now is.
+    ///
+    /// `testing` was a placeholder section, removed: verification runs live in
+    /// the Testing tab of the agent that ran them. A layout saved on it opens
+    /// no view.
     pub fn from_slug(slug: &str) -> Option<HarnessSection> {
         match slug {
             "specs" | "knowledge" => Some(HarnessSection::Library),
@@ -51,18 +57,18 @@ impl HarnessSection {
 
     pub const fn label(self) -> &'static str {
         match self {
+            HarnessSection::Home => "Home",
             HarnessSection::Tasks => "Tasks",
             HarnessSection::Library => "Library",
-            HarnessSection::Testing => "Testing",
         }
     }
 
     /// Stable id used for element ids and persistence.
     pub const fn slug(self) -> &'static str {
         match self {
+            HarnessSection::Home => "home",
             HarnessSection::Tasks => "tasks",
             HarnessSection::Library => "library",
-            HarnessSection::Testing => "testing",
         }
     }
 
@@ -70,14 +76,14 @@ impl HarnessSection {
     /// subtitle while the view itself is a stub.
     pub const fn blurb(self) -> &'static str {
         match self {
+            HarnessSection::Home => {
+                "What is going on: agents at work, background jobs, schedules and your pull requests."
+            }
             HarnessSection::Tasks => {
                 "Epics, features and stories from your task manager — launch an agent on one."
             }
             HarnessSection::Library => {
                 "Knowledge, specs and any other markdown your agents work from. Git-backed origins."
-            }
-            HarnessSection::Testing => {
-                "Agents verifying their work — each run's plan, and every step as it passes or fails."
             }
         }
     }
@@ -111,6 +117,7 @@ mod tests {
             assert_eq!(HarnessSection::from_slug(s.slug()), Some(s));
         }
         assert_eq!(HarnessSection::from_slug("deployments"), None);
+        assert_eq!(HarnessSection::from_slug("testing"), None);
     }
 
     #[test]
@@ -123,7 +130,7 @@ mod tests {
         );
         // Neither is a section any more: the nav lists Library where they were.
         let labels: Vec<_> = HarnessSection::all().iter().map(|s| s.label()).collect();
-        assert_eq!(labels, ["Tasks", "Library", "Testing"]);
+        assert_eq!(labels, ["Home", "Tasks", "Library"]);
     }
 
     #[test]
@@ -332,6 +339,10 @@ pub struct AgentSessionState {
     /// looked up, and stay listed, after that checkout is gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pushed_branches: Vec<PushedBranch>,
+    /// The loop carrying this session's PR to a goal, while there is one or
+    /// since the last one ended. Written by the daemon's loop supervisor.
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub looped: Option<crate::agent_loop::AgentLoop>,
 }
 
 /// A branch an agent session pushed.
@@ -361,6 +372,10 @@ pub enum SessionBrief {
     /// Building an okena extension from a summary, started from the
     /// Extensions page. Briefed by the `extension-build` flow.
     ExtensionBuild,
+    /// This machine's orchestrator (`OrchestratorOpen`). Briefed by the
+    /// `orchestrator` flow, which also names the machine, the autonomy mode
+    /// and its projects.
+    Orchestrator,
 }
 
 impl SessionBrief {
@@ -369,6 +384,7 @@ impl SessionBrief {
     pub const fn flow_id(self) -> &'static str {
         match self {
             SessionBrief::ExtensionBuild => "extension-build",
+            SessionBrief::Orchestrator => "orchestrator",
         }
     }
 }
@@ -407,6 +423,11 @@ pub enum AgentPurpose {
     FreeformDraft { root: String },
     /// Changing one document of a freeform origin, by path relative to it.
     FreeformEdit { root: String, path: String },
+    /// Started by an automation job (`settings.automations.jobs`), by its
+    /// key.
+    Automation { job: String },
+    /// This machine's orchestrator, started by `OrchestratorOpen`.
+    Orchestrator,
     /// Started by an action of an extension installed from git, about one of
     /// its items (a row's id) when it names one.
     Extension {
@@ -452,6 +473,7 @@ mod purpose_tests {
         for purpose in [
             AgentPurpose::Work,
             AgentPurpose::Refine,
+            AgentPurpose::Orchestrator,
             AgentPurpose::SpecEdit {
                 root: "store:plans".into(),
                 path: "openspec/specs/auth/spec.md".into(),

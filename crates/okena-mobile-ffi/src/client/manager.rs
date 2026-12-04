@@ -529,6 +529,7 @@ impl ConnectionManager {
             tls,
             pinned_cert_sha256,
             local_endpoint: None,
+            ssh: None,
         };
         let conn_id = config.id.clone();
 

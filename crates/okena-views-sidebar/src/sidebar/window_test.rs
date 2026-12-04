@@ -331,7 +331,7 @@ fn dragging_a_pinned_agent_within_the_pinned_ones_only_moves_it(cx: &mut TestApp
 #[gpui::test]
 fn dragging_below_the_last_pinned_agent_pins_at_the_end(cx: &mut TestAppContext) {
     let (_sidebar, actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
-    drag(vcx, "agent-card-u1", "agent-pin-tail");
+    drag(vcx, "agent-card-u1", "agent-pin-tail-");
     // After p2 in the order without u1 (repo, p1, p2, …).
     assert_eq!(dispatched(&actions), ["move u1 3", "pin u1"]);
 }
@@ -524,10 +524,12 @@ fn an_agent_from_another_machine_offers_no_space_to_move_to(cx: &mut TestAppCont
 #[gpui::test]
 fn a_sub_agents_menu_does_not_offer_to_pin_it(cx: &mut TestAppContext) {
     let (_sidebar, _actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
-    right_click(vcx, "agent-card-epic");
-    assert!(vcx.debug_bounds("agent-menu-pin").is_some());
+    // The sub-agent first: the parent's menu, once open, covers the card
+    // below it.
     right_click(vcx, "agent-card-story");
     assert!(vcx.debug_bounds("agent-menu-pin").is_none());
+    right_click(vcx, "agent-card-epic");
+    assert!(vcx.debug_bounds("agent-menu-pin").is_some());
 }
 
 #[gpui::test]
@@ -604,4 +606,103 @@ fn the_list_paints_pinned_agents_first_in_both_sorts(cx: &mut TestAppContext) {
         painted_order(vcx),
         ["p2", "p1", "epic", "story", "u1", "u2"]
     );
+}
+
+/// Agents in two repos and one in none: `web-job` runs in `web`'s checkout,
+/// `fix` works on two tickets in `api`, `free` is tied to no repo.
+fn agents_by_project_data() -> WorkspaceData {
+    let mut data = WorkspaceData::empty();
+    let mut fix = on_task("fix", "API-1", None);
+    fix.also_tasks = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": { "provider": "linear", "external_id": "API-2" },
+            "display_key": "API-2", "title": "second", "url": "http://x",
+        }))
+        .unwrap(),
+    ];
+    fix.repo_ids = vec!["api".to_string()];
+    let mut web_job = agent("web-job", false);
+    web_job.path = "/w".to_string();
+    data.projects = vec![
+        project(serde_json::json!({ "id": "web", "name": "web", "path": "/w" })),
+        project(serde_json::json!({ "id": "api", "name": "api", "path": "/a" })),
+        web_job,
+        fix,
+        agent("free", false),
+    ];
+    data.project_order = ["web", "api", "web-job", "fix", "free"]
+        .map(String::from)
+        .to_vec();
+    data
+}
+
+#[gpui::test]
+fn agents_sit_under_their_project_by_name_and_unlinked_ones_last(cx: &mut TestAppContext) {
+    let (_sidebar, _actions, vcx) = draw(cx, agents_by_project_data(), SidebarList::Agents);
+    let y = |vcx: &mut VisualTestContext, s: &'static str| f32::from(center(vcx, s).y);
+    let api = y(vcx, "agent-project-project:api");
+    let fix = y(vcx, "agent-card-fix");
+    let web = y(vcx, "agent-project-project:web");
+    let job = y(vcx, "agent-card-web-job");
+    let none = y(vcx, "agent-project-project:");
+    let free = y(vcx, "agent-card-free");
+    assert!(api < fix && fix < web && web < job && job < none && none < free);
+    // A ticket session's badge is its tickets, not its kind.
+    assert!(vcx.debug_bounds("agent-tickets-fix").is_some());
+    assert!(vcx.debug_bounds("agent-tickets-free").is_none());
+}
+
+#[gpui::test]
+fn folding_a_project_hides_its_agents_and_nothing_else(cx: &mut TestAppContext) {
+    let (_sidebar, actions, vcx) = draw(cx, agents_by_project_data(), SidebarList::Agents);
+    press(vcx, "agent-project-project:api");
+    assert!(vcx.debug_bounds("agent-card-fix").is_none());
+    assert!(vcx.debug_bounds("agent-project-project:api").is_some());
+    assert!(vcx.debug_bounds("agent-card-web-job").is_some());
+    assert!(dispatched(&actions).is_empty(), "a fold is the window's, not the daemon's");
+    press(vcx, "agent-project-project:api");
+    assert!(vcx.debug_bounds("agent-card-fix").is_some());
+}
+
+#[gpui::test]
+fn a_machine_without_an_orchestrator_offers_to_start_one(cx: &mut TestAppContext) {
+    let (_sidebar, _actions, vcx) = draw(cx, agents_by_project_data(), SidebarList::Agents);
+    let start = center(vcx, "agent-orchestrator-start-local-daemon");
+    let first_heading = center(vcx, "agent-project-project:api");
+    assert!(start.y < first_heading.y, "the orchestrator sits above the projects");
+}
+
+#[gpui::test]
+fn a_running_orchestrator_takes_the_place_of_its_placeholder(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    let mut orchestrator = agent("orch", false);
+    orchestrator.path = "/a".to_string();
+    orchestrator.agent_purpose = Some(okena_core::harness::AgentPurpose::Orchestrator);
+    data.projects.push(orchestrator);
+    data.project_order.push("orch".to_string());
+    let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    assert!(vcx.debug_bounds("agent-orchestrator-start-local-daemon").is_none());
+    // First in the section of the repo it runs in, above the agents there.
+    let y = |vcx: &mut VisualTestContext, s: &'static str| f32::from(center(vcx, s).y);
+    let api = y(vcx, "agent-project-project:api");
+    let orch = y(vcx, "agent-card-orch");
+    let fix = y(vcx, "agent-card-fix");
+    let web = y(vcx, "agent-project-project:web");
+    assert!(api < orch && orch < fix && fix < web);
+}
+
+#[gpui::test]
+fn a_pinned_agent_leads_its_own_projects_section(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    let mut second = agent("web-pinned", true);
+    second.path = "/w".to_string();
+    data.projects.push(second);
+    data.project_order.push("web-pinned".to_string());
+    let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    let y = |vcx: &mut VisualTestContext, s: &'static str| f32::from(center(vcx, s).y);
+    let web = y(vcx, "agent-project-project:web");
+    let pinned = y(vcx, "agent-card-web-pinned");
+    let job = y(vcx, "agent-card-web-job");
+    let api = y(vcx, "agent-project-project:api");
+    assert!(api < web && web < pinned && pinned < job);
 }

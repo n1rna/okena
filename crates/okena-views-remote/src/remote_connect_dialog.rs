@@ -105,7 +105,11 @@ async fn detect_scheme(
 
 pub enum RemoteConnectDialogEvent {
     Close,
-    Connected { config: RemoteConnectionConfig },
+    Connected {
+        config: Box<RemoteConnectionConfig>,
+    },
+    /// Open "Add machine over SSH" instead.
+    JoinOverSsh,
 }
 
 impl okena_ui::overlay::CloseEvent for RemoteConnectDialogEvent {
@@ -151,7 +155,9 @@ impl RemoteConnectDialog {
     /// connection (with its now-trusted pin) is saved and connected.
     fn confirm_fingerprint(&mut self, cx: &mut Context<Self>) {
         if let Some(config) = self.pending_config.take() {
-            cx.emit(RemoteConnectDialogEvent::Connected { config });
+            cx.emit(RemoteConnectDialogEvent::Connected {
+                config: Box::new(config),
+            });
         }
     }
 
@@ -232,6 +238,7 @@ impl RemoteConnectDialog {
             tls: false, // set by auto-detection below
             pinned_cert_sha256: None,
             local_endpoint: None,
+            ssh: None,
         };
 
         let runtime = self.runtime(cx);
@@ -314,7 +321,9 @@ impl RemoteConnectDialog {
                                 // Plain http (or no cert captured): nothing to
                                 // verify, connect immediately as before.
                                 None => {
-                                    cx.emit(RemoteConnectDialogEvent::Connected { config });
+                                    cx.emit(RemoteConnectDialogEvent::Connected {
+                                        config: Box::new(config),
+                                    });
                                 }
                             });
                         }
@@ -532,6 +541,19 @@ impl Render for RemoteConnectDialog {
                                     ),
                             )
                             .children(verify_element)
+                            .child(
+                                div()
+                                    .id("join-over-ssh-link")
+                                    .text_size(ui_text_sm(cx))
+                                    .text_color(rgb(t.term_blue))
+                                    .cursor_pointer()
+                                    .when(!is_busy, |el| {
+                                        el.on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(RemoteConnectDialogEvent::JoinOverSsh);
+                                        }))
+                                    })
+                                    .child("Only have SSH access? Add machine over SSH…"),
+                            )
                             .child(
                                 div()
                                     .flex()

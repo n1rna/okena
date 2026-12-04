@@ -1878,6 +1878,31 @@ impl Workspace {
             .is_some_and(|w| w.grid_show_info())
     }
 
+    /// Whether `project_id`'s info panel was opened (`Some(true)`) or closed
+    /// by hand in this window; `None` when it was not.
+    pub fn info_panel_choice(&self, window_id: WindowId, project_id: &str) -> Option<bool> {
+        self.data
+            .window(window_id)
+            .and_then(|w| w.info_panel_choice.get(project_id).copied())
+    }
+
+    /// Remember `project_id`'s info panel as opened or closed by hand in this
+    /// window. Persisted via `notify_data`, with the window's layout.
+    pub fn set_info_panel_choice(
+        &mut self,
+        window_id: WindowId,
+        project_id: &str,
+        shown: bool,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        let Some(window) = self.data.window_mut(window_id) else {
+            return;
+        };
+        if window.info_panel_choice.insert(project_id.to_string(), shown) != Some(shown) {
+            self.notify_data(cx);
+        }
+    }
+
     /// Set the info switch of whichever grid the window is showing. Persisted
     /// via `notify_data`.
     pub fn set_grid_show_info(&mut self, window_id: WindowId, on: bool, cx: &mut impl WorkspaceCx) {
@@ -2111,6 +2136,22 @@ impl Workspace {
     pub fn toggle_project_pinned(&mut self, project_id: &str, cx: &mut impl WorkspaceCx) {
         if let Some(project) = self.project_mut(project_id) {
             project.pinned = !project.pinned;
+            self.notify_data(cx);
+        }
+    }
+
+    /// Record which session started `project_id` (`None`: none did).
+    /// The caller checks the link makes sense; see `ProjectData::started_by`.
+    pub fn set_project_started_by(
+        &mut self,
+        project_id: &str,
+        started_by: Option<String>,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if let Some(project) = self.project_mut(project_id)
+            && project.started_by != started_by
+        {
+            project.started_by = started_by;
             self.notify_data(cx);
         }
     }
@@ -3438,6 +3479,7 @@ mod workspace_tests {
                 tls: false,
                 pinned_cert_sha256: None,
                 local_endpoint: None,
+                ssh: None,
             },
             state: Some(StateResponse {
                 spaces: Vec::new(),
@@ -5312,6 +5354,7 @@ mod gpui_tests {
                 tls: false,
                 pinned_cert_sha256: None,
                 local_endpoint: None,
+                ssh: None,
             },
             state: Some(StateResponse {
                 spaces: Vec::new(),

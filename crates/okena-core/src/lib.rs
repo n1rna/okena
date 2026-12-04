@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod agent_activity;
+pub mod agent_loop;
 pub mod agent_harness;
 pub mod agent_model;
 pub mod agent_session;
@@ -19,12 +20,14 @@ pub mod extension;
 pub mod freeform;
 pub mod fs;
 pub mod git_poll;
+pub mod handover;
 pub mod harness;
 pub mod keys;
 pub mod knowledge;
 pub mod knowledge_order;
 pub mod latency_probe;
 pub mod library;
+pub mod machines;
 #[cfg(windows)]
 pub mod owner_only;
 pub mod process;

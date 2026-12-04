@@ -1313,6 +1313,10 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
                 text,
             }
         }
+        ActionRequest::LoopSet { project_id, goal } => ActionRequest::LoopSet {
+            project_id: s(&project_id),
+            goal,
+        },
         ActionRequest::AgentHookEvent {
             terminal_id,
             event,
@@ -1948,6 +1952,13 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         ActionRequest::ToggleProjectPinned { project_id } => ActionRequest::ToggleProjectPinned {
             project_id: s(&project_id),
         },
+        ActionRequest::AgentSetStartedBy {
+            project_id,
+            started_by,
+        } => ActionRequest::AgentSetStartedBy {
+            project_id: s(&project_id),
+            started_by: started_by.map(|id| s(&id)),
+        },
         ActionRequest::ReorderWorktree {
             parent_id,
             worktree_id,
@@ -2010,7 +2021,26 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::TaskConnectionAdd { .. }
         | ActionRequest::TaskConnectionRename { .. }
         | ActionRequest::TaskConnectionRemove { .. }
-        | ActionRequest::AiProxy { .. }) => a,
+        | ActionRequest::AiProxy { .. }
+        | ActionRequest::AutomationsStatus
+        | ActionRequest::AutomationsRun { .. }
+        | ActionRequest::AutomationsIntakeRun { .. }
+        | ActionRequest::AutomationsApproveRun { .. }
+        | ActionRequest::AutomationsSetSecret { .. }
+        | ActionRequest::AutomationsIntegrations
+        | ActionRequest::PullRequestsMine
+        | ActionRequest::LoopStatus
+        | ActionRequest::OrchestratorTool { .. }
+        | ActionRequest::OrchestratorOpen
+        | ActionRequest::OrchestratorStatus
+        | ActionRequest::AgentHandover { .. }
+        | ActionRequest::AgentHandoverUpload { .. }
+        | ActionRequest::AgentHandoverReceive { .. }
+        | ActionRequest::AgentHandoverAttach { .. }
+        | ActionRequest::MachineJoin { .. }
+        | ActionRequest::MachineJoinStatus { .. }
+        | ActionRequest::MachineList
+        | ActionRequest::MachineRemove { .. }) => a,
     }
 }
 

@@ -5,7 +5,7 @@ use crate::keybindings::{
     About, AddTab, CheckForUpdates, ClearFocus, CloseWindow, CreateWorktree, EqualizeLayout,
     FocusActiveProject, FocusSidebar, InstallUpdate, NewProject, NewWindow, OpenSettingsFile,
     FocusIslandSearch, NextSpace, PreviousSpace, RestartDaemon, ReviewChanges, ShowAiProxyActivity,
-    ShowBranchSwitcher, ShowCommandPalette, ShowContentSearch, ShowDiffViewer, ShowFileSearch,
+    ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowContentSearch, ShowDiffViewer, ShowFileSearch,
     ShowHarness, ShowHookLog, ShowKeybindings, ShowLogConsole, ShowPairingDialog,
     ShowProfileManager, ShowProjectSwitcher, ShowSessionManager, ShowSettings, ShowThemeSelector,
     ShowWhatsNew, StartAllServices, StopAllServices, SwitchToSpace1, SwitchToSpace2,
@@ -44,8 +44,9 @@ impl WindowView {
             }
             AppMenuAction::Settings => {
                 let endpoint = self.local_daemon_endpoint(cx);
+                let client = self.local_daemon_action_client(cx).ok();
                 self.overlay_manager.update(cx, |manager, cx| {
-                    manager.toggle_settings_panel(endpoint, cx);
+                    manager.toggle_settings_panel(endpoint, client, cx);
                 });
             }
             AppMenuAction::Profiles => {
@@ -1170,23 +1171,6 @@ impl Render for WindowView {
                                     }
                                 }
                             }
-                            DragState::InfoPanel {
-                                project_id,
-                                initial_mouse_x,
-                                initial_width,
-                            } => {
-                                // The panel is on the right of the column, so
-                                // dragging the handle left widens it — the
-                                // delta is subtracted, not added.
-                                let delta = f32::from(event.position.x) - initial_mouse_x;
-                                let new_width = initial_width - delta;
-                                let project_id = project_id.clone();
-                                if let Some(col) = this.project_columns.get(&project_id).cloned() {
-                                    col.update(cx, |col, cx| {
-                                        col.set_info_panel_width(new_width, cx);
-                                    });
-                                }
-                            }
                             DragState::HookPanel {
                                 project_id,
                                 initial_mouse_y,
@@ -1366,16 +1350,18 @@ impl Render for WindowView {
                 // Resolve the project that owns the focused terminal (falls
                 // back to the explicitly-focused project for projects without
                 // any terminal yet).
-                let project_id = {
-                    let fm = this.focus_manager.read(cx);
-                    fm.focused_terminal_state()
-                        .map(|state| state.project_id)
-                        .or_else(|| fm.focused_project_id().map(String::from))
-                };
-                if let Some(project_id) = project_id
-                    && let Some(col) = this.project_columns.get(&project_id).cloned()
-                {
+                if let Some(col) = this.focused_project_column(cx) {
                     col.update(cx, |col, cx| col.show_branch_picker(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInfoPanel, _window, cx| {
+                if let Some(col) = this.focused_project_column(cx) {
+                    col.update(cx, |col, cx| col.toggle_info_panel(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInfoPanelExpanded, _window, cx| {
+                if let Some(col) = this.focused_project_column(cx) {
+                    col.update(cx, |col, cx| col.toggle_info_expanded(cx));
                 }
             }))
             // Handle equalize layout action
@@ -1652,14 +1638,16 @@ impl Render for WindowView {
                 let overlay_manager = overlay_manager.clone();
                 move |this, _: &ShowSettings, _window, cx| {
                     let endpoint = this.local_daemon_endpoint(cx);
-                    overlay_manager.update(cx, |om, cx| om.toggle_settings_panel(endpoint, cx));
+                    let client = this.local_daemon_action_client(cx).ok();
+                    overlay_manager.update(cx, |om, cx| om.toggle_settings_panel(endpoint, client, cx));
                 }
             }))
             .on_action(cx.listener(
                 |this, _: &okena_ext_updater::OpenUpdateSettings, _window, cx| {
                     let endpoint = this.local_daemon_endpoint(cx);
+                    let client = this.local_daemon_action_client(cx).ok();
                     this.overlay_manager
-                        .update(cx, |om, cx| om.show_update_settings(endpoint, cx));
+                        .update(cx, |om, cx| om.show_update_settings(endpoint, client, cx));
                 },
             ))
             // Handle show hook log action
@@ -1766,8 +1754,9 @@ impl Render for WindowView {
                     let info = update_info.0.clone();
                     if info.snapshot().stable_return {
                         let endpoint = this.local_daemon_endpoint(cx);
+                        let client = this.local_daemon_action_client(cx).ok();
                         this.overlay_manager
-                            .update(cx, |om, cx| om.show_update_settings(endpoint, cx));
+                            .update(cx, |om, cx| om.show_update_settings(endpoint, client, cx));
                         return;
                     }
                     cx.spawn(async move |this, cx| {

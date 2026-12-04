@@ -1,0 +1,333 @@
+# Automations
+
+The daemon starts agents on its own: on a schedule, when a GitHub workflow run
+finishes, or when a Linear ticket gets a label. It also approves trusted
+authors' PRs and posts to Slack. Everything is configured under `automations`
+in `settings.json` and runs in the daemon, so it keeps going with no client
+connected. On a devbox that is the point: the laptop sleeps, the devbox does
+not.
+
+Code: the pure part (config, cron, run matching, decisions, state) is
+`crates/okena-automations`; the loop doing the I/O is
+`crates/okena-daemon-core/src/automations/`.
+
+## How it runs
+
+One loop wakes a second past every minute boundary. It reads
+`settings.automations`; with `enabled: false` it does nothing. It starts and
+tells agents through the same actions a client sends (`agent_start_session`,
+`task_start_work`, `agent_send_instruction`, `agent_close`), over the daemon's
+own bridge, so a session it starts is like one you started: it shows in the
+sidebar and the Agents list, with hooks, resume and status.
+
+What it remembers between minutes and restarts is
+`<profile>/automations_state.json`: each job's open sessions, recent runs,
+held firing and the GitHub runs it has seen, and the intake's ledger. Minutes
+that pass while the daemon is down are not replayed.
+
+## Jobs
+
+```jsonc
+"automations": {
+  "jobs": [
+    {
+      "name": "Staging QA",
+      "project": "nance",            // id, name or path of a project on this daemon
+      "trigger": {
+        "kind": "github_runs",
+        "repo": "",                  // owner/name; empty reads the project's origin
+        "poll_minutes": 2,
+        "watches": [
+          { "workflow": "main.yml", "branch": "main", "conclusions": ["success"],
+            "require_jobs": ["release"], "report_jobs": ["e2e-tests"],
+            "label": "staging release" }
+        ]
+      },
+      "run": { "kind": "skill", "name": "staging-qa" },
+      "on_conflict": "append",
+      "append_limit": 8,
+      "model": "opus",
+      "notify": true
+    },
+    {
+      "name": "Morning triage",
+      "project": "nance",
+      "trigger": { "kind": "schedule", "cron": "0 9 * * mon-fri", "timezone": "Europe/Amsterdam" },
+      "run": { "kind": "prompt", "prompt": "Go through yesterday's Sentry issues and …" }
+    }
+  ]
+}
+```
+
+- **`trigger`**
+  - `schedule`: a five-field cron expression (`*`, `a-b`, `*/n`, `a-b/n`, lists, month and weekday names, `@daily` and friends; both day fields restricted means either matches). It runs in `timezone` (IANA), else the host's.
+  - `github_runs`: polls each watch's newest completed runs through `gh` (ETags, so an unchanged list costs no quota). The first poll only remembers what is there, so adding a job never fires on history. A run fires when its conclusion is listed (empty list: any) and every `require_jobs` job succeeded (`build` also covers matrix children `build / …`). Every new matching run of one poll goes to one firing.
+  - `manual`: only `okena automations run`.
+- **`run`**: `prompt` (the text), `skill` (`/<name>`), or `command` (the body of the project's `.claude/commands/<name>.md`). A GitHub firing adds a `[github]` block per run: workflow, run number, conclusion, sha, title, branch, the named jobs' outcomes and the run's URL.
+- **The session**: a free-form agent session rooted at the project, named after the job, tagged `{"kind": "automation", "job": <id>}`. `agent_command` and `model` override the harness defaults; with no agent command anywhere it runs `claude`.
+- **`on_conflict`**, when a session the job started is still open:
+  - `skip` (default): do nothing.
+  - `restart`: close it and start afresh.
+  - `stack`: start another beside it.
+  - `append`: send the firing into the newest session once its agent is idle at its prompt. Until then it is held, and later firings merge into it. After `append_limit` appends (0: no limit) the next firing restarts instead. `append_prompt` replaces the default "continue with the same instructions" text.
+- **`notify`**: post to Slack when a run starts.
+
+### Prompts from knowledge
+
+A job's `prompt` and `append_prompt`, and an intake trigger's `note`, are
+rendered like a [launch brief](knowledge.md#template-syntax) on the machine the
+automation runs on: `{>name}` is the partial `templates/partials/<name>.md`
+from the first knowledge root that has it, so a team keeps the prompt in its
+knowledge store and the job only names it (`"prompt": "{>morning-brief}"`).
+A job's prompt can also use `{job}` and `{project}`; an intake note `{key}`,
+`{title}`, `{url}` and `{trigger}`. An empty `append_prompt` sends the
+`automation-append` partial. A placeholder or partial that names nothing is
+left as written and logged. Write `{{` and `}}` for literal braces.
+
+## Linear label intake
+
+```jsonc
+"automations": {
+  "intake": {
+    "enabled": true,
+    "label_prefix": "okena",
+    "projects": { "NAN": "nance", "*": "okena" },   // team key → project on this daemon
+    "teams": [],                                     // empty: every team
+    "require_assigned_to_me": true,
+    "interval_seconds": 60,
+    "max_concurrent": 3,
+    "triggers": [ { "name": "build", "note": "", "model": null } ]
+  }
+}
+```
+
+1. **Pick-up.** Each round polls the task connection (`connection`, else the first Linear one) for open tickets with a trigger label (`okena:build`). With `require_assigned_to_me` it only takes tickets assigned to the connection's own user.
+2. **Skipped tickets.** A ticket is skipped when it carries `okena:running`, `okena:done` or `okena:failed`, when the ledger is already working on it, or when its team is not listed. A ticket with two trigger labels gets one comment asking for one.
+3. **Starting work.** Oldest change first, while fewer than `max_concurrent` are working, the round does the following:
+   - It writes the ledger row.
+   - It starts work as the Tasks pane does (`task_start_work`: branch, worktree, agent with the task brief). The trigger's `note` is added to the brief, and a `model:<name>` label on the ticket picks the model. `<name>` goes through `intake.model_aliases` first (`{"fable-5.1": "claude-fable-5-1"}`); a name that is a family and a version (`opus-5`, `sonnet-5`) otherwise runs the family alias (`opus`, `sonnet`), as cmd-twr did.
+   - It moves the ticket to In Progress, adds `okena:running` and comments with the branch and machine.
+4. **Following the agent.** Later rounds check each agent session and the branch's PR through `gh`.
+   - **Done:** the PR merged, the agent reported `done`, the agent reported `ready_for_review` with its PR open, or the session was closed with an open PR. This writes `okena:done` and a comment with the PR.
+   - **Failed:** the session was closed without a PR, or the PR was closed unmerged. This writes `okena:failed`.
+   - **Deleted session:** the ticket is left as it is.
+   - Remove `okena:failed` (or `done`) from a ticket to run it again.
+
+`okena automations intake --dry-run` lists what a round would start without
+writing anything.
+
+The intake itself does not supervise the agent beyond that. A trigger with
+`"loop": "reviewed"` or `"merged"` hands the session to a [loop](#loops),
+which feeds CI failures and review threads back, and checks a "done" claim
+against the PR. The agent reports its own state through okena's MCP
+(`docs/reference/agent-status.md`).
+
+## PR auto-approve
+
+```jsonc
+"automations": { "auto_approve": { "enabled": true, "authors": ["alice", "bob"] } }
+```
+
+About once a minute it looks at the open PRs `gh`'s user is asked to review,
+across every repository. It approves, with no comment, those whose author is
+listed, that are not drafts, not already approved by that user, and whose
+checks rolled up to success. It is off by default, and with no authors it
+approves nothing.
+
+## Unattended-box chores
+
+Two settings for a machine nobody watches, both checked each minute:
+
+- **`fable_fallback`** (on by default): when an agent's screen ends on
+  Claude's "You've reached your Fable limit" dialog, okena picks its
+  "Switch to … and continue" row, so the turn carries on on the other model
+  in the same conversation.
+- **`main_pull`** (`enabled`, `interval_minutes` 30, `projects`, empty for
+  every project that is not a worktree): fetch each project's default branch
+  and fast-forward it. A checkout on that branch moves only when its tracked
+  files are clean; on another branch, the local default branch is updated in
+  place. Nothing is ever merged or rebased.
+
+## Settings → Automations
+
+The Settings page configures one machine at a time: this one, or any
+connected remote, picked at the top. It edits that machine's
+`settings.automations` (a remote's over its connection), sets the Slack bot
+token into that machine's `automations_secrets.json` (write-only: the page
+only learns whether it is set), and shows whether GitHub (`gh`), Linear (the
+intake's task connection) and Slack (`auth.test`) answer there. Jobs can be
+added, edited, run now and deleted; intake and auto-approve have a Dry run.
+
+## Slack
+
+```jsonc
+"automations": {
+  "slack": {
+    "channel": "",               // channel id; empty DMs dm_user
+    "dm_user": "you@example.com",// member id or email
+    "events": { "job_started": true, "intake_started": true, "intake_finished": true,
+                "approved": false, "errors": true, "loop_escalations": true,
+                "orchestrator": true }
+  }
+}
+```
+
+The bot token lives in `<profile>/automations_secrets.json` (mode 0600), never
+in settings, which every client is sent:
+
+```json
+{ "slack_bot_token": "xoxb-…" }
+```
+
+The token needs `chat:write`. It also needs `users:read.email` to DM by email,
+and `im:write` to open the DM. Posting is outbound only; replies in Slack do
+not reach agents yet.
+
+## Loops
+
+A loop carries an agent session's pull request to a goal without you
+chasing it. The supervisor is code, not a model. Each minute it reads the
+PR (one `gh api graphql` call: state, head commit, mergeability, review
+decision, threads, checks, auto-merge, requested reviewers), looks at the
+agent, and wakes the agent with a nudge when there is something new for it.
+
+- **Goals.**
+  - `reviewed`: approved, CI green, no unresolved review threads.
+  - `merged`: GitHub says MERGED, and nothing less.
+- **Setting one.** Any of these sets the goal; `off` (or **Stop loop**) ends the loop:
+  - the agent panel's **Loop** (the default goal) and **Merge it** buttons;
+  - `okena project loop <session> --goal reviewed|merged|on|off`;
+  - `"loop": "reviewed"` or `"loop": "merged"` on a job or an intake trigger, which loops the session it starts. An intake loop starts out knowing the ticket's branch.
+- **Finding the PR.** The supervisor takes the first it finds: a PR the agent registered or a removed worktree left (tracked), then the newest open PR of a branch the session works on (the intake's branch, branches the agent pushed, worktrees of its tasks, its own checkout). Until one exists the phase is `implementing`.
+- **Phases.** `implementing` → `pr_open` (CI not reported yet) → `ci_and_reviews` → `done` (reviewed) or `merged`. A loop also ends `failed` (budget spent, PR closed unmerged) or `cancelled` (stopped, session closed). The agent panel shows the phase, the nudges used and who the loop waits on.
+
+### What wakes the agent
+
+One nudge per new fact, the most blocking first, and only when the agent is
+idle at its prompt. A working agent finishes its turn first, and the fact
+waits. Each nudge is a flow from the knowledge store
+([knowledge.md](knowledge.md#flows)), so a team can rewrite any of them.
+
+| Fact | Flow | Told again when |
+|---|---|---|
+| The branch conflicts with its base | `loop-conflict` | on a new head commit |
+| CI failed, with nothing still running: the failing checks and the last 60 lines of the first failing run's log | `loop-ci-failed` | on a new head commit, or another set of failing checks |
+| Unresolved review threads, or changes requested | `loop-review` | the thread count rises; changes are requested on a new head |
+| The branch is behind a base it must be up to date with | `loop-behind` | on a new head commit |
+| The agent reported `done` or `ready_for_review` with work left for it | `loop-not-done` | it reports again |
+| Idle `stall_minutes` with work left for it | `loop-stalled` | after it has worked and stopped again |
+
+Waiting is free. CI running, a reviewer who has not reviewed, or GitHub not
+having merged yet spends no nudge, and an agent that stops to wait for them is
+not nudged. A loop can wait a weekend for a review and still have its whole
+budget on Monday. After `max_nudges` nudges, the next fact ends the loop as
+failed, and you are told.
+
+### Reviewers and merging
+
+These steps never spend the budget:
+
+- **Asking a reviewer.** Once CI is green (or at once with `wait_for_ci_before_review: false`), the loop asks the next login from `merge.reviewers`. The list is shared across loops, so each loop takes the next login, and the PR's author is skipped. A PR that already has a review request keeps that reviewer.
+- **Reminding.** After `remind_minutes` without a review, while nothing is left for the agent, the loop leaves a comment mentioning the reviewer (the `loop-remind-reviewer` partial).
+- **Escalating.** After `escalate_minutes` you get a notification, and a Slack post with `slack.events.loop_escalations`. The same path tells you when a PR is closed unmerged or the budget runs out.
+- **Auto-merge** (`merged` only). The loop arms auto-merge with `gh pr merge --auto --<method>` on a non-draft PR. If GitHub clears it (a merge-queue eviction), it is armed again once per new head commit. **Stop loop**, `--goal off`, closing the session, and switching the goal to `reviewed` all disarm the auto-merge the loop armed (`gh pr merge --disable-auto`).
+
+### Config
+
+```jsonc
+"automations": {
+  "loops": {
+    "enabled": true,
+    "default_goal": "reviewed",       // what Loop and `--goal on` mean
+    "stall_minutes": 20,
+    "max_nudges": 8,
+    "merge": {
+      "method": "squash",             // squash | merge | rebase
+      "reviewers": ["alice", "bob"],  // asked in turn; empty asks nobody
+      "remind_minutes": 60,
+      "escalate_minutes": 240,
+      "wait_for_ci_before_review": true
+    }
+  }
+}
+```
+
+Loops run inside the automations loop, so `automations.enabled: false` pauses
+them too. Their state is kept in `automations_state.json` (`loops`), along with the
+30 most recent loops that ended. `okena automations status` and the
+`loop_status` action list them.
+
+## Orchestrator
+
+One agent session per machine that sees every other session and, as far as
+its autonomy allows, steers them: the place to ask what is going on and to
+tell work to start or change, from the desk or the phone. In the sidebar's
+Agents list it leads the section of the repo it runs in; while a machine's
+(this one's, or a connected remote's) is not running, a dashed
+**Orchestrator** card on top of the list starts it. Open it there, from Settings → Automations → Orchestrator → **Open**, or
+with `okena orchestrator`. The daemon remembers its session in
+`automations_state.json`: opening it again hands back the open one (resuming
+its agent if it was stopped), and a closed one is replaced by a new session.
+It is a session like any other, so it shows on every client and survives a
+restart.
+
+```jsonc
+"automations": {
+  "orchestrator": {
+    "enabled": true,
+    "mode": "act",            // observe | nudge | act
+    "model": "fable",         // optional; else the agent CLI's default
+    "agent_command": null,    // optional; else harness.agent_command, else claude
+    "project": ""             // where its session runs; empty: the first git checkout that is not a worktree or the home folder
+  }
+}
+```
+
+Its tools come from okena's MCP (`okena mcp`). Each call carries the
+caller's terminal, and the daemon checks the caller before doing anything:
+the orchestrator session gets the tools its mode allows, every other session
+only the read tools. A refused call does nothing and says which mode it
+needs. The mode is the daemon's to enforce, not the prompt's.
+
+| Mode | Tools |
+|---|---|
+| `observe` | `okena_list_sessions` (id, name, project, machine, branch, task, activity, reported state and question, PRs, loop), `okena_read_session` (the same, plus path, worktrees, suggestions, its pending wake and the last lines of its agent's screen) |
+| `nudge` | the above, `okena_message_session`, `okena_wake_me { in_minutes \| at, reason }`, `okena_notify { title?, text }` |
+| `act` | the above, `okena_answer_question` (only to a session waiting on a question), `okena_stop_session { close? }`, `okena_start_session { project, goal, branch?, name?, model? }` (with `branch`, on a new worktree of it); the new session is listed under the session that started it, `okena_loop_session { session, goal: reviewed \| merged \| off }` |
+
+A session is named by its id, its name, its task key or a branch it pushed.
+No tool acts on the caller's own session.
+
+**Wakes.** A session only runs during a turn, so `okena_wake_me` is how the
+orchestrator watches anything. One wake per session: a new one replaces the
+old. Each minute the automations loop sends every due wake whose session is
+idle at its prompt, through the `orchestrator-wake` partial
+(`[okena] Wake: <reason>`); a session still working gets it on a later
+minute, and a closed one loses it. A wake is taken out before it is sent, so
+a failed delivery is not repeated. Wakes are kept in
+`automations_state.json` and survive a restart. Like loops, they pause with
+`automations.enabled: false`.
+
+**Notifications.** `okena_notify` shows a notification on every connected
+client, and posts to Slack when Slack is set up and
+`slack.events.orchestrator` is on.
+
+**Its brief** is the `orchestrator` flow ([knowledge.md](knowledge.md#flows)),
+overridable from a knowledge store like any other: answer first and briefly,
+name sessions by ticket or branch and project, start real sessions rather than
+subagents, say what a refused tool would have done, and watch with
+`okena_wake_me`. It is told the mode when it starts; a mode changed later is
+enforced at once but only learned by the agent when a tool is refused.
+
+## CLI
+
+- `okena automations status [--json]`: each job with its next run, last outcome and any config problem, then the intake's tickets, auto-approve and Slack.
+- `okena automations run <job>`: fire a job now.
+- `okena automations intake [--dry-run]`: run an intake round now.
+- `okena automations approve [--dry-run]`: run an auto-approve pass now. With `--dry-run` each PR says `would_approve` or why not, and nothing is approved.
+- `okena project loop <session> [--goal reviewed|merged|on|off]`: loop a session, change its goal or stop it. Without `--goal` it shows the session's loops.
+- `okena orchestrator [open]`: start this machine's orchestrator, or find the open one; prints its session's id.
+- `okena orchestrator status [--json]`: whether it is on, its mode, its session and the pending wakes.
+
+Configuration is `okena settings set automations.<key> <json>`. Arrays are
+replaced whole, so set `automations.jobs` as the full list.

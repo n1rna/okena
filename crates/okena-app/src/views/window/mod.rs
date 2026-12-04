@@ -303,6 +303,17 @@ pub struct WindowView {
 }
 
 impl WindowView {
+    /// The column of the project that owns the focused terminal, or of the
+    /// focused project when it has no terminal yet.
+    pub(crate) fn focused_project_column(&self, cx: &App) -> Option<Entity<ProjectColumn>> {
+        let fm = self.focus_manager.read(cx);
+        let project_id = fm
+            .focused_terminal_state()
+            .map(|state| state.project_id)
+            .or_else(|| fm.focused_project_id().map(String::from))?;
+        self.project_columns.get(&project_id).cloned()
+    }
+
     pub fn new(
         window_id: WindowId,
         workspace: Entity<Workspace>,
@@ -1191,7 +1202,15 @@ impl WindowView {
                 window_id,
             }
         });
-        let info_panel_ctx = self.local_daemon_action_client(cx).ok().map(|client| {
+        // The panel acts on the session where it lives: a devbox session's
+        // close, stop and delete go to the devbox's daemon, which knows it by
+        // its own id, not to the local one, which knows it only as a mirror.
+        let info_panel_client = self
+            .remote_params("", conn_id, cx)
+            .map(|(client, _)| client)
+            .ok_or(())
+            .or_else(|_| self.local_daemon_action_client(cx).map_err(|_| ()));
+        let info_panel_ctx = info_panel_client.ok().map(|client| {
             crate::views::agent_session::InfoPanelContext {
                 client,
                 request_broker: self.request_broker.clone(),

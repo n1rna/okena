@@ -1,4 +1,5 @@
 use crate::auth::AuthStore;
+use anyhow::Context as _;
 use crate::bridge::BridgeSender;
 use crate::pty_broadcaster::PtyBroadcaster;
 use crate::routes;
@@ -347,6 +348,16 @@ async fn bind_listeners(
         .first()
         .unwrap_or(&IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
 
+    // A fixed port, for a host whose firewall opens only a known range (a
+    // devbox on a tailnet whose ACL allows 40000-49999, say). Taken exactly:
+    // falling back to another port would leave the server unreachable with
+    // nothing to say why.
+    if let Some(port) = fixed_port_from_env()? {
+        return bind_all_on_port(bind_addrs, port)
+            .await
+            .with_context(|| format!("{FIXED_PORT_ENV}={port} is not free"));
+    }
+
     for port in 19100..=19200 {
         if let Ok(listeners) = bind_all_on_port(bind_addrs, port).await {
             return Ok(listeners);
@@ -361,6 +372,25 @@ async fn bind_listeners(
         listeners.push((addr, listener));
     }
     Ok(listeners)
+}
+
+/// Environment variable that pins the remote server to one port.
+pub const FIXED_PORT_ENV: &str = "OKENA_REMOTE_PORT";
+
+/// The port [`FIXED_PORT_ENV`] asks for, if set. An unparsable value is an
+/// error rather than a silent fall back to the usual range.
+fn fixed_port_from_env() -> anyhow::Result<Option<u16>> {
+    parse_fixed_port(std::env::var(FIXED_PORT_ENV).ok().as_deref())
+}
+
+fn parse_fixed_port(value: Option<&str>) -> anyhow::Result<Option<u16>> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(raw) => match raw.parse::<u16>() {
+            Ok(0) | Err(_) => anyhow::bail!("{FIXED_PORT_ENV}={raw} is not a port (1-65535)"),
+            Ok(port) => Ok(Some(port)),
+        },
+    }
 }
 
 async fn bind_all_on_port(
@@ -526,5 +556,28 @@ mod tests {
         assert!(!tls_listener_allows_plaintext(
             "192.168.1.20".parse().unwrap()
         ));
+    }
+}
+
+#[cfg(test)]
+mod fixed_port_tests {
+    use super::parse_fixed_port;
+
+    #[test]
+    fn an_unset_or_blank_port_uses_the_usual_range() {
+        assert_eq!(parse_fixed_port(None).unwrap(), None);
+        assert_eq!(parse_fixed_port(Some("  ")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_set_port_is_taken_as_given() {
+        assert_eq!(parse_fixed_port(Some("44100")).unwrap(), Some(44100));
+    }
+
+    #[test]
+    fn a_bad_port_is_an_error_not_a_fallback() {
+        assert!(parse_fixed_port(Some("0")).is_err());
+        assert!(parse_fixed_port(Some("70000")).is_err());
+        assert!(parse_fixed_port(Some("http")).is_err());
     }
 }

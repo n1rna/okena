@@ -21,6 +21,7 @@ impl HarnessPane {
     /// nothing loaded for one to narrow.
     fn island_input(&self) -> Option<&Entity<SimpleInputState>> {
         match self.section {
+            HarnessSection::Home => None,
             HarnessSection::Tasks => (!self.tasks.tasks.is_empty()).then_some(&self.tasks.search),
             // With no origins there is an empty state where the sidebar would
             // be, and nothing to search.
@@ -30,7 +31,6 @@ impl HarnessPane {
                 .as_ref()
                 .is_some_and(|o| !o.origins.is_empty())
                 .then_some(&self.search.input),
-            HarnessSection::Testing => None,
         }
     }
 
@@ -230,6 +230,7 @@ pub(super) mod tests {
                 tls: false,
                 pinned_cert_sha256: None,
                 local_endpoint: None,
+                ssh: None,
             };
             let ctx = PaneContext {
                 client: okena_transport::remote_action::RemoteActionClient::new(config, "t".into()),
@@ -359,7 +360,7 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_page_with_nothing_to_narrow_has_no_island(cx: &mut TestAppContext) {
-        // No tasks loaded, and Testing never has one: the key is let through.
+        // No tasks loaded: the key is let through.
         let (pane, _, cx) = pane_in_window(HarnessSection::Tasks, cx);
         cx.update(|window, cx| {
             pane.update(cx, |p, cx| {

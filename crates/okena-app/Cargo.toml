@@ -12,6 +12,7 @@ okena-app-core = { path = "../okena-app-core" }
 okena-remote-server = { path = "../okena-remote-server" }
 okena-remote-client = { path = "../okena-remote-client" }
 okena-workspace = { path = "../okena-workspace" }
+okena-automations = { path = "../okena-automations" }
 okena-terminal = { path = "../okena-terminal" }
 okena-git = { path = "../okena-git" }
 okena-files = { path = "../okena-files" }
@@ -50,6 +51,7 @@ gpui-component = { workspace = true, features = [
 
 # Async / concurrency
 smol = "2.0"
+jiff = "0.2"
 async-channel = "2.3"
 parking_lot = "0.12"
 tokio = { version = "1", features = ["sync"] }

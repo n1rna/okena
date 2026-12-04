@@ -15,6 +15,9 @@ behaviour.
 - [`configuration.md`](configuration.md) — settings file, keybindings, per-project config.
 - [`hooks.md`](hooks.md) — lifecycle hooks: events, config shape, execution.
 - [`agent-status.md`](agent-status.md) — agent lifecycle, conversation identities, Claude Code hooks and resume.
+- [`handover.md`](handover.md) — moving a running agent session to another machine (a devbox): branch, uncommitted changes and conversation go along.
+- [`home.md`](home.md) — the Home page: agents at work per machine, what needs you, background work, schedules, your pull requests.
+- [`automations.md`](automations.md) — agents started by a schedule, a GitHub workflow run or a Linear label; PR auto-approve; Slack posts.
 - [`ai-proxy.md`](ai-proxy.md) — Claude account pool proxy: setup, routing, lifecycle, files.
 - [`status-board.md`](status-board.md) — manual per-project / per-worktree statuses: status pill, sidebar groups, status lanes in the main area, the columns setting, the `okena status` CLI.
 - [`services.md`](services.md) — Docker Compose integration and port detection.

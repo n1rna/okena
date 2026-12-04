@@ -6,7 +6,7 @@ use crate::theme::{ThemeColors, theme};
 use crate::ui::tokens::{ui_text_md, ui_text_ms, ui_text_sm, ui_text_xl};
 use crate::views::layout::layout_container::LayoutContainer;
 use crate::views::layout::pane_drag::PaneMoveState;
-use crate::views::layout::split_pane::{ActiveDrag, DragState};
+use crate::views::layout::split_pane::ActiveDrag;
 use crate::workspace::request_broker::RequestBroker;
 use crate::workspace::settings::HeaderDensity;
 use crate::workspace::state::{
@@ -186,50 +186,23 @@ pub struct ProjectColumn {
     info_panel_ctx: Option<crate::views::agent_session::InfoPanelContext>,
     /// The info panel for this column, built on first use.
     info_panel: Option<InfoPanel>,
-    /// This column's own choice of info vs terminal, when it has made one.
-    /// `None` follows the window-wide switch.
-    show_info: Option<bool>,
-    /// The window switch as this column last saw it. When it changes, the
-    /// column drops its override and follows — so "show info" means every
-    /// column, not just the ones you had not touched.
-    last_window_info: bool,
     /// This column's rendered width, captured each frame. Drives whether the
     /// info panel can sit beside the terminal or has to replace it.
     column_width: f32,
-    /// Width of the info panel when it sits beside the terminal.
-    info_panel_width: f32,
+    /// Whether the info panel is expanded across the whole column rather than
+    /// floating over its right side.
+    info_expanded: bool,
+    /// Whether the info panel showed in the last frame: what the shortcut
+    /// flips.
+    info_showing: bool,
 }
 
-/// Default width of the info panel when it sits beside the terminal.
-const DEFAULT_INFO_PANEL_WIDTH: f32 = 320.0;
-/// Bounds on the drag. Narrower and the sections are unreadable; wider and the
-/// terminal it sits beside stops being usable, which is the thing you are
-/// actually working in.
-const MIN_INFO_PANEL_WIDTH: f32 = 240.0;
-const MAX_INFO_PANEL_WIDTH: f32 = 560.0;
-/// Below this column width the panel takes the whole column instead of sitting
-/// beside the terminal.
-///
-/// Set so the terminal keeps a usable width once the panel and its handle are
-/// subtracted — a terminal squeezed under ~40 columns is worse than no terminal
-/// at all, which is what the side-by-side layout would otherwise produce in a
-/// narrow overview column.
-const INFO_PANEL_SPLIT_MIN_COLUMN: f32 = MIN_INFO_PANEL_WIDTH + 420.0;
-
-// Compile-time invariants for the constants above. Asserted rather than tested
-// because they are facts about the numbers, not behaviour: getting one wrong
-// should fail the build, not a test run.
-const _: () = {
-    assert!(MIN_INFO_PANEL_WIDTH < DEFAULT_INFO_PANEL_WIDTH);
-    assert!(DEFAULT_INFO_PANEL_WIDTH < MAX_INFO_PANEL_WIDTH);
-    // A column at the threshold must fit the panel's default width, not just
-    // its minimum.
-    assert!(INFO_PANEL_SPLIT_MIN_COLUMN > DEFAULT_INFO_PANEL_WIDTH);
-    // And still leave the terminal beside it usable — otherwise the split
-    // produces a terminal too narrow to work in, which is the whole reason a
-    // narrow column takes the panel full-width instead.
-    assert!(INFO_PANEL_SPLIT_MIN_COLUMN - MIN_INFO_PANEL_WIDTH >= 400.0);
-};
+/// Width of the floating info panel.
+const INFO_PANEL_WIDTH: f32 = 380.0;
+/// Below this column width the panel covers the whole column instead of
+/// floating over its right side: the terminal beside it would be too narrow to
+/// read around.
+const INFO_PANEL_SPLIT_MIN_COLUMN: f32 = INFO_PANEL_WIDTH + 300.0;
 
 /// Which info panel a column shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,23 +257,17 @@ impl InfoPanel {
 /// lives here rather than at the call site so an edit to the caller cannot drop
 /// it — which is exactly how a switch once blanked columns it had no panel for.
 ///
-/// Otherwise: a change to the window-wide switch wins and clears the column's
-/// override, so "show info" means every column rather than every one you had
-/// not touched. While the switch holds still, the column's own choice wins.
+/// Otherwise the project's own choice in this window wins (kept per project,
+/// so it survives switching away and back), then the window-wide switch, then
+/// the default. Flipping the switch clears every choice
+/// (`WindowState::set_grid_show_info`), so "show info" means every column.
 fn reconcile_info(
     available: bool,
-    column_choice: &mut Option<bool>,
-    last_window: &mut bool,
+    choice: Option<bool>,
     window: bool,
+    shown_by_default: bool,
 ) -> bool {
-    if !available {
-        return false;
-    }
-    if window != *last_window {
-        *last_window = window;
-        *column_choice = None;
-    }
-    column_choice.unwrap_or(window)
+    available && choice.unwrap_or(window || shown_by_default)
 }
 
 impl ProjectColumn {
@@ -447,10 +414,9 @@ impl ProjectColumn {
             header_hovered: false,
             info_panel_ctx: None,
             info_panel: None,
-            show_info: None,
-            last_window_info: false,
             column_width: 0.0,
-            info_panel_width: DEFAULT_INFO_PANEL_WIDTH,
+            info_expanded: false,
+            info_showing: false,
         }
     }
 
@@ -514,10 +480,39 @@ impl ProjectColumn {
         Some(panel)
     }
 
+    /// Remember this project's info panel as shown or closed by hand. Kept by
+    /// the window per project, so switching to another agent and back finds
+    /// it as it was left.
+    fn set_show_info(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let (window_id, project_id) = (self.window_id, self.project_id.clone());
+        self.workspace.update(cx, |ws, cx| {
+            ws.set_info_panel_choice(window_id, &project_id, shown, cx)
+        });
+        cx.notify();
+    }
+
     /// Show this column's info panel, whatever the grid's switch says — a
     /// link on another project's panel opening this one's.
     pub fn show_info_panel(&mut self, cx: &mut Context<Self>) {
-        self.show_info = Some(true);
+        self.set_show_info(true, cx);
+    }
+
+    /// Show or hide this column's info panel: the shortcut's and the panel's
+    /// close button's way, an override for this column like the header toggle.
+    pub fn toggle_info_panel(&mut self, cx: &mut Context<Self>) {
+        self.set_show_info(!self.info_showing, cx);
+    }
+
+    /// Expand the info panel across the column, or shrink it back to its
+    /// floating width. Opens it first when it is hidden: asking for the big
+    /// panel means wanting to see it.
+    pub fn toggle_info_expanded(&mut self, cx: &mut Context<Self>) {
+        if self.info_showing {
+            self.info_expanded = !self.info_expanded;
+        } else {
+            self.info_expanded = true;
+            self.set_show_info(true, cx);
+        }
         cx.notify();
     }
 
@@ -538,19 +533,28 @@ impl ProjectColumn {
     /// Reconciles the switch of the grid on screen with this column's own
     /// override: a change to the switch wins and clears the override, so
     /// flipping it always affects every column.
-    fn resolve_show_info(&mut self, content: ColumnContent, cx: &App) -> bool {
+    fn resolve_show_info(&self, content: ColumnContent, cx: &App) -> bool {
         let available = self.info_available(content);
         // A closed session's panel is all there is to see of it: always shown,
         // whatever the switch says.
         if available && content == ColumnContent::Closed {
             return true;
         }
-        let window_flag = self.workspace.read(cx).grid_show_info(self.window_id);
+        let ws = self.workspace.read(cx);
+        let window_flag = ws.grid_show_info(self.window_id);
+        // An agent session opens with its panel beside it: what it is doing
+        // and what it made is most of why you opened it. Only where the panel
+        // fits beside the terminal, so it never hides the agent's screen
+        // unasked; closing it sticks for the column.
+        let shown_by_default = self.info_panel_fits_beside()
+            && ws
+                .project(&self.project_id)
+                .is_some_and(|p| info_kind(p) == InfoKind::Agent);
         reconcile_info(
             available,
-            &mut self.show_info,
-            &mut self.last_window_info,
+            ws.info_panel_choice(self.window_id, &self.project_id),
             window_flag,
+            shown_by_default,
         )
     }
 
@@ -560,73 +564,171 @@ impl ProjectColumn {
         self.column_width >= INFO_PANEL_SPLIT_MIN_COLUMN
     }
 
-    /// Apply an info-panel drag. Clamped so it can neither vanish nor swallow
-    /// the terminal beside it.
-    pub fn set_info_panel_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        let clamped = width.clamp(MIN_INFO_PANEL_WIDTH, MAX_INFO_PANEL_WIDTH);
-        if (self.info_panel_width - clamped).abs() > f32::EPSILON {
-            self.info_panel_width = clamped;
-            cx.notify();
-        }
-    }
-
-    /// Drag handle between the terminal and the info panel: the same thin
-    /// line, wide grab area and cursor as every other divider in the app. It
-    /// is the panel's left edge too, so the panel draws no border of its own.
-    fn render_info_panel_handle(&self, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let project_id = self.project_id.clone();
-        let width = self.info_panel_width;
-        let active_drag = self.active_drag.clone();
-        okena_ui::resize_handle::ResizeHandle::new(false, t.border, t.border_active, move |position, _| {
-            *active_drag.borrow_mut() = Some(DragState::InfoPanel {
-                project_id,
-                initial_mouse_x: f32::from(position.x),
-                initial_width: width,
-            });
-        })
-        .into_any_element()
-    }
-
-    /// The column's content with its info panel.
+    /// The column's content with its info panel floating over it.
     ///
-    /// With room, the panel sits beside the content so you can watch the
-    /// terminal while you read the context; in a narrow column it takes the
-    /// whole width, since a terminal squeezed to a handful of columns is worse
-    /// than none. `main` is only built when it will actually be shown.
+    /// A card over the terminal's right side rather than a pane beside it, so
+    /// opening it never reflows the terminal: the shell keeps its width and
+    /// its scrollback stays where it was. Expanded, or in a column too narrow
+    /// for both, the card covers the whole column.
     fn render_with_info(
         &mut self,
         project: &ProjectData,
         main: impl FnOnce(&mut Self, &mut Context<Self>) -> Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let beside = self.info_panel_fits_beside();
-        let width = self.info_panel_width;
-        let panel = self.info_panel(project, cx).map(|panel| {
+        const INSET: f32 = 8.0;
+        let narrow = !self.info_panel_fits_beside();
+        let expanded = self.info_expanded || narrow;
+        let width = INFO_PANEL_WIDTH;
+        let main = main(self, cx);
+        let kind = info_kind(project);
+        let panel = self.info_panel(project, cx);
+        let t = theme(cx);
+        let floating = panel.map(|panel| {
+            let header = self.render_info_panel_header(kind, expanded, narrow, cx);
             div()
                 .id("project-column-info")
-                .when(beside, |d| d.w(px(width)).flex_shrink_0())
-                .when(!beside, |d| d.flex_1())
-                .h_full()
-                .min_h_0()
+                .debug_selector(|| "project-column-info".to_string())
+                .occlude()
+                .absolute()
+                .top(px(INSET))
+                .right(px(INSET))
+                .bottom(px(INSET))
+                .when(expanded, |d| d.left(px(INSET)))
+                .when(!expanded, |d| d.w(px(width)))
+                .flex()
+                .flex_col()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(rgb(t.border))
+                .bg(rgb(t.bg_primary))
+                .shadow_xl()
                 .overflow_hidden()
-                .child(panel.view())
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(panel.view()),
+                )
                 .into_any_element()
         });
-
-        let mut row = div()
+        div()
             .id("project-column-content")
             .flex_1()
             .min_h_0()
-            .flex()
-            .flex_row()
-            .overflow_hidden();
-        if beside && let Some(main) = main(self, cx) {
-            row = row
-                .child(div().flex_1().min_w_0().h_full().child(main))
-                .child(self.render_info_panel_handle(cx));
-        }
-        row.children(panel).into_any_element()
+            .relative()
+            .overflow_hidden()
+            .children(main.map(|main| div().size_full().child(main)))
+            .children(floating)
+            .into_any_element()
+    }
+
+    /// The floating panel's bar: what it describes, and the expand and close
+    /// buttons with their shortcuts in the tooltips.
+    fn render_info_panel_header(
+        &self,
+        kind: InfoKind,
+        expanded: bool,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let title = match kind {
+            InfoKind::Agent => "Session",
+            InfoKind::Project => "Project",
+        };
+        let toggle_key =
+            okena_ui::shortcuts::shortcut_for_action_in(&crate::keybindings::ToggleInfoPanel, &[], cx);
+        let expand_key = okena_ui::shortcuts::shortcut_for_action_in(
+            &crate::keybindings::ToggleInfoPanelExpanded,
+            &[],
+            cx,
+        );
+        let with_key = |text: &str, key: &Option<String>| -> SharedString {
+            match key {
+                Some(key) => format!("{text}  {key}").into(),
+                None => text.to_string().into(),
+            }
+        };
+        let close_tip = with_key("Close", &toggle_key);
+        let expand_tip = with_key(if expanded { "Collapse" } else { "Expand" }, &expand_key);
+        let button = |id: &'static str, icon: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .cursor_pointer()
+                .size(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .hover(|s| s.bg(rgb(t.bg_hover)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(12.0))
+                        .text_color(rgb(t.text_secondary)),
+                )
+        };
+        h_flex()
+            .flex_shrink_0()
+            .h(px(34.0))
+            .pl(px(12.0))
+            .pr(px(6.0))
+            .gap(px(4.0))
+            .items_center()
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .child(
+                svg()
+                    .path(match kind {
+                        InfoKind::Agent => "icons/bot.svg",
+                        InfoKind::Project => "icons/info.svg",
+                    })
+                    .size(px(13.0))
+                    .text_color(rgb(t.text_muted)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_primary))
+                    .child(title),
+            )
+            // A narrow column always shows it across, so there is nothing to
+            // expand to.
+            .when(!narrow, |d| {
+                d.child(
+                    button(
+                        "info-panel-expand",
+                        if expanded {
+                            "icons/fullscreen-exit.svg"
+                        } else {
+                            "icons/fullscreen.svg"
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_info_expanded(cx);
+                    }))
+                    .tooltip(move |window, cx| Tooltip::new(expand_tip.clone()).build(window, cx)),
+                )
+            })
+            .child(
+                button("info-panel-close", "icons/close.svg")
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.set_show_info(false, cx);
+                    }))
+                    .tooltip(move |window, cx| Tooltip::new(close_tip.clone()).build(window, cx)),
+            )
+            .into_any_element()
     }
 
     /// Sync the action dispatcher to the service panel entity.
@@ -1354,10 +1456,9 @@ impl ProjectColumn {
                 })
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     cx.stop_propagation();
-                    // An explicit override for this column only; it goes back
-                    // to following the switch the next time that moves.
-                    this.show_info = Some(!showing);
-                    cx.notify();
+                    // An explicit choice for this project; it goes back to
+                    // following the switch the next time that moves.
+                    this.set_show_info(!showing, cx);
                 }))
                 .child(
                     svg()
@@ -1860,6 +1961,7 @@ impl Render for ProjectColumn {
                 // Reconciled once per frame, before the header reads it, so
                 // the toggle and the body always agree.
                 let show_info = self.resolve_show_info(content_kind, cx);
+                self.info_showing = show_info && content_kind != ColumnContent::Closed;
                 // No info toggle on a closed session: its panel always shows.
                 let info_state = (self.info_available(content_kind)
                     && content_kind != ColumnContent::Closed)
@@ -2331,37 +2433,23 @@ mod info_tests {
     // `gpui::test`, which expands into itself forever.
     use super::{InfoKind, info_kind, reconcile_info};
 
-    /// Run the real rule and report what it left behind.
-    fn resolve(
-        column_choice: Option<bool>,
-        last_window: bool,
-        window: bool,
-    ) -> (bool, Option<bool>, bool) {
-        resolve_for(true, column_choice, last_window, window)
-    }
-
-    fn resolve_for(
-        available: bool,
-        column_choice: Option<bool>,
-        last_window: bool,
-        window: bool,
-    ) -> (bool, Option<bool>, bool) {
-        let mut choice = column_choice;
-        let mut last = last_window;
-        let showing = reconcile_info(available, &mut choice, &mut last, window);
-        (showing, choice, last)
-    }
-
     fn project(json: serde_json::Value) -> crate::workspace::state::ProjectData {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn a_session_shows_its_panel_until_it_is_closed_on_it() {
+        assert!(reconcile_info(true, None, false, true));
+        assert!(!reconcile_info(true, Some(false), false, true));
+        assert!(!reconcile_info(true, Some(false), true, true));
     }
 
     #[test]
     fn a_column_with_no_panel_to_show_never_shows_one() {
         // The regression: the overview-wide switch replaced terminals with an
         // empty panel in columns that had nothing to put there.
-        assert!(!resolve_for(false, None, false, true).0);
-        assert!(!resolve_for(false, Some(true), true, true).0);
+        assert!(!reconcile_info(false, None, true, true));
+        assert!(!reconcile_info(false, Some(true), true, false));
     }
 
     #[test]
@@ -2397,31 +2485,13 @@ mod info_tests {
 
     #[test]
     fn a_column_follows_the_switch_when_it_has_no_opinion() {
-        assert!(resolve(None, false, true).0);
-        assert!(!resolve(None, true, false).0);
+        assert!(reconcile_info(true, None, true, false));
+        assert!(!reconcile_info(true, None, false, false));
     }
 
     #[test]
-    fn a_columns_own_choice_wins_while_the_switch_is_unchanged() {
-        // You flipped one column to its terminal; it stays there.
-        assert!(!resolve(Some(false), true, true).0);
-        assert!(resolve(Some(true), false, false).0);
-    }
-
-    #[test]
-    fn moving_the_switch_clears_every_override() {
-        // The whole point of the overview switch: "show info for all agents"
-        // has to mean all of them, not all the ones you had not touched.
-        let (showing, choice, last) = resolve(Some(false), false, true);
-        assert!(showing, "the switch wins");
-        assert_eq!(choice, None, "the override is dropped");
-        assert!(last, "and the new value is remembered");
-    }
-
-    #[test]
-    fn a_column_can_be_flipped_back_after_the_switch_moved() {
-        // Switch turned on, clearing overrides; then one column opts out again.
-        let (_, _, last) = resolve(Some(false), false, true);
-        assert!(!resolve(Some(false), last, true).0);
+    fn a_projects_own_choice_wins_over_the_switch() {
+        assert!(!reconcile_info(true, Some(false), true, false));
+        assert!(reconcile_info(true, Some(true), false, false));
     }
 }

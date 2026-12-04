@@ -802,6 +802,21 @@ impl DaemonCore {
                 reactor.hook_runner.clone(),
                 reactor.hook_monitor.clone(),
             ));
+            // Schedules, GitHub-run triggers, the Linear label intake, PR
+            // auto-approve: started through the daemon's own bridge.
+            tokio::task::spawn_local(crate::automations::run_automations(
+                reactor.workspace.clone(),
+                settings.clone(),
+                self_bridge.clone(),
+                agent_activity.clone(),
+                reactor.hook_monitor.clone(),
+                reactor.workspace_tick.clone(),
+                reactor.hook_runner.clone(),
+            ));
+            // Moving agent sessions between machines, run through the same bridge.
+            crate::handover::init(reactor.workspace.clone(), self_bridge.clone());
+            // Machines joined over SSH: joins, and the tunnels to them.
+            crate::machines::init(reactor.workspace.clone(), settings.clone());
             // Track worktrees created outside Okena (a terminal, Claude Code).
             tokio::task::spawn_local(crate::worktree_discovery::run_worktree_discovery(
                 reactor.workspace.clone(),

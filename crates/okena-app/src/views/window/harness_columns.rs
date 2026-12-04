@@ -46,6 +46,11 @@ impl WindowView {
             // Coming back to Tasks: take focus again, so the keyboard is in
             // the view without a click first.
             pane.update(cx, |pane, _| pane.tasks.focus_on_show = true);
+        } else if section == HarnessSection::Home
+            && let Some((_, pane)) = self.harness_panes.iter().find(|(s, _)| *s == section)
+        {
+            // Back on Home: read what changed while it was not showing.
+            pane.update(cx, |pane, cx| pane.show_home(cx));
         }
         okena_workspace::harness_state::set_active_harness(self.window_id, Some(section), cx);
         cx.notify();

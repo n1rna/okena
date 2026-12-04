@@ -264,6 +264,28 @@ pub trait TaskProvider: Send + Sync {
         })
     }
 
+    /// Open tasks carrying the label `label`, most recently updated first:
+    /// the authenticated user's when `mine_only`, else anyone's.
+    ///
+    /// For automations that pick work up by label (an intake label put on an
+    /// issue to hand it to an agent), not for the personal queue.
+    fn list_labeled(&self, _label: &str, _mine_only: bool) -> Result<Vec<Task>, TaskError> {
+        Err(TaskError::Unsupported {
+            provider: self.id(),
+            what: "listing tasks by label",
+        })
+    }
+
+    /// Put the labels named in `add` on a task and take those in `remove`
+    /// off. A name the task's team or workspace has no label for is an error
+    /// for `add` and ignored for `remove`.
+    fn edit_labels(&self, _id: &TaskId, _add: &[String], _remove: &[String]) -> Result<(), TaskError> {
+        Err(TaskError::Unsupported {
+            provider: self.id(),
+            what: "editing labels",
+        })
+    }
+
     /// Several tasks at once, by id, in no particular order. A task the
     /// provider does not know is left out rather than failing the rest.
     ///

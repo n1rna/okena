@@ -409,6 +409,13 @@ an override of your own stays where you put it and simply stops applying.
 | `extension-build` | Building an okena [extension](extensions.md) from a summary, started by **Build an extension** on the Extensions page. The summary is optional, so it is a block | `summary`, `projects`, `context` |
 | `project-scan` | Writing or updating a repository's [project map](project-map.md#scanning) | `project`, `path`, `map_root`, `skill`, `start` |
 | `projects-scan` | Finding [links](project-map.md#scanning-links) between repositories | `projects`, `skill` |
+| `loop-ci-failed` | A [loop](automations.md#loops) telling its agent CI failed: the failing checks and a log tail | `pr`, `number`, `url`, `checks`, `log` |
+| `loop-review` | A loop telling its agent the PR has unresolved review threads | `pr`, `number`, `url`, `count`, `decision` |
+| `loop-conflict`, `loop-behind` | A loop telling its agent the branch conflicts with, or must catch up with, its base | `pr`, `number`, `url`, `base` |
+| `loop-not-done` | A loop answering an agent that reported done before the goal holds | `pr`, `number`, `url`, `goal`, `missing` |
+| `loop-stalled` | A loop nudging an agent idle with its goal unmet | `pr`, `number`, `url`, `goal`, `missing`, `minutes` |
+| `machine-setup` | The agent that finishes setting up a machine okena [joined over SSH](remote.md) | `machine`, `destination`, `probe`, `repos` |
+| `orchestrator` | This machine's [orchestrator](automations.md#orchestrator), the one session that sees and steers the others. `mode` is `observe`, `nudge` or `act` and `mode_rule` says what it allows; `projects` here is every project on the machine that is not a worktree, one `- name: path` line each, not a block | `machine`, `mode`, `mode_rule`, `projects`, `summary`, `context` |
 
 ### Template syntax
 
@@ -452,6 +459,9 @@ the partial it picks.
 | `context-installed` | The skills and agents loaded into the session instead of listed (`{list}`) |
 | `context-lookup` | Every flow sent on its own: look context up with `okena_context_search` and `okena_context_read` |
 | `context-more` | The launch context past the brief's 4 KB budget, by title (`{list}`), with the lookup tools |
+| `automation-append` | What a job's open session is told when its trigger fires again, unless the job sets `append_prompt` |
+| `loop-remind-reviewer` | The comment a [merge loop](automations.md#loops) leaves on a PR whose reviewer has not reviewed it after `remind_minutes`: `{reviewer}`, `{pr}`, `{url}` |
+| `orchestrator-wake` | What a session gets when the wake it set with `okena_wake_me` comes due ([orchestrator](automations.md#orchestrator)): `{reason}`, `{minutes}` since it was set |
 
 Some variables are still assembled by okena, because they are lists or
 optional blocks: `store_note`, `references`, `projects`, `note`, `children`,

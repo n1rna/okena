@@ -24,9 +24,14 @@ okena-theme = { path = "../okena-theme", default-features = false }
 # `default-features = false` drops its `gpui` default feature so the headless
 # daemon links no gpui.
 okena-app-core = { path = "../okena-app-core", default-features = false }
+okena-knowledge = { path = "../okena-knowledge" }
 # Task backend connections: the daemon owns the credential file, so adding,
 # renaming and removing a connection happens here.
 okena-tasks = { path = "../okena-tasks" }
+# Schedules, GitHub-run triggers, the Linear label intake: the pure part.
+okena-automations = { path = "../okena-automations" }
+okena-transport = { path = "../okena-transport", features = ["blocking-http"] }
+jiff = "0.2"
 # Remote bridge types (`BridgeReceiver`, `BridgeMessage`, `RemoteCommand`).
 # `default-features = false` drops its `gpui` default feature.
 okena-remote-server = { path = "../okena-remote-server", default-features = false }
@@ -37,7 +42,7 @@ okena-agent-usage = { path = "../okena-agent-usage" }
 okena-ai = { path = "../okena-ai" }
 
 # Tokio reactor backing the gpui-free trait impls.
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal", "test-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal", "test-util", "process", "io-util"] }
 parking_lot = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -46,6 +51,7 @@ log = "0.4"
 async-channel = "2.3"
 # Window-id parsing (the gpui-free `parse_window_id` copy).
 uuid = { version = "1.10", features = ["v4"] }
+base64 = "0.22"
 # `DaemonCore::new` / `run` return `anyhow::Result`, and `?` over
 # `RemoteServer::start` (which returns `anyhow::Result`) + the tokio runtime
 # builder (`io::Result`) coalesce through it.

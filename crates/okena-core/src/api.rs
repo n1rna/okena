@@ -2886,6 +2886,14 @@ pub enum ActionRequest {
     ToggleProjectPinned {
         project_id: String,
     },
+    /// Nest an agent session under the session that started it, or, with
+    /// `None`, stand it on its own. For links okena could not see being made:
+    /// sessions brought in from another tool, or started outside okena.
+    AgentSetStartedBy {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_by: Option<String>,
+    },
     /// Reorder a worktree within its parent project's `worktree_ids`.
     ReorderWorktree {
         parent_id: String,
@@ -3016,6 +3024,115 @@ pub enum ActionRequest {
         patch: serde_json::Value,
     },
 
+    // ── Automations (handled by the daemon's automations loop) ─────────
+    /// What the automations are doing: each job with its next run, open
+    /// sessions and recent runs; the intake's ledger; the last auto-approve
+    /// pass. See `docs/reference/automations.md`.
+    AutomationsStatus,
+    /// Fire an automation job now, whatever its trigger says. `job` is its
+    /// id or name. Replies with the run it recorded.
+    AutomationsRun {
+        job: String,
+    },
+    /// Run one Linear intake round now. With `dry_run` it only reports what
+    /// it would start, and writes nothing.
+    AutomationsIntakeRun {
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Run one PR auto-approve pass now. With `dry_run` it reports what it
+    /// would approve, and approves nothing.
+    AutomationsApproveRun {
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Set an automations secret on this machine (`slack_bot_token`), or
+    /// remove it with an empty `value`. Written to the profile's
+    /// `automations_secrets.json`, never to settings; the reply says which
+    /// secrets are set, never their values.
+    AutomationsSetSecret {
+        name: String,
+        #[serde(default)]
+        value: String,
+    },
+    /// Whether GitHub, Linear and Slack answer on this machine, and which
+    /// secrets are set: `{github, linear, slack: {ok, detail}, secrets}`.
+    AutomationsIntegrations,
+    /// The open pull requests with `gh`'s user's name on them, across every
+    /// repository it can see: `{login, review_requested: [pr], authored:
+    /// [pr]}`, each pr `{repo, number, title, url, author, draft, updated_at,
+    /// review_decision, checks}`. For the Home page.
+    PullRequestsMine,
+    /// Loop an agent session: wake its agent whenever its PR has something
+    /// new for it until the PR reaches `goal` (`reviewed` or `merged`; empty
+    /// is `automations.loops.default_goal`). `None` stops the loop, and
+    /// disarms the auto-merge it armed. Replies with the loop's phase. See
+    /// `docs/reference/automations.md#loops`.
+    LoopSet {
+        project_id: String,
+        #[serde(default)]
+        goal: Option<String>,
+    },
+    /// Every loop: running ones, then the newest that ended.
+    LoopStatus,
+
+    // ── Orchestrator (handled by the daemon's automations loop) ─────────
+    /// A tool of okena's MCP for steering sessions (`okena_list_sessions`,
+    /// `okena_message_session`, …), called by the agent running in
+    /// `terminal_id`. `tool` is its name with or without `okena_`. The daemon
+    /// checks the caller against `automations.orchestrator.mode` before it
+    /// does anything: the orchestrator session gets what its mode allows,
+    /// every other session only the read tools. A refusal is an error that
+    /// names the mode the tool needs. See
+    /// `docs/reference/automations.md#orchestrator`.
+    OrchestratorTool {
+        terminal_id: String,
+        tool: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Start this machine's orchestrator session, or hand back the one that
+    /// is open. Replies `{project_id, started}`.
+    OrchestratorOpen,
+    /// The orchestrator: whether it is on, its mode, its session and how that
+    /// session is doing, and the wakes sessions have set.
+    OrchestratorStatus,
+
+    // ── Handover (moving an agent session to another machine) ───────────
+    /// Move an agent session to the machine behind the remote connection
+    /// `to` (its name or id): stop its agent here, carry its checkout — the
+    /// branch and every uncommitted change — and its conversation over, and
+    /// resume the same conversation there. The session here is closed once
+    /// the other machine has it; on any failure the agent is resumed here.
+    /// Replies with the new session's id and directory on the other machine.
+    /// See `docs/reference/handover.md`.
+    AgentHandover {
+        project_id: String,
+        to: String,
+    },
+    /// Receiving side: one piece of a file of transfer `transfer`, base64.
+    /// `append` off starts the file over. `name` is relative.
+    AgentHandoverUpload {
+        transfer: String,
+        name: String,
+        data: String,
+        #[serde(default)]
+        append: bool,
+    },
+    /// Receiving side: take over the session the bundle describes, from the
+    /// files uploaded under its transfer.
+    AgentHandoverReceive {
+        bundle: crate::handover::HandoverBundle,
+    },
+    /// Receiving side, from the daemon itself once the snapshot is fetched:
+    /// cut the worktree of `branch` in `repo_project_id`, lay the snapshot
+    /// over it, place the conversation and start the session resuming it.
+    AgentHandoverAttach {
+        bundle: crate::handover::HandoverBundle,
+        repo_project_id: String,
+        branch: String,
+    },
+
     // ── Theme (app-scoped; handled at the remote bridge) ──────────────
     /// List built-in + custom themes, flagging the active one.
     GetThemes,
@@ -3061,6 +3178,35 @@ pub enum ActionRequest {
     /// [`crate::ai_proxy::AiProxyState`].
     AiProxy {
         request: crate::ai_proxy::AiProxyCommand,
+    },
+
+    // ── Machines over SSH (handled by the daemon's `machines` module) ───
+    /// Join a Linux box over SSH: probe it, install `okena-daemon` there (or
+    /// keep an install of the same commit), run it, tunnel to it and pair.
+    /// `destination` is what `ssh` takes (`user@host` or a config alias);
+    /// `name` names the connection (default: the host); `repo_url` is the
+    /// repository built from (default: `settings.machines.repo_url`).
+    /// Replies `{"job": id}` at once; follow it with `MachineJoinStatus`.
+    /// See `docs/reference/remote.md` § Machines over SSH.
+    MachineJoin {
+        destination: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo_url: Option<String>,
+    },
+    /// A join's steps, their state and log lines
+    /// ([`crate::machines::MachineJob`]).
+    MachineJoinStatus {
+        job: String,
+    },
+    /// The machines joined over SSH and their tunnels
+    /// ([`crate::machines::MachineInfo`] list).
+    MachineList,
+    /// Forget a machine joined over SSH (name or connection id): stop its
+    /// tunnel and drop its connection. Its daemon keeps running on the box.
+    MachineRemove {
+        name: String,
     },
 }
 
@@ -4095,6 +4241,10 @@ mod tests {
             },
             ActionRequest::ToggleProjectPinned {
                 project_id: "p1".into(),
+            },
+            ActionRequest::AgentSetStartedBy {
+                project_id: "p1".into(),
+                started_by: Some("p2".into()),
             },
             ActionRequest::ReorderWorktree {
                 parent_id: "p1".into(),

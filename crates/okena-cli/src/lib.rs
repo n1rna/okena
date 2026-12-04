@@ -2,6 +2,7 @@ pub mod agent_event;
 pub mod claude;
 pub mod claude_remote;
 pub mod commands;
+pub mod machine;
 pub mod mcp;
 pub mod parser;
 pub mod register;
@@ -13,9 +14,9 @@ use okena_core::process::is_process_alive;
 use okena_transport::client::{LocalEndpoint, RemoteConnectionConfig};
 use okena_workspace::persistence::config_dir;
 use parser::{
-    AiCmd, ClaudeCmd, ClaudeHookCmd, ClaudeRemoteCmd, Cli, Command, FolderCmd, PaletteCmd,
-    ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd, StatusColumnCmd, TermCmd, ThemeCmd,
-    UpdateCmd, WindowCmd, WorktreeCmd,
+    AiCmd, AutomationsCmd, ClaudeCmd, ClaudeHookCmd, ClaudeRemoteCmd, Cli, Command, FolderCmd,
+    MachineCmd, PaletteCmd, ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd,
+    StatusColumnCmd, TermCmd, ThemeCmd, UpdateCmd, WindowCmd, WorktreeCmd,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -217,7 +218,17 @@ fn dispatch(cli: Cli) -> i32 {
     }
     match cli.command {
         Command::Pair => commands::cli_pair(),
-        Command::Health { json } => commands::cli_health(json),
+        Command::Health { json, port } => commands::cli_health(json, port),
+        Command::Machine { cmd } => match cmd {
+            MachineCmd::Join {
+                destination,
+                name,
+                repo_url,
+                json,
+            } => machine::cli_join(&destination, name, repo_url, json),
+            MachineCmd::Ls { json } => machine::cli_ls(json),
+            MachineCmd::Rm { name } => machine::cli_rm(&name),
+        },
         Command::State => commands::cli_state(),
         Command::Mcp => mcp::run(),
         Command::AgentEvent { signal, payload } => agent_event::run(&signal, payload.as_deref()),
@@ -292,6 +303,15 @@ fn dispatch(cli: Cli) -> i32 {
             ProjectCmd::Color { project, color } => commands::cli_project_color(&project, &color),
             ProjectCmd::Focus { project } => commands::cli_project_focus(&project, window),
             ProjectCmd::Space { project, space } => commands::cli_project_space(&project, &space),
+            ProjectCmd::Handover { project, to } => commands::cli_project_handover(&project, &to),
+            ProjectCmd::Loop { project, goal } => {
+                commands::cli_project_loop(&project, goal.as_deref())
+            }
+            ProjectCmd::Nest {
+                project,
+                parent,
+                none: _,
+            } => commands::cli_project_nest(&project, parent.as_deref()),
             ProjectCmd::SetParent {
                 project,
                 parent,
@@ -398,6 +418,18 @@ fn dispatch(cli: Cli) -> i32 {
             SkillCmd::Install { user, project } => commands::cli_skill_install(user, project),
         },
 
+        Command::Orchestrator { cmd } => match cmd {
+            None | Some(parser::OrchestratorCmd::Open) => commands::cli_orchestrator_open(),
+            Some(parser::OrchestratorCmd::Status { json }) => {
+                commands::cli_orchestrator_status(json)
+            }
+        },
+        Command::Automations { cmd } => match cmd {
+            AutomationsCmd::Status { json } => commands::cli_automations_status(json),
+            AutomationsCmd::Run { job } => commands::cli_automations_run(&job),
+            AutomationsCmd::Intake { dry_run } => commands::cli_automations_intake(dry_run),
+            AutomationsCmd::Approve { dry_run } => commands::cli_automations_approve(dry_run),
+        },
         Command::Settings { cmd } => match cmd {
             SettingsCmd::Show { key } => commands::cli_settings_show(key.as_deref()),
             SettingsCmd::Schema => commands::cli_settings_schema(),
@@ -612,25 +644,32 @@ fn discover_server() -> Result<DiscoveredServer, String> {
 
 /// Ensure we have a valid token, auto-registering if needed.
 /// Returns the bearer token string.
+///
+/// A new token is minted only when there is none or the server refused the
+/// one we have. A server that is down or unreachable says nothing about the
+/// token, and minting one per attempt would fill the server's token list
+/// (it keeps 64) and evict the oldest, which is a paired device's.
 pub(crate) fn ensure_token() -> Result<String, String> {
-    // Try existing token
     if let Some(config) = load_cli_config() {
-        // Quick validation: try an authenticated request
-        if let Ok(server) = discover_server()
-            && let Ok((client, url)) = server.client_and_url("/v1/tokens")
-            && let Ok(resp) = client
-                .get(&url)
-                .header("Authorization", format!("Bearer {}", config.token))
-                .timeout(std::time::Duration::from_secs(5))
-                .send()
-            && resp.status().is_success()
-        {
+        let server = discover_server()?;
+        let (client, url) = server.client_and_url("/v1/tokens")?;
+        let resp = client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", config.token))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .map_err(|e| format!("Okena is not answering: {e}"))?;
+        if !token_refused(resp.status().as_u16()) {
             return Ok(config.token);
         }
     }
-
-    // Token missing or invalid — register
     register::register()
+}
+
+/// Whether a status means the token itself was refused, rather than the
+/// server failing to answer.
+fn token_refused(status: u16) -> bool {
+    status == 401 || status == 403
 }
 
 fn api_get(path: &str, token: &str) -> Result<String, String> {
@@ -692,6 +731,7 @@ pub(crate) fn api_action(token: &str, body: &str) -> Result<String, String> {
         tls: server.tls,
         pinned_cert_sha256: None,
         local_endpoint: server.local_endpoint,
+        ssh: None,
     };
     match okena_transport::remote_action::RemoteActionClient::new(config, token.to_string())
         .post_action(action)?
@@ -822,5 +862,17 @@ mod gate_tests {
         assert!(is_subcommand("help"));
         assert!(is_subcommand("ls"));
         assert!(!is_subcommand("src"));
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    #[test]
+    fn only_a_refusal_mints_a_new_token() {
+        assert!(super::token_refused(401));
+        assert!(super::token_refused(403));
+        assert!(!super::token_refused(200));
+        assert!(!super::token_refused(500));
+        assert!(!super::token_refused(503));
     }
 }

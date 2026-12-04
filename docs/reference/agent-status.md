@@ -34,6 +34,23 @@ shown verbatim.
 - **Tab** — the pane's icon is recolored by lifecycle (blocked = red, error =
   terminal red, working = yellow, done = green, idle = muted). Hovering the tab shows the agent's
   free-form status text.
+- **Sidebar → Agents list (sessions)** — the sessions under a heading per
+  project (per machine), projects by name and sessions tied to no repo last
+  under "No project". Within a project, its machine's orchestrator comes first
+  when it runs there, then pinned sessions as arranged, in a primary-tinted
+  card, then the rest in the header's sort. A machine whose orchestrator is
+  not running has a dashed card on top of the list that starts it. A session's project is the repo of the
+  worktrees on its tickets, else the repos it was given, else the checkout it
+  runs in (`agent_links::session_repos`). A heading folds its sessions away and
+  counts them. A card's badge is its ticket key when it has one (its kind
+  otherwise); more tickets add `+N`, and hovering the badge lists them all.
+  Cards working in several repos name their projects under the title.
+  A session started by another (`ProjectData::started_by`: set by
+  `okena_start_work`, by the orchestrator's `okena_start_session`, or after
+  the fact with `okena project nest <session> <parent>`) is listed under its
+  parent's card as one line (state dot, ticket key, name, state; its last
+  status on hover) on a thin guide line, in the parent's project section. A
+  fold row under the parent counts them and hides them.
 - **Sidebar → AGENTS** — a flat, cross-project list of every pane in the
   active space that reports a status and belongs to no agent session (a
   `claude` started by hand in a project); sessions have their own cards in

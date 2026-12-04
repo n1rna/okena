@@ -9,6 +9,7 @@ mod controls;
 mod footer;
 mod header;
 mod render_ai_proxy;
+mod render_automations;
 mod render_extensions;
 mod render_font;
 mod render_general;
@@ -119,6 +120,8 @@ pub struct SettingsPanel {
     pub(super) harness_agent_root_input: Entity<SimpleInputState>,
     /// The Library page: origins of every type, adding one, and discovery.
     library: render_library::LibraryPage,
+    /// The Automations page: one machine's jobs, intake, approve and Slack.
+    automations: render_automations::AutomationsPage,
     pub(super) harness_claude_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_copilot_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_codex_extra_args_input: Entity<SimpleInputState>,
@@ -980,6 +983,7 @@ impl SettingsPanel {
         let tasks_rename_input = cx.new(SimpleInputState::new);
 
         let library = render_library::LibraryPage::new(&s.active_space().library, cx);
+        let automations = render_automations::AutomationsPage::new(cx);
 
         // One per known agent, added to its launches alongside the brief.
         let extra_args_input =
@@ -1146,6 +1150,7 @@ impl SettingsPanel {
             gh_path_input,
             harness_agent_root_input,
             library,
+            automations,
             harness_claude_extra_args_input,
             harness_copilot_extra_args_input,
             harness_codex_extra_args_input,
@@ -1564,6 +1569,7 @@ impl SettingsPanel {
             SettingsCategory::Harness => self.render_harness(cx).into_any_element(),
             SettingsCategory::Library => self.render_library(cx),
             SettingsCategory::Tasks => self.render_tasks(cx).into_any_element(),
+            SettingsCategory::Automations => self.render_automations(cx).into_any_element(),
             SettingsCategory::Hooks => self.render_hooks(cx).into_any_element(),
             SettingsCategory::Extensions => self.render_extensions(cx).into_any_element(),
             SettingsCategory::PairedDevices => self.render_paired_devices(cx).into_any_element(),

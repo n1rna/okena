@@ -88,6 +88,32 @@ pub(super) struct SessionRow {
     pub(super) status: Option<String>,
     /// The tokens it has used, pre-formatted; `None` when none are known.
     pub(super) tokens: Option<String>,
+    /// The tickets it works on, its own first: key and title.
+    pub(super) tickets: Vec<(String, String)>,
+    /// The repos it works in, first the one it is most about: id and name.
+    /// Filled in by the Agents list, which groups by the first.
+    pub(super) repos: Vec<(String, String)>,
+    /// Whether it is its machine's orchestrator, which the list keeps on top.
+    pub(super) orchestrator: bool,
+}
+
+/// A project heading in the Agents list: the repo, and the agent groups
+/// under it.
+struct ProjectBucket {
+    /// The repo's project id; `None` for agents tied to no repo.
+    id: Option<String>,
+    name: String,
+    /// The machine's orchestrator, when it runs in this repo: above all else
+    /// under the heading.
+    lead: Vec<AnyElement>,
+    /// The pinned agent groups, first under the heading, as arranged.
+    pinned: Vec<AnyElement>,
+    /// The rest, in the header's sort.
+    groups: Vec<AnyElement>,
+    /// Top-level agents in it, sub-agents not counted.
+    agents: usize,
+    /// Whether any agent in it wants you.
+    attention: bool,
 }
 
 /// A closed session's row: who it was and when it was closed.
@@ -213,6 +239,15 @@ impl Sidebar {
             card: card_state(running, activity),
             status,
             tokens: p.agent_usage.as_ref().and_then(|usage| usage.tokens_short()),
+            tickets: p
+                .linked_tasks()
+                .map(|t| (t.display_key.clone(), t.title.clone()))
+                .collect(),
+            repos: Vec::new(),
+            orchestrator: matches!(
+                p.purpose(),
+                Some(okena_core::harness::AgentPurpose::Orchestrator)
+            ),
         }
     }
 
@@ -252,17 +287,276 @@ impl Sidebar {
             .unwrap_or(&row.info.id)
     }
 
+    /// Which machine runs the agent: a laptop for this one, a server and the
+    /// connection's name for a remote one. Nothing while there is no remote
+    /// connection, when every agent is this machine's anyway.
+    fn render_agent_machine(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let local_id = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+        let connections = self.remote_connection_snapshots(cx);
+        if !connections.iter().any(|c| c.config.id != local_id) {
+            return None;
+        }
+        let connection = self
+            .workspace
+            .read(cx)
+            .project(id)
+            .and_then(|p| p.connection_id.clone())
+            .filter(|c| c != local_id);
+        let t = theme(cx);
+        let (icon, label, color, tip) = match connection {
+            None => (
+                "icons/laptop.svg",
+                None,
+                t.text_muted,
+                "Runs on this machine".to_string(),
+            ),
+            Some(conn) => {
+                let name = connections
+                    .iter()
+                    .find(|c| c.config.id == conn)
+                    .map(|c| c.config.name.clone())
+                    .unwrap_or(conn);
+                (
+                    "icons/server.svg",
+                    Some(name.clone()),
+                    t.term_cyan,
+                    format!("Runs on {name}"),
+                )
+            }
+        };
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("agent-machine-{id}")))
+                .flex_shrink_0()
+                .max_w(px(110.0))
+                .items_center()
+                .gap(px(3.0))
+                .text_color(rgb(color))
+                .child(svg().path(icon).flex_shrink_0().size(px(12.0)).text_color(rgb(color)))
+                .children(label.map(|name| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui_text_ms(cx))
+                        .child(name)
+                }))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    }
+
     /// One agent as a card: kind, name and state, then what it last said.
     ///
     /// The agent's own status line is the body because it is the most useful
     /// thing to read about an agent at a glance — more than the task key,
     /// which the name usually already is. An agent that wants you gets an
     /// accent edge and a filled pill, so a list of ten reads as "these two".
+    /// The card's badge: its ticket's key when it works on one, its kind
+    /// otherwise. More tickets add a "+N" whose tooltip lists them all; the
+    /// key alone shows the ticket's title on hover.
+    fn render_agent_badge(
+        &self,
+        row: &SessionRow,
+        kind_color: u32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let chip = |text: String| {
+            div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .rounded(px(3.0))
+                .bg(okena_ui::theme::with_alpha(kind_color, 0.15))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(kind_color))
+                .child(text)
+        };
+        if row.orchestrator {
+            return div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .rounded(px(3.0))
+                .bg(okena_ui::theme::with_alpha(t.term_magenta, 0.15))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(t.term_magenta))
+                .child("orchestrator")
+                .into_any_element();
+        }
+        let Some((key, _)) = row.tickets.first() else {
+            return chip(row.role.badge().to_string()).into_any_element();
+        };
+        let tip: SharedString = row
+            .tickets
+            .iter()
+            .map(|(key, title)| {
+                if title.trim().is_empty() {
+                    key.clone()
+                } else {
+                    format!("{key}  {title}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        let more = row.tickets.len() - 1;
+        h_flex()
+            .id(SharedString::from(format!("agent-tickets-{}", row.info.id)))
+            .debug_selector(|| format!("agent-tickets-{}", row.info.id))
+            .flex_shrink_0()
+            .gap(px(3.0))
+            .items_center()
+            .child(chip(key.clone()))
+            .when(more > 0, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(4.0))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(okena_ui::theme::with_alpha(kind_color, 0.4))
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_secondary))
+                        .child(format!("+{more}")),
+                )
+            })
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .into_any_element()
+    }
+
+    /// A sub-agent as one line under its parent: state dot, ticket key,
+    /// name, state. The parent's card already says where the work is and
+    /// what it is for; a sub-agent only needs to say which one and how it is
+    /// doing. Same click, double-click rename and menu as a card.
+    fn render_agent_line(
+        &self,
+        row: &SessionRow,
+        color: AgentColor,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let id = row.info.id.clone();
+        let renaming = is_renaming(&self.project_rename, &id);
+        let name = row.info.name.clone();
+        let state_color = Self::card_color(row.card, &t);
+        let attention = row.card.wants_attention();
+        let focused = row.focused;
+        let key = row.tickets.first().map(|(key, _)| key.clone());
+        let title = match row.tickets.first() {
+            Some((key, title)) if &row.info.name == key && !title.trim().is_empty() => {
+                title.clone()
+            }
+            _ => row.info.name.clone(),
+        };
+        // What it last said, on hover: the line has no room for it.
+        let tip: Option<SharedString> = row
+            .status
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("{title}\n{s}").into());
+        let AgentColor { hue, lightness } = color;
+        let accent = hsla(hue, 0.55, lightness, 0.9);
+        let hover_fill = okena_ui::theme::with_alpha(t.bg_hover, 1.0);
+
+        h_flex()
+            .id(SharedString::from(format!("agent-session-{id}")))
+            .debug_selector(|| format!("agent-card-{}", row.info.id))
+            .cursor_pointer()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(6.0))
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .when(focused, |d| {
+                d.bg(okena_ui::theme::with_alpha(t.button_primary_bg, 0.08))
+            })
+            .when(!focused, |d| d.hover(move |s| s.bg(hover_fill)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(rgb(state_color)),
+            )
+            .children(key.map(|key| {
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(accent)
+                    .child(key)
+            }))
+            .child(if renaming {
+                sidebar_rename_input(
+                    ElementId::Name(format!("agent-rename-{id}").into()),
+                    &self.project_rename,
+                    &t,
+                    cx,
+                )
+                .map(IntoElement::into_any_element)
+                .unwrap_or_else(|| div().flex_1().into_any_element())
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(okena_ui::tokens::ui_text(12.0, cx))
+                    .text_color(rgb(if focused || attention {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    }))
+                    .child(title)
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(4.0))
+                    .rounded(px(3.0))
+                    .when(attention, |d| {
+                        d.bg(okena_ui::theme::with_alpha(state_color, 0.2))
+                    })
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(if attention { state_color } else { t.text_muted }))
+                    .child(row.card.label()),
+            )
+            .when_some(tip, |d, tip| {
+                d.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener({
+                    let id = id.clone();
+                    move |this, event: &MouseDownEvent, _window, cx| {
+                        this.agent_menu = Some((id.clone(), event.position));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.check_project_double_click(&id) {
+                    this.start_project_rename(id.clone(), name.clone(), window, cx);
+                } else {
+                    this.focus_project_from_sidebar(id.clone(), true, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
     fn render_agent_card(
         &self,
         row: &SessionRow,
         nested: bool,
         color: AgentColor,
+        group_repo: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
@@ -274,11 +568,38 @@ impl Sidebar {
         let state_color = Self::card_color(row.card, &t);
         let attention = row.card.wants_attention();
         let focused = row.focused;
-        let body = row.status.clone().or_else(|| row.subtitle.clone());
+        let ticket = row.tickets.first();
+        // A ticket session is usually named after its ticket, which the badge
+        // now shows; the ticket's title says more than its key twice.
+        let title = match ticket {
+            Some((key, title)) if &row.info.name == key && !title.trim().is_empty() => {
+                title.clone()
+            }
+            _ => row.info.name.clone(),
+        };
+        // The subtitle of a ticket session is the ticket's key, already the badge.
+        let subtitle = row
+            .subtitle
+            .clone()
+            .filter(|s| !row.tickets.iter().any(|(key, _)| key == s));
+        let body = row.status.clone().or(subtitle);
+        // The project, where the heading above it does not already say it:
+        // a pinned card, or one working in more repos than its heading's.
+        let project = (row.repos.len() > 1
+            || row.repos.first().map(|(id, _)| id.as_str()) != group_repo)
+            .then(|| {
+                row.repos
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|names| !names.is_empty());
         // What its terminals hold, split and tab shells included; nothing
         // while no process runs in it.
         let memory = okena_workspace::process_memory::project_memory(&row.info.id, cx)
             .map(okena_workspace::process_memory::format_memory);
+        let machine = self.render_agent_machine(&id, cx);
         // Flat and neutral, so a list of ten is calm. The agent's own colour
         // is only the thin bar on its left edge, enough to tell neighbours
         // apart without every card shouting. The selected card stands out by
@@ -287,15 +608,23 @@ impl Sidebar {
         // look like a second, different state.
         let AgentColor { hue, lightness } = color;
         let accent = hsla(hue, 0.55, lightness, 0.9);
+        // A pinned card is one you chose to keep in view, so it stands a step
+        // above the rest: a primary-tinted edge and wash, short of the
+        // selected card's.
+        let pinned = row.pinned && !nested;
         let border = if focused {
             okena_ui::theme::with_alpha(t.button_primary_bg, 0.7)
         } else if attention {
             okena_ui::theme::with_alpha(state_color, 0.45)
+        } else if pinned {
+            okena_ui::theme::with_alpha(t.button_primary_bg, 0.35)
         } else {
             okena_ui::theme::with_alpha(t.border, if nested { 0.5 } else { 0.7 })
         };
         let fill = if focused {
             okena_ui::theme::with_alpha(t.button_primary_bg, 0.06)
+        } else if pinned {
+            okena_ui::theme::with_alpha(t.button_primary_bg, 0.035)
         } else {
             okena_ui::theme::with_alpha(t.bg_secondary, 1.0)
         };
@@ -344,16 +673,7 @@ impl Sidebar {
                             .rounded_full()
                             .bg(rgb(state_color)),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(px(5.0))
-                            .rounded(px(3.0))
-                            .bg(okena_ui::theme::with_alpha(kind_color, 0.15))
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(kind_color))
-                            .child(role.badge()),
-                    )
+                    .child(self.render_agent_badge(row, kind_color, cx))
                     .child(if renaming {
                         // Renamed in place, like a project row: a session's
                         // name is the user's, and the list is where it is read.
@@ -372,18 +692,18 @@ impl Sidebar {
                             .truncate()
                             .text_size(okena_ui::tokens::ui_text(13.0, cx))
                             .text_color(rgb(t.text_primary))
-                            .child(row.info.name.clone())
+                            .child(title)
                             .into_any_element()
                     })
                     // The pin is the group's, so only its top-level card
                     // says so.
-                    .when(row.pinned && !nested, |d| {
+                    .when(pinned, |d| {
                         d.child(
                             svg()
                                 .path("icons/bookmark.svg")
                                 .flex_shrink_0()
                                 .size(px(11.0))
-                                .text_color(rgb(t.text_muted)),
+                                .text_color(rgb(t.button_primary_bg)),
                         )
                     })
                     .children(memory.map(|memory| {
@@ -427,6 +747,40 @@ impl Sidebar {
                     .child(text)
                     .into_any_element()
             }))
+            // Where it runs, at the foot: the machine, and the project when
+            // the heading above does not already say it. Off the title line,
+            // which is for what the agent is and how it is doing.
+            .when(project.is_some() || machine.is_some(), |d| {
+                d.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(8.0))
+                        .items_center()
+                        .children(machine)
+                        .children(project.map(|names| {
+                            h_flex()
+                                .min_w_0()
+                                .gap(px(4.0))
+                                .items_center()
+                                .child(
+                                    svg()
+                                        .path("icons/folder.svg")
+                                        .flex_shrink_0()
+                                        .size(px(10.0))
+                                        .text_color(rgb(t.text_muted)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(ui_text_ms(cx))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(names),
+                                )
+                        })),
+                )
+            })
             .debug_selector(|| format!("agent-card-{}", row.info.id))
             // Picked up to be placed among the pinned agents, or back out of
             // them. A sub-agent is not: it goes where its parent goes.
@@ -467,11 +821,11 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// An agent and, when it has any, its sub-agents inside a container.
+    /// An agent and, when it has any, its sub-agents as lines under it.
     ///
-    /// A container rather than an indent: an epic's agent and the agents on
-    /// its stories are one piece of work, and a boundary around them says so
-    /// where a few pixels of whitespace only hinted at it. The header counts
+    /// The parent keeps its card; its sub-agents hang off a guide line below
+    /// it, one line each, so the family reads as one piece of work without a
+    /// second card per worker. The fold row counts
     /// the sub-agents that want you, so a collapsed glance still tells you
     /// whether to look inside — and it is what folds them away: clicking it
     /// hides the sub-agents under the parent's card, which changes nothing
@@ -483,6 +837,7 @@ impl Sidebar {
         &self,
         rows: &[SessionRow],
         family: Option<AgentColor>,
+        group_repo: Option<&str>,
         cx: &mut Context<Self>,
     ) -> (AnyElement, usize) {
         let root = &rows[0];
@@ -496,12 +851,17 @@ impl Sidebar {
             if rows[used].depth == root.depth + 1 {
                 child_states.push(rows[used].card);
             }
-            let (child, consumed) = self.render_agent_group(&rows[used..], Some(family), cx);
+            let (child, consumed) =
+                self.render_agent_group(&rows[used..], Some(family), group_repo, cx);
             children.push(child);
             used += consumed;
         }
         let nested = root.depth > 0;
-        let card = self.render_agent_card(root, nested, color, cx);
+        let card = if nested {
+            self.render_agent_line(root, color, cx)
+        } else {
+            self.render_agent_card(root, false, color, group_repo, cx)
+        };
         if children.is_empty() {
             return (card, used);
         }
@@ -512,68 +872,70 @@ impl Sidebar {
             .sidebar_tree(cx)
             .is_some_and(|tree| tree.collapsed_agent_groups.contains(&root.info.id));
         let fold_id = root.info.id.clone();
-        // A quiet frame: the cards inside carry the family's colour on their
-        // accent bars, so the frame itself needs none.
+        // No frame: the sub-agents hang off a thin guide under their parent,
+        // one line each, so a coordinator with five workers reads as one
+        // card and a short list rather than six cards.
+        let guide = if attention {
+            okena_ui::theme::with_alpha(t.warning, 0.6)
+        } else {
+            okena_ui::theme::with_alpha(t.border, 0.9)
+        };
         let group = v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(4.0))
-            .p(px(4.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if attention {
-                okena_ui::theme::with_alpha(t.warning, 0.5)
-            } else {
-                okena_ui::theme::with_alpha(t.border, 0.5)
-            })
-            .bg(okena_ui::theme::with_alpha(t.bg_secondary, 0.35))
+            .gap(px(1.0))
             .child(card)
             .child(
-                h_flex()
-                    .id(SharedString::from(format!("agent-group-fold-{fold_id}")))
-                    .debug_selector(|| format!("agent-fold-{fold_id}"))
-                    .px(px(4.0))
-                    .gap(px(3.0))
-                    .items_center()
-                    .cursor_pointer()
-                    .rounded(px(3.0))
-                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .ml(px(if nested { 6.0 } else { 9.0 }))
+                    .pl(px(4.0))
+                    .border_l_1()
+                    .border_color(guide)
                     .child(
-                        svg()
-                            .path(if folded {
-                                "icons/chevron-right.svg"
-                            } else {
-                                "icons/chevron-down.svg"
-                            })
-                            .flex_shrink_0()
-                            .size(px(10.0))
-                            .text_color(rgb(t.text_muted)),
+                        h_flex()
+                            .id(SharedString::from(format!("agent-group-fold-{fold_id}")))
+                            .debug_selector(|| format!("agent-fold-{fold_id}"))
+                            .px(px(4.0))
+                            .py(px(1.0))
+                            .gap(px(3.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(rgb(t.bg_hover)))
+                            .child(
+                                svg()
+                                    .path(if folded {
+                                        "icons/chevron-right.svg"
+                                    } else {
+                                        "icons/chevron-down.svg"
+                                    })
+                                    .flex_shrink_0()
+                                    .size(px(9.0))
+                                    .text_color(rgb(t.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ui_text_ms(cx))
+                                    .text_color(rgb(if attention {
+                                        t.warning
+                                    } else {
+                                        t.text_muted
+                                    }))
+                                    .child(subtree_summary(&child_states)),
+                            )
+                            .on_click(cx.listener({
+                                let fold_id = fold_id.clone();
+                                move |this, _, _window, cx| {
+                                    this.toggle_agent_group(&fold_id, cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            })),
                     )
-                    .child(
-                        div()
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(if attention { t.warning } else { t.text_muted }))
-                            .child(subtree_summary(&child_states)),
-                    )
-                    .on_click(cx.listener({
-                        let fold_id = fold_id.clone();
-                        move |this, _, _window, cx| {
-                            this.toggle_agent_group(&fold_id, cx);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    })),
-            )
-            .when(!folded, |d| {
-                d.child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(4.0))
-                        .pl(px(6.0))
-                        .children(children),
-                )
-            });
+                    .when(!folded, |d| d.children(children)),
+            );
         (group.into_any_element(), used)
     }
 
@@ -656,16 +1018,18 @@ impl Sidebar {
     /// the first pinned agent, or below the last.
     fn render_pin_zone(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         drop: AgentDrop,
         invite: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
         let active = t.border_active;
+        let id: SharedString = id.into();
+        let selector = id.to_string();
         div()
             .id(id)
-            .debug_selector(|| id.to_string())
+            .debug_selector(move || selector.clone())
             .w_full()
             .h(px(6.0))
             // With nothing pinned yet there is no tier to aim at, so while an
@@ -707,6 +1071,7 @@ impl Sidebar {
             .projects_in_active_space()
             .map(|p| (p.id.as_str(), p))
             .collect();
+        let projects = &workspace.data().projects;
         let sessions: Vec<SessionRow> = self
             .live_agent_order(workspace)
             .into_iter()
@@ -716,47 +1081,110 @@ impl Sidebar {
                     self.live_session_row(p, p.agent_role()?, workspace, focused_id.as_deref());
                 row.depth = placed.depth;
                 row.pinned = placed.pinned;
+                row.repos = okena_workspace::state::agent_links::session_repos(p, projects)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let name = workspace.project(&id)?.name.clone();
+                        Some((id, name))
+                    })
+                    .collect();
                 Some(row)
             })
             .collect();
 
-        // The tab header already says AGENTS, so an empty list says why it is
-        // empty rather than showing nothing at all.
-        if sessions.is_empty() {
-            return v_flex()
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .text_size(ui_text_ms(cx))
-                        .text_color(rgb(t.text_muted))
-                        .child(
-                            "No agent sessions. Start work on a task, draft a change \
-                             in the Library, or use + above.",
-                        ),
-                )
-                .into_any_element();
-        }
+        // Every machine's orchestrator on top: its session when it runs, a
+        // card that starts it when it does not.
+        let local = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+        let mut machines: Vec<(String, Option<String>)> = vec![(local.to_string(), None)];
+        machines.extend(
+            self.remote_connection_snapshots(cx)
+                .into_iter()
+                .filter(|c| {
+                    c.config.id != local
+                        && matches!(
+                            c.status,
+                            okena_transport::client::ConnectionStatus::Connected
+                        )
+                })
+                .map(|c| (c.config.id, Some(c.config.name))),
+        );
+        // Read now: the workspace borrow cannot outlast the cards drawn below.
+        let machine_of: HashMap<String, String> = sessions
+            .iter()
+            .filter(|row| row.orchestrator)
+            .map(|row| {
+                let machine = by_id
+                    .get(row.info.id.as_str())
+                    .and_then(|p| p.connection_id.clone())
+                    .unwrap_or_else(|| local.to_string());
+                (row.info.id.clone(), machine)
+            })
+            .collect();
 
         // Each top-level agent with its sub-agents is one group, and the unit
-        // that is pinned and arranged.
-        let mut pinned: Vec<AnyElement> = Vec::new();
-        let mut rest: Vec<AnyElement> = Vec::new();
+        // that is pinned and arranged. Every group sits under the project it
+        // works in, the pinned ones first under the heading.
+        let mut orchestrators: Vec<(String, AnyElement)> = Vec::new();
+        let mut running_orchestrators: Vec<String> = Vec::new();
+        let mut buckets: Vec<ProjectBucket> = Vec::new();
         let mut first_pinned: Option<String> = None;
         let active = t.border_active;
         let mut i = 0;
         while i < sessions.len() {
             let root = &sessions[i];
-            let (group, used) = self.render_agent_group(&sessions[i..], None, cx);
+            let repo = root.repos.first().cloned();
+            // An orchestrator tied to no repo has no section: it goes on top
+            // with the placeholders.
+            if root.orchestrator && repo.is_none() {
+                let (group, used) = self.render_agent_group(&sessions[i..], None, None, cx);
+                i += used.max(1);
+                let machine = machine_of.get(&root.info.id).cloned().unwrap_or_default();
+                orchestrators.push((machine, group));
+                continue;
+            }
+            let (group, used) = self.render_agent_group(
+                &sessions[i..],
+                None,
+                repo.as_ref().map(|(id, _)| id.as_str()),
+                cx,
+            );
+            let attention = sessions[i..i + used.max(1)]
+                .iter()
+                .any(|row| row.card.wants_attention());
             i += used.max(1);
+            let id = repo.as_ref().map(|(id, _)| id.clone());
+            let at = match buckets.iter().position(|b| b.id == id) {
+                Some(at) => at,
+                None => {
+                    buckets.push(ProjectBucket {
+                        id,
+                        name: repo.map_or_else(|| "No project".to_string(), |(_, name)| name),
+                        lead: Vec::new(),
+                        pinned: Vec::new(),
+                        groups: Vec::new(),
+                        agents: 0,
+                        attention: false,
+                    });
+                    buckets.len() - 1
+                }
+            };
+            let bucket = &mut buckets[at];
+            bucket.agents += 1;
+            bucket.attention |= attention;
+            // Its machine's orchestrator leads the section of the repo it runs in.
+            if root.orchestrator {
+                bucket.lead.push(group);
+                running_orchestrators.push(machine_of.get(&root.info.id).cloned().unwrap_or_default());
+                continue;
+            }
             if !root.pinned {
-                rest.push(group);
+                bucket.groups.push(group);
                 continue;
             }
             // Dropped on a pinned agent, another lands just above it.
             let target = root.info.id.clone();
             first_pinned.get_or_insert_with(|| target.clone());
-            pinned.push(
+            bucket.pinned.push(
                 div()
                     .id(SharedString::from(format!("agent-pinned-{target}")))
                     .w_full()
@@ -775,7 +1203,18 @@ impl Sidebar {
             );
         }
 
-        let has_pinned = !pinned.is_empty();
+        let mut top: Vec<AnyElement> = Vec::new();
+        for (machine, name) in machines {
+            match orchestrators.iter().position(|(m, _)| *m == machine) {
+                Some(at) => top.push(orchestrators.remove(at).1),
+                None if running_orchestrators.contains(&machine) => {}
+                None => top.push(self.render_orchestrator_placeholder(machine, name, cx)),
+            }
+        }
+        // An orchestrator of a machine no longer connected still shows.
+        top.extend(orchestrators.into_iter().map(|(_, group)| group));
+
+        let has_pinned = first_pinned.is_some();
         let head = self.render_pin_zone(
             "agent-pin-head",
             match first_pinned {
@@ -785,43 +1224,246 @@ impl Sidebar {
             !has_pinned && cx.has_active_drag(),
             cx,
         );
+        // The tab header already says AGENTS, so an empty list says why it is
+        // empty rather than showing nothing at all.
+        let empty = sessions.iter().all(|row| row.orchestrator).then(|| {
+            div()
+                .px(px(4.0))
+                .py(px(10.0))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(t.text_muted))
+                .child(
+                    "No agent sessions. Start work on a task, draft a change \
+                     in the Library, or use + above.",
+                )
+        });
         v_flex()
             .w_full()
             .px(px(8.0))
             .pb(px(4.0))
+            .child(v_flex().w_full().gap(px(6.0)).children(top))
             .child(head)
-            .when(has_pinned, |d| {
-                d.child(v_flex().w_full().gap(px(6.0)).children(pinned))
-                    // Below the last pinned agent: still pinned, at the end.
-                    .child(self.render_pin_zone(
-                        "agent-pin-tail",
-                        AgentDrop::EndOfPinned,
-                        false,
-                        cx,
-                    ))
-            })
-            // Let go anywhere among the rest, a pinned agent is unpinned and
-            // the sort places it; an unpinned one has nowhere new to go.
+            .children(empty)
             .child(
                 v_flex()
-                    .id("agent-unpinned")
-                    .debug_selector(|| "agent-unpinned".to_string())
                     .w_full()
                     .gap(px(6.0))
-                    .rounded(px(8.0))
-                    .can_drop(|drag, _, _| {
-                        drag.downcast_ref::<AgentDrag>()
-                            .is_some_and(|drag| drag.pinned)
-                    })
-                    .drag_over::<AgentDrag>(move |style, _, _, _| {
-                        style.bg(okena_ui::theme::with_alpha(active, 0.12))
-                    })
-                    .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
-                        this.drop_agent(&drag.project_id, AgentDrop::Unpinned, cx);
-                    }))
-                    .children(rest),
+                    .children(self.render_project_buckets(buckets, cx)),
             )
             .into_any_element()
+    }
+
+    /// A machine's orchestrator while it is not running: a quiet dashed card
+    /// that starts it, so the one agent that steers the others is always a
+    /// click away in the list where the others are.
+    fn render_orchestrator_placeholder(
+        &self,
+        connection_id: String,
+        machine: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let hover_border = okena_ui::theme::with_alpha(t.term_magenta, 0.6);
+        let broker = self.request_broker.clone();
+        let selector = format!("agent-orchestrator-start-{connection_id}");
+        h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .cursor_pointer()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_dashed()
+            .border_color(okena_ui::theme::with_alpha(t.border, 0.9))
+            .hover(move |s| s.border_color(hover_border))
+            .child(
+                svg()
+                    .path("icons/sparkles.svg")
+                    .flex_shrink_0()
+                    .size(px(13.0))
+                    .text_color(rgb(t.term_magenta)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(okena_ui::tokens::ui_text(13.0, cx))
+                            .text_color(rgb(t.text_primary))
+                            .child(match &machine {
+                                Some(name) => format!("Orchestrator · {name}"),
+                                None => "Orchestrator".to_string(),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_muted))
+                            .child("Not running · click to start"),
+                    ),
+            )
+            .child(
+                svg()
+                    .path("icons/play.svg")
+                    .flex_shrink_0()
+                    .size(px(12.0))
+                    .text_color(rgb(t.text_muted)),
+            )
+            .on_click(move |_, _window, cx| {
+                let connection_id = connection_id.clone();
+                broker.update(cx, |b, cx| {
+                    b.push_workbench_request(
+                        okena_workspace::requests::WorkbenchRequest::OpenOrchestrator {
+                            connection_id,
+                        },
+                        cx,
+                    );
+                });
+            })
+            .into_any_element()
+    }
+
+    /// The unpinned agents under a heading per project: the project's name,
+    /// its machine, and how many agents work in it. Projects by name, agents
+    /// tied to no repo last. A heading folds its agents away like a group's
+    /// header does, kept in the same fold set under a `project:` key.
+    fn render_project_buckets(
+        &self,
+        mut buckets: Vec<ProjectBucket>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        buckets.sort_by(|a, b| {
+            a.id.is_none()
+                .cmp(&b.id.is_none())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let t = theme(cx);
+        let folds = self
+            .sidebar_tree(cx)
+            .map(|tree| tree.collapsed_agent_groups.clone())
+            .unwrap_or_default();
+        buckets
+            .into_iter()
+            .map(|bucket| {
+                let fold_id = format!("project:{}", bucket.id.as_deref().unwrap_or(""));
+                let folded = folds.contains(&fold_id);
+                let machine = bucket
+                    .id
+                    .as_deref()
+                    .and_then(|id| self.render_agent_machine(id, cx));
+                let count = if bucket.agents == 1 {
+                    "1 agent".to_string()
+                } else {
+                    format!("{} agents", bucket.agents)
+                };
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.0))
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("agent-project-{fold_id}")))
+                            .debug_selector(|| format!("agent-project-{fold_id}"))
+                            .w_full()
+                            .min_w_0()
+                            .px(px(2.0))
+                            .pt(px(2.0))
+                            .gap(px(5.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(rgb(t.bg_hover)))
+                            .child(
+                                svg()
+                                    .path(if folded {
+                                        "icons/chevron-right.svg"
+                                    } else {
+                                        "icons/chevron-down.svg"
+                                    })
+                                    .flex_shrink_0()
+                                    .size(px(10.0))
+                                    .text_color(rgb(t.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui_text_ms(cx))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(bucket.name.clone()),
+                            )
+                            .children(machine)
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_ms(cx))
+                                    // Folded, the heading is all that shows of
+                                    // its agents, so it says when one wants you.
+                                    .text_color(rgb(if folded && bucket.attention {
+                                        t.warning
+                                    } else {
+                                        t.text_muted
+                                    }))
+                                    .child(count),
+                            )
+                            .on_click(cx.listener({
+                                let fold_id = fold_id.clone();
+                                move |this, _, _window, cx| {
+                                    this.toggle_agent_group(&fold_id, cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(!folded, |d| {
+                        let key = bucket.id.clone().unwrap_or_default();
+                        let has_pinned = !bucket.pinned.is_empty();
+                        d.children(bucket.lead)
+                            .children(bucket.pinned)
+                            // Below its last pinned agent: still pinned, after
+                            // every pinned one.
+                            .when(has_pinned, |d| {
+                                d.child(self.render_pin_zone(
+                                    format!("agent-pin-tail-{key}"),
+                                    AgentDrop::EndOfPinned,
+                                    false,
+                                    cx,
+                                ))
+                            })
+                            // Let go anywhere among the rest, a pinned agent
+                            // is unpinned and the sort places it; an unpinned
+                            // one has nowhere new to go.
+                            .child(
+                                v_flex()
+                                    .id(SharedString::from(format!("agent-unpinned-{key}")))
+                                    .w_full()
+                                    .gap(px(6.0))
+                                    .rounded(px(8.0))
+                                    .can_drop(|drag, _, _| {
+                                        drag.downcast_ref::<AgentDrag>()
+                                            .is_some_and(|drag| drag.pinned)
+                                    })
+                                    .drag_over::<AgentDrag>(move |style, _, _, _| {
+                                        style.bg(okena_ui::theme::with_alpha(t.border_active, 0.12))
+                                    })
+                                    .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
+                                        this.drop_agent(&drag.project_id, AgentDrop::Unpinned, cx);
+                                    }))
+                                    .children(bucket.groups),
+                            )
+                    })
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// The menu a right-click on an agent opens: pin it or unpin it, and

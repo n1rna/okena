@@ -16,6 +16,7 @@ pub mod dropdown;
 pub mod file_icon;
 pub(crate) mod island;
 pub mod launch_pickers;
+pub mod project_groups;
 pub mod list_overlay;
 pub mod modal_backdrop;
 pub mod path_autocomplete;
@@ -38,4 +39,4 @@ pub use ui_helpers::{
 };
 pub use worktree_card::{WorktreeSummary, render_worktree_card};
 pub mod asset_row;
-pub use asset_row::render_asset_row;
+pub use asset_row::{is_open_pr, render_asset_row, render_asset_row_with};

@@ -30,6 +30,17 @@ use crate::ui::tokens::ui_text_ms;
 /// in the facts and actions it carries: a PR its state, checks and what is in
 /// the way of merging it; a branch its push state; a task where it stands.
 pub fn render_asset_row(asset: &SessionAsset, bg: u32, cx: &App) -> AnyElement {
+    render_asset_row_with(asset, bg, None, cx)
+}
+
+/// An asset row with `footer` under its chips: what the host can do with it
+/// there, such as the session panel's loop and merge controls on its PR.
+pub fn render_asset_row_with(
+    asset: &SessionAsset,
+    bg: u32,
+    footer: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     let pr_state = pr_state(asset);
 
@@ -187,7 +198,14 @@ pub fn render_asset_row(asset: &SessionAsset, bg: u32, cx: &App) -> AnyElement {
                     .children(chips),
             )
         })
+        .children(footer.map(|footer| div().pl(px(20.0)).pt(px(2.0)).child(footer)))
         .into_any_element()
+}
+
+/// Whether `asset` is a pull request still open (or a draft): the one thing a
+/// loop can carry.
+pub fn is_open_pr(asset: &SessionAsset) -> bool {
+    matches!(pr_state(asset), Some((_, PrState::Open | PrState::Draft)))
 }
 
 /// What stands between `pr` and merging it, one chip each: conflicts, the

@@ -1,0 +1,391 @@
+//! The orchestrator: one agent session per machine that sees every other
+//! session and, as far as its autonomy mode allows, steers them.
+//!
+//! The pure part: its configuration, which tool each mode allows, and its
+//! wake-up timers. The mode is checked here, by the daemon, on every tool
+//! call, because a prompt that says "do not stop sessions" is a request,
+//! not a limit. See `docs/reference/automations.md#orchestrator`.
+
+use serde::{Deserialize, Serialize};
+
+/// `settings.automations.orchestrator`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrchestratorConfig {
+    /// Off: the orchestrator cannot be opened, and a session that was one
+    /// keeps only the read tools every session has.
+    pub enabled: bool,
+    pub mode: Mode,
+    /// Model for its session. `None` runs the agent CLI's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Agent CLI to launch. `None` uses `harness.agent_command`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_command: Option<String>,
+    /// The project its session runs in: id, name or path. Empty is the first
+    /// project that is not a worktree.
+    pub project: String,
+}
+
+impl Default for OrchestratorConfig {
+    fn default() -> Self {
+        // On by default: being enabled does nothing until someone opens it.
+        Self {
+            enabled: true,
+            mode: Mode::Act,
+            model: None,
+            agent_command: None,
+            project: String::new(),
+        }
+    }
+}
+
+/// How much the orchestrator may do on its own. Ordered: each mode allows
+/// everything the ones before it do.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Look only.
+    Observe,
+    /// Also talk: message sessions, set its own wake, notify the user.
+    Nudge,
+    /// Also decide: answer questions, start, loop and stop sessions.
+    #[default]
+    Act,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Observe, Mode::Nudge, Mode::Act];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Mode::Observe => "observe",
+            Mode::Nudge => "nudge",
+            Mode::Act => "act",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Mode::Observe => "Observe",
+            Mode::Nudge => "Nudge",
+            Mode::Act => "Act",
+        }
+    }
+
+    /// What the mode allows, in words for the agent and the user.
+    pub const fn rule(self) -> &'static str {
+        match self {
+            Mode::Observe => {
+                "you may look at sessions, but not message, start, answer or stop them"
+            }
+            Mode::Nudge => {
+                "you may look at sessions, message them, set your own wake-up and notify the user, \
+                 but not answer their questions, start, loop or stop them"
+            }
+            Mode::Act => "you may use every tool: look, message, answer, start, loop and stop",
+        }
+    }
+}
+
+/// A tool the orchestrator's MCP offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tool {
+    ListSessions,
+    ReadSession,
+    MessageSession,
+    WakeMe,
+    Notify,
+    AnswerQuestion,
+    StopSession,
+    StartSession,
+    LoopSession,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 9] = [
+        Tool::ListSessions,
+        Tool::ReadSession,
+        Tool::MessageSession,
+        Tool::WakeMe,
+        Tool::Notify,
+        Tool::AnswerQuestion,
+        Tool::StopSession,
+        Tool::StartSession,
+        Tool::LoopSession,
+    ];
+
+    /// The name on the wire, without the MCP's `okena_` prefix.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Tool::ListSessions => "list_sessions",
+            Tool::ReadSession => "read_session",
+            Tool::MessageSession => "message_session",
+            Tool::WakeMe => "wake_me",
+            Tool::Notify => "notify",
+            Tool::AnswerQuestion => "answer_question",
+            Tool::StopSession => "stop_session",
+            Tool::StartSession => "start_session",
+            Tool::LoopSession => "loop_session",
+        }
+    }
+
+    /// Read a tool name, with or without the `okena_` prefix.
+    pub fn from_name(name: &str) -> Option<Tool> {
+        let name = name.trim();
+        let name = name.strip_prefix("okena_").unwrap_or(name);
+        Tool::ALL.into_iter().find(|t| t.name() == name)
+    }
+
+    /// The lowest mode that allows it.
+    pub const fn mode(self) -> Mode {
+        match self {
+            Tool::ListSessions | Tool::ReadSession => Mode::Observe,
+            Tool::MessageSession | Tool::WakeMe | Tool::Notify => Mode::Nudge,
+            Tool::AnswerQuestion | Tool::StopSession | Tool::StartSession | Tool::LoopSession => {
+                Mode::Act
+            }
+        }
+    }
+}
+
+/// Who is calling a tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// This machine's orchestrator session, with the configured mode.
+    Orchestrator(Mode),
+    /// Any other session, or the orchestrator while it is turned off.
+    Session,
+}
+
+/// Whether `caller` may use `tool`; the refusal says which mode it needs.
+pub fn permit(caller: Caller, tool: Tool) -> Result<(), String> {
+    let needed = tool.mode();
+    match caller {
+        Caller::Orchestrator(mode) if mode >= needed => Ok(()),
+        Caller::Orchestrator(mode) => Err(format!(
+            "okena_{} needs the orchestrator's autonomy mode to be `{}` or higher; it is `{}`. \
+             Nothing was done. Tell the user what you would have done, and that they can raise \
+             the mode in Settings → Automations → Orchestrator.",
+            tool.name(),
+            needed.id(),
+            mode.id(),
+        )),
+        Caller::Session if needed == Mode::Observe => Ok(()),
+        Caller::Session => Err(format!(
+            "okena_{} is only for this machine's orchestrator session; other sessions may only \
+             list and read sessions. Nothing was done.",
+            tool.name()
+        )),
+    }
+}
+
+/// The shortest and longest a wake may be set for.
+pub const WAKE_MIN_MINUTES: i64 = 1;
+pub const WAKE_MAX_MINUTES: i64 = 24 * 60;
+
+/// A wake-up a session set for itself: at `at`, once its agent is idle, it
+/// is sent a message with `reason`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wake {
+    /// The session (project id) to wake.
+    pub session: String,
+    /// Unix seconds it is due.
+    pub at: i64,
+    /// Unix seconds it was set.
+    pub set_at: i64,
+    pub reason: String,
+}
+
+/// What the orchestrator keeps in `automations_state.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrchestratorState {
+    /// This machine's orchestrator session, once opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Pending wakes, at most one per session.
+    pub wakes: Vec<Wake>,
+}
+
+/// When a wake asked for in `in_minutes` or at `at` (unix seconds) falls,
+/// clamped to a minute … a day from `now`.
+pub fn wake_time(now: i64, in_minutes: Option<f64>, at: Option<i64>) -> Result<i64, String> {
+    let wanted = match (in_minutes, at) {
+        (Some(m), _) if m.is_finite() => now + (m * 60.0).round() as i64,
+        (_, Some(at)) => at,
+        _ => return Err("say when: `in_minutes`, or `at` as an RFC 3339 time".into()),
+    };
+    Ok(wanted.clamp(now + WAKE_MIN_MINUTES * 60, now + WAKE_MAX_MINUTES * 60))
+}
+
+impl OrchestratorState {
+    /// Set `session`'s wake, replacing any it had: one alarm per session is
+    /// also how a session reschedules.
+    pub fn set_wake(&mut self, session: &str, now: i64, at: i64, reason: &str) -> Wake {
+        let wake = Wake {
+            session: session.to_string(),
+            at,
+            set_at: now,
+            // One line, and short: it is pasted into a prompt.
+            reason: reason
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(300)
+                .collect(),
+        };
+        self.wakes.retain(|w| w.session != session);
+        self.wakes.push(wake.clone());
+        wake
+    }
+
+    pub fn wake_of(&self, session: &str) -> Option<&Wake> {
+        self.wakes.iter().find(|w| w.session == session)
+    }
+
+    /// The wakes to deliver now, taken out of the pending list.
+    ///
+    /// `idle(session)` is `Some(true)` when the session's agent is idle at its
+    /// prompt, `Some(false)` while it works or waits on a dialog, `None` when
+    /// the session is gone. A due wake of a busy session stays for a later
+    /// tick; one of a session that is gone is dropped. Taken out before it is
+    /// sent, so a failed delivery is not repeated every minute.
+    pub fn take_due(&mut self, now: i64, idle: impl Fn(&str) -> Option<bool>) -> Vec<Wake> {
+        let mut due = Vec::new();
+        self.wakes.retain(|w| match idle(&w.session) {
+            None => false,
+            Some(_) if w.at > now => true,
+            Some(true) => {
+                due.push(w.clone());
+                false
+            }
+            Some(false) => true,
+        });
+        due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_above_the_mode_is_refused_and_says_which_mode_it_needs() {
+        let nudge = Caller::Orchestrator(Mode::Nudge);
+        assert!(permit(nudge, Tool::ListSessions).is_ok());
+        assert!(permit(nudge, Tool::MessageSession).is_ok());
+        let e = permit(nudge, Tool::StopSession).unwrap_err();
+        assert!(
+            e.contains("okena_stop_session") && e.contains("`act`"),
+            "{e}"
+        );
+        let e = permit(Caller::Orchestrator(Mode::Observe), Tool::WakeMe).unwrap_err();
+        assert!(e.contains("`nudge`"), "{e}");
+        for tool in Tool::ALL {
+            assert!(
+                permit(Caller::Orchestrator(Mode::Act), tool).is_ok(),
+                "{tool:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_sessions_get_only_the_read_tools() {
+        for tool in Tool::ALL {
+            assert_eq!(
+                permit(Caller::Session, tool).is_ok(),
+                tool.mode() == Mode::Observe,
+                "{tool:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_names_read_with_or_without_the_prefix() {
+        for tool in Tool::ALL {
+            assert_eq!(Tool::from_name(tool.name()), Some(tool));
+            assert_eq!(
+                Tool::from_name(&format!("okena_{}", tool.name())),
+                Some(tool)
+            );
+        }
+        assert_eq!(Tool::from_name("okena_start_work"), None);
+    }
+
+    #[test]
+    fn config_defaults_to_act_and_reads_a_mode() {
+        let c: OrchestratorConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.mode, Mode::Act);
+        assert!(c.enabled);
+        let c: OrchestratorConfig = serde_json::from_str(r#"{"mode":"observe"}"#).unwrap();
+        assert_eq!(c.mode, Mode::Observe);
+    }
+
+    #[test]
+    fn a_wake_is_clamped_between_a_minute_and_a_day() {
+        assert_eq!(wake_time(1000, Some(0.0), None).unwrap(), 1060);
+        assert_eq!(wake_time(1000, Some(10.0), None).unwrap(), 1600);
+        assert_eq!(wake_time(0, None, Some(10 * 86_400)).unwrap(), 86_400);
+        assert!(wake_time(0, None, None).is_err());
+    }
+
+    #[test]
+    fn a_wake_is_delivered_once_and_only_when_idle() {
+        let mut s = OrchestratorState::default();
+        s.set_wake("orch", 0, 600, "check CI on #12");
+        // Not due yet, even idle.
+        assert!(s.take_due(599, |_| Some(true)).is_empty());
+        // Due but working: kept.
+        assert!(s.take_due(700, |_| Some(false)).is_empty());
+        assert_eq!(s.wakes.len(), 1);
+        // Due and idle: delivered, and gone.
+        let due = s.take_due(760, |_| Some(true));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].reason, "check CI on #12");
+        assert!(s.take_due(820, |_| Some(true)).is_empty());
+        assert!(s.wakes.is_empty());
+    }
+
+    #[test]
+    fn a_wake_of_a_session_that_is_gone_is_dropped() {
+        let mut s = OrchestratorState::default();
+        s.set_wake("gone", 0, 60, "x");
+        assert!(s.take_due(0, |_| None).is_empty());
+        assert!(s.wakes.is_empty());
+    }
+
+    #[test]
+    fn a_new_wake_replaces_the_old_one() {
+        let mut s = OrchestratorState::default();
+        s.set_wake("orch", 0, 600, "first");
+        s.set_wake("other", 0, 900, "theirs");
+        s.set_wake("orch", 10, 1200, "second\n  line");
+        assert_eq!(s.wakes.len(), 2);
+        let w = s.wake_of("orch").unwrap();
+        assert_eq!(
+            (w.at, w.set_at, w.reason.as_str()),
+            (1200, 10, "second line")
+        );
+        // The first one's time passes without a delivery.
+        assert!(s.take_due(700, |id| Some(id == "orch")).is_empty());
+    }
+
+    #[test]
+    fn a_wake_survives_a_reload_of_the_state() {
+        let dir = std::env::temp_dir().join(format!("okena-orchestrator-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("automations_state.json");
+        let mut state = crate::state::AutomationsState::default();
+        state.orchestrator.session = Some("orch".into());
+        state.orchestrator.set_wake("orch", 0, 600, "look again");
+        state.save(&path).unwrap();
+        let mut loaded = crate::state::AutomationsState::load(&path);
+        assert_eq!(loaded, state);
+        assert_eq!(loaded.orchestrator.take_due(600, |_| Some(true)).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

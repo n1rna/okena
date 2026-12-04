@@ -232,6 +232,48 @@ query IssuesById($ids: [ID!]!, $first: Int!) {
     issue_fields!()
 );
 
+/// Issues matching `$filter` (see `labeled_filter`).
+const QUERY_LABELED: &str = concat!(
+    r#"
+query LabeledIssues($filter: IssueFilter!, $first: Int!) {
+  issues(first: $first, orderBy: updatedAt, filter: $filter) {
+    nodes { ...IssueFields }
+  }
+}
+"#,
+    issue_fields!()
+);
+
+/// An issue's UUID and the labels that could go on it: its team's own and
+/// the workspace-wide ones (no team). All of them, matched by name here: the
+/// API's name filters cannot both take a list and ignore case.
+const QUERY_LABELS_FOR_ISSUE: &str = r#"
+query LabelsForIssue($id: String!) {
+  issue(id: $id) {
+    id
+    team {
+      id
+      labels(first: 250) { nodes { id name } }
+    }
+  }
+  issueLabels(first: 250, filter: { team: { null: true } }) {
+    nodes { id name }
+  }
+}
+"#;
+
+const MUTATION_ADD_LABEL: &str = r#"
+mutation AddLabel($id: String!, $labelId: String!) {
+  issueAddLabel(id: $id, labelId: $labelId) { success }
+}
+"#;
+
+const MUTATION_REMOVE_LABEL: &str = r#"
+mutation RemoveLabel($id: String!, $labelId: String!) {
+  issueRemoveLabel(id: $id, labelId: $labelId) { success }
+}
+"#;
+
 const MUTATION_CREATE_COMMENT: &str = r#"
 mutation CreateComment($issueId: String!, $body: String!) {
   commentCreate(input: { issueId: $issueId, body: $body }) {
@@ -428,6 +470,47 @@ impl LinearProvider {
                 message: "response had no `data`".into(),
             })
     }
+}
+
+/// Open issues carrying `label`, only the viewer's when `mine_only`.
+fn labeled_filter(label: &str, mine_only: bool) -> serde_json::Value {
+    let mut filter = serde_json::json!({
+        "labels": { "some": { "name": { "eqIgnoreCase": label } } },
+        "state": { "type": { "nin": ["completed", "canceled"] } },
+    });
+    if mine_only {
+        filter["assignee"] = serde_json::json!({ "isMe": { "eq": true } });
+    }
+    filter
+}
+
+/// A label as `LabelsForIssue` returns it.
+#[derive(Debug, Clone, PartialEq)]
+struct LabelRef {
+    id: String,
+    name: String,
+    /// `None` for a workspace-wide label.
+    team: Option<String>,
+}
+
+impl LabelRef {
+    fn parse(node: &serde_json::Value, team: Option<&str>) -> Option<Self> {
+        Some(Self {
+            id: node.get("id")?.as_str()?.to_string(),
+            name: node.get("name")?.as_str()?.to_string(),
+            team: team.map(str::to_string),
+        })
+    }
+}
+
+/// The label called `name` that can go on an issue of `team`: the team's own
+/// over a workspace-wide one. Names compare without case, as Linear's do.
+fn label_for<'a>(labels: &'a [LabelRef], name: &str, team: Option<&str>) -> Option<&'a str> {
+    let named = || labels.iter().filter(|l| l.name.eq_ignore_ascii_case(name));
+    named()
+        .find(|l| l.team.is_some() && l.team.as_deref() == team)
+        .or_else(|| named().find(|l| l.team.is_none()))
+        .map(|l| l.id.as_str())
 }
 
 fn check_provider(id: &TaskId) -> Result<(), TaskError> {
@@ -978,6 +1061,96 @@ impl TaskProvider for LinearProvider {
         }
     }
 
+    fn list_labeled(&self, label: &str, mine_only: bool) -> Result<Vec<Task>, TaskError> {
+        let data = self.graphql(
+            "linear.labeled",
+            QUERY_LABELED,
+            serde_json::json!({ "filter": labeled_filter(label, mine_only), "first": PAGE_SIZE }),
+        )?;
+        let nodes = data
+            .get("issues")
+            .and_then(|i| i.get("nodes"))
+            .and_then(|n| n.as_array())
+            .ok_or_else(|| TaskError::Protocol {
+                provider: PROVIDER_ID,
+                message: "response had no `issues.nodes`".into(),
+            })?;
+        Ok(nodes.iter().filter_map(parse_issue).collect())
+    }
+
+    fn edit_labels(&self, id: &TaskId, add: &[String], remove: &[String]) -> Result<(), TaskError> {
+        check_provider(id)?;
+        if add.is_empty() && remove.is_empty() {
+            return Ok(());
+        }
+        let data = self.graphql(
+            "linear.labels_for_issue",
+            QUERY_LABELS_FOR_ISSUE,
+            serde_json::json!({ "id": id.external_id }),
+        )?;
+        let issue = data.get("issue").ok_or_else(|| TaskError::Protocol {
+            provider: PROVIDER_ID,
+            message: format!("no issue `{}`", id.external_id),
+        })?;
+        let issue_id = issue
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(id.external_id.as_str())
+            .to_string();
+        let team = issue
+            .get("team")
+            .and_then(|t| t.get("id"))
+            .and_then(|v| v.as_str());
+        let nodes = |v: Option<&serde_json::Value>| {
+            v.and_then(|l| l.get("nodes"))
+                .and_then(|n| n.as_array())
+                .cloned()
+                .unwrap_or_default()
+        };
+        let team_labels = nodes(issue.get("team").and_then(|t| t.get("labels")));
+        let workspace_labels = nodes(data.get("issueLabels"));
+        let labels: Vec<LabelRef> = team_labels
+            .iter()
+            .filter_map(|n| LabelRef::parse(n, team))
+            .chain(workspace_labels.iter().filter_map(|n| LabelRef::parse(n, None)))
+            .collect();
+
+        for (names, mutation, label, required) in [
+            (add, MUTATION_ADD_LABEL, "linear.add_label", true),
+            (remove, MUTATION_REMOVE_LABEL, "linear.remove_label", false),
+        ] {
+            for name in names {
+                let Some(label_id) = label_for(&labels, name, team) else {
+                    if required {
+                        return Err(TaskError::Protocol {
+                            provider: PROVIDER_ID,
+                            message: format!("no label `{name}` for this issue's team"),
+                        });
+                    }
+                    continue;
+                };
+                let data = self.graphql(
+                    label,
+                    mutation,
+                    serde_json::json!({ "id": issue_id, "labelId": label_id }),
+                )?;
+                let ok = data
+                    .as_object()
+                    .and_then(|o| o.values().next())
+                    .and_then(|r| r.get("success"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !ok {
+                    return Err(TaskError::Protocol {
+                        provider: PROVIDER_ID,
+                        message: format!("could not change label `{name}`"),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn get_tasks(&self, ids: &[TaskId]) -> Result<Vec<Task>, TaskError> {
         // Tasks okena holds carry the UUID already, so this is normally no
         // lookup at all; a key still works, at a round trip each.
@@ -1010,6 +1183,24 @@ impl TaskProvider for LinearProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_resolves_to_the_teams_own_before_a_workspace_one() {
+        let l = |id: &str, name: &str, team: Option<&str>| LabelRef {
+            id: id.into(),
+            name: name.into(),
+            team: team.map(str::to_string),
+        };
+        let labels = [
+            l("ws", "agent", None),
+            l("other", "Agent", Some("t2")),
+            l("own", "AGENT", Some("t1")),
+        ];
+        assert_eq!(label_for(&labels, "agent", Some("t1")), Some("own"));
+        assert_eq!(label_for(&labels, "agent", Some("t3")), Some("ws"));
+        assert_eq!(label_for(&labels[1..], "agent", Some("t3")), None);
+        assert_eq!(label_for(&labels, "done", Some("t1")), None);
+    }
 
     #[test]
     fn maps_linear_state_types() {

@@ -370,6 +370,11 @@ pub struct RemoteConnectionManager {
     /// may have been replaced across a reconnect, so what a client learned
     /// about it — an action it does not know — holds for one generation only.
     connected_generations: HashMap<String, u64>,
+    /// Remotes that gave up reconnecting and are being retried in the
+    /// background, once a minute until they answer. A devbox restarting
+    /// takes longer than the reconnect budget; nobody should have to notice
+    /// and press Reconnect. Their failures are toasted once, not per retry.
+    retrying: std::collections::HashSet<String>,
 }
 
 impl RemoteConnectionManager {
@@ -419,6 +424,7 @@ impl RemoteConnectionManager {
             action_queues,
             activity_tx,
             connected_generations: HashMap::new(),
+            retrying: std::collections::HashSet::new(),
         };
         manager.start_terminal_activity_pump(activity_rx, cx);
         manager
@@ -561,6 +567,27 @@ impl RemoteConnectionManager {
         self.connections.insert(id, conn);
         cx.notify();
         Ok(())
+    }
+
+    /// Reconnect `connection_id` in a minute if it is still in error then.
+    fn retry_later(&mut self, connection_id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let still_failed = this.retrying.contains(&connection_id)
+                    && this
+                        .connections
+                        .get(&connection_id)
+                        .is_some_and(|c| matches!(c.status(), ConnectionStatus::Error(_)));
+                if still_failed {
+                    log::info!("[remote] retrying {connection_id} in the background");
+                    this.reconnect(&connection_id, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reconnect without discarding the last state or live terminal objects.
@@ -1125,6 +1152,7 @@ impl RemoteConnectionManager {
                 connection_id,
                 status,
             } => {
+                let mut schedule_retry = false;
                 if let Some(conn) = self.connections.get_mut(&connection_id) {
                     let prev = std::mem::replace(conn.status_mut(), status.clone());
                     if matches!(status, ConnectionStatus::Connected)
@@ -1135,10 +1163,27 @@ impl RemoteConnectionManager {
                             .entry(connection_id.clone())
                             .or_default() += 1;
                     }
-                    let name = &conn.config().name;
+                    let name = conn.config().name.clone();
+                    let name = &name;
+                    let remote = connection_id != LOCAL_DAEMON_CONNECTION_ID;
                     match &status {
+                        ConnectionStatus::Error(msg) if remote => {
+                            if self.retrying.insert(connection_id.clone()) {
+                                ToastManager::error(
+                                    format!("{name}: {msg}. Retrying every minute."),
+                                    cx,
+                                );
+                            }
+                            schedule_retry = true;
+                        }
                         ConnectionStatus::Error(msg) => {
                             ToastManager::error(format!("{}: {}", name, msg), cx);
+                        }
+                        ConnectionStatus::Connected if self.retrying.remove(&connection_id) => {
+                            ToastManager::info(format!("{name}: Reconnected"), cx);
+                        }
+                        ConnectionStatus::Disconnected => {
+                            self.retrying.remove(&connection_id);
                         }
                         ConnectionStatus::Reconnecting { attempt: 1 } => {
                             ToastManager::warning(
@@ -1165,6 +1210,9 @@ impl RemoteConnectionManager {
                             connection_id: connection_id.clone(),
                         });
                     }
+                }
+                if schedule_retry {
+                    self.retry_later(connection_id.clone(), cx);
                 }
                 // The local daemon backs the whole GUI; when its connection
                 // dead-ends, ask the app to self-heal (re-run discovery/ensure).
@@ -2074,6 +2122,7 @@ mod tests {
             tls: false,
             pinned_cert_sha256: None,
             local_endpoint: None,
+            ssh: None,
         }
     }
 

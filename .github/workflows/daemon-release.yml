@@ -1,0 +1,104 @@
+name: Daemon release
+
+# The headless pair for a Linux box with no desktop: `okena-daemon` and the
+# `okena` CLI (the `okena-cli` bin), as one linux-x64 tarball on a GitHub
+# release. Images that host okena (the cmd-twr workspace image) download it
+# pinned by version and sha512, so they never build Rust themselves.
+#
+# Push a tag `daemon-v<version>` (e.g. daemon-v0.3.0-devbox.1) to publish one.
+# Built on ubuntu-22.04 so the binaries need no newer glibc than 2.35; they
+# link only libc, libm and libgcc_s.
+
+on:
+  push:
+    tags: ['daemon-v*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: daemon-release-linux-x64
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config cmake
+
+      # okena-remote-server embeds web/dist (RustEmbed): the web client a
+      # browser or phone opens on the daemon's port.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build web client
+        run: cd web && bun install --frozen-lockfile && bun run build
+
+      # Separate invocations: building either with another package in one
+      # command would unify GPUI features into it.
+      - name: Build okena-daemon
+        run: cargo build --release -p okena-daemon
+
+      - name: Build okena CLI
+        run: cargo build --release -p okena-cli --bin okena-cli
+
+      - name: Check both stay GPUI-free
+        run: |
+          for p in okena-daemon okena-cli; do
+            if cargo tree -p "$p" --edges no-dev | grep -E 'gpui|gpui-component'; then
+              echo "$p must stay GPUI-free"; exit 1
+            fi
+          done
+
+      - name: Package
+        id: package
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#daemon-v}"
+          name="okena-daemon-${version}-linux-x64"
+          mkdir -p "dist/$name"
+          cp target/release/okena-daemon "dist/$name/okena-daemon"
+          # Installed as `okena`: the daemon runs its sibling of that name
+          # for agents' hooks and MCP.
+          cp target/release/okena-cli "dist/$name/okena"
+          strip "dist/$name/okena-daemon" "dist/$name/okena"
+          "dist/$name/okena-daemon" --version
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha512sum "$name.tar.gz" > "$name.tar.gz.sha512")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "sha512=$(cut -d' ' -f1 "dist/$name.tar.gz.sha512")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name="${{ steps.package.outputs.name }}"
+          {
+            echo "Headless okena for Linux x64: \`okena-daemon\` and the \`okena\` CLI."
+            echo
+            echo "Built from \`${GITHUB_SHA}\`."
+            echo
+            echo "sha512 of \`$name.tar.gz\`:"
+            echo
+            echo "\`${{ steps.package.outputs.sha512 }}\`"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/$name.tar.gz" "dist/$name.tar.gz.sha512" \
+            --title "Daemon $GITHUB_REF_NAME" --notes-file notes.md --prerelease

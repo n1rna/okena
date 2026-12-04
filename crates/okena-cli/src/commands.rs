@@ -55,7 +55,7 @@ pub fn cli_pair() -> i32 {
     0
 }
 
-pub fn cli_health(json_mode: bool) -> i32 {
+pub fn cli_health(json_mode: bool, port_only: bool) -> i32 {
     let server = match discover_server() {
         Ok(v) => v,
         Err(e) => {
@@ -91,7 +91,9 @@ pub fn cli_health(json_mode: bool) -> i32 {
         }
     };
 
-    if json_mode {
+    if port_only {
+        println!("{}", server.port);
+    } else if json_mode {
         println!("{body}");
     } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
         // tab-separated: status version uptime
@@ -1588,6 +1590,79 @@ pub fn cli_project_rename(project: &str, name: &str) -> i32 {
     })
 }
 
+/// `okena project handover <project> --to <connection>`
+pub fn cli_project_handover(project: &str, to: &str) -> i32 {
+    with_state_post(|state| {
+        let p = resolve::resolve_project(state, project)?;
+        Ok(serde_json::json!({
+            "action": "agent_handover",
+            "project_id": p.id,
+            "to": to,
+        }))
+    })
+}
+
+/// `okena project loop <project> [--goal reviewed|merged|on|off]`
+pub fn cli_project_loop(project: &str, goal: Option<&str>) -> i32 {
+    let Some(goal) = goal else {
+        return cli_project_loop_status(project);
+    };
+    let goal = match goal.trim().to_ascii_lowercase().as_str() {
+        "off" | "stop" | "none" => None,
+        "on" | "default" => Some(String::new()),
+        "reviewed" | "merged" => Some(goal.trim().to_ascii_lowercase()),
+        other => {
+            eprintln!("unknown goal `{other}`: reviewed, merged, on or off");
+            return 1;
+        }
+    };
+    with_state_post(|state| {
+        let p = resolve::resolve_project(state, project)?;
+        Ok(serde_json::json!({
+            "action": "loop_set",
+            "project_id": p.id,
+            "goal": goal,
+        }))
+    })
+}
+
+/// The loops of one session, newest first.
+fn cli_project_loop_status(project: &str) -> i32 {
+    let result = (|| {
+        let token = ensure_token()?;
+        let state = fetch_state(&token)?;
+        let p = resolve::resolve_project(&state, project)?;
+        let raw = api_action(
+            &token,
+            &serde_json::json!({ "action": "loop_status" }).to_string(),
+        )?;
+        let all: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("unreadable answer: {e}"))?;
+        let mine: Vec<serde_json::Value> = all["loops"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| l["session"] == p.id.as_str())
+            .cloned()
+            .collect();
+        Ok::<_, String>(mine)
+    })();
+    match result {
+        Ok(loops) if loops.is_empty() => {
+            println!("not looped");
+            0
+        }
+        Ok(loops) => {
+            print_json_pretty(&serde_json::Value::Array(loops).to_string());
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 /// `okena project space <project> <space>`
 pub fn cli_project_space(project: &str, space: &str) -> i32 {
     with_state_post(|state| {
@@ -1630,6 +1705,21 @@ pub fn cli_project_set_parent(project: &str, parent: Option<&str>) -> i32 {
             "action": "set_project_parent",
             "project_id": p.id,
             "parent_project_id": parent_id,
+        }))
+    })
+}
+
+/// `okena project nest <session> (<parent> | --none)`
+pub fn cli_project_nest(project: &str, parent: Option<&str>) -> i32 {
+    with_state_post(|state| {
+        let p = resolve::resolve_project(state, project)?;
+        let parent_id = parent
+            .map(|parent| resolve::resolve_project(state, parent).map(|p| p.id.clone()))
+            .transpose()?;
+        Ok(serde_json::json!({
+            "action": "agent_set_started_by",
+            "project_id": p.id,
+            "started_by": parent_id,
         }))
     })
 }
@@ -2797,6 +2887,187 @@ pub fn cli_settings_set(key: &str, value: &str) -> i32 {
             1
         }
     }
+}
+
+/// `okena automations status [--json]`
+pub fn cli_automations_status(json_mode: bool) -> i32 {
+    let status: serde_json::Value =
+        match post_action_body(&serde_json::json!({ "action": "automations_status" }))
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status).unwrap_or_default()
+        );
+        return 0;
+    }
+    if status["enabled"].as_bool() == Some(false) {
+        println!("automations are off (automations.enabled)");
+    }
+    for job in status["jobs"].as_array().into_iter().flatten() {
+        let last = &job["runs"][0];
+        let last = match last["status"].as_str() {
+            Some(s) => format!(
+                "{s} {} {}",
+                last["started_at"].as_str().unwrap_or(""),
+                last["detail"].as_str().unwrap_or("")
+            ),
+            None => "never ran".to_string(),
+        };
+        println!(
+            "job\t{}\t{}\tnext {}\t{}{}",
+            job["id"].as_str().unwrap_or(""),
+            if job["enabled"].as_bool() == Some(true) {
+                "on"
+            } else {
+                "off"
+            },
+            job["next_run"].as_str().unwrap_or("-"),
+            last.trim(),
+            job["problem"]
+                .as_str()
+                .map(|p| format!("\tproblem: {p}"))
+                .unwrap_or_default(),
+        );
+    }
+    let intake = &status["intake"];
+    println!(
+        "intake\t{}",
+        if intake["enabled"].as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    for entry in intake["entries"].as_array().into_iter().flatten() {
+        println!(
+            "ticket\t{}\t{}\t{}\t{}",
+            entry["identifier"].as_str().unwrap_or(""),
+            entry["status"].as_str().unwrap_or(""),
+            entry["branch"].as_str().unwrap_or(""),
+            entry["pr_url"]
+                .as_str()
+                .or(entry["reason"].as_str())
+                .unwrap_or(""),
+        );
+    }
+    let approve = &status["auto_approve"];
+    println!(
+        "auto-approve\t{}",
+        if approve["enabled"].as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    println!(
+        "slack\t{}",
+        if status["slack"]["configured"].as_bool() == Some(true) {
+            "configured"
+        } else {
+            "not configured"
+        }
+    );
+    0
+}
+
+/// `okena automations run <job>`
+pub fn cli_automations_run(job: &str) -> i32 {
+    post_and_print(serde_json::json!({ "action": "automations_run", "job": job }))
+}
+
+/// `okena orchestrator [open]`: the session's project id on stdout, and on
+/// stderr whether it was started or already open.
+pub fn cli_orchestrator_open() -> i32 {
+    let reply: serde_json::Value =
+        match post_action_body(&serde_json::json!({ "action": "orchestrator_open" }))
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+    if reply["started"].as_bool() == Some(true) {
+        eprintln!("started the orchestrator");
+    } else {
+        eprintln!("the orchestrator is already open");
+    }
+    println!("{}", reply["project_id"].as_str().unwrap_or_default());
+    0
+}
+
+/// `okena orchestrator status [--json]`
+pub fn cli_orchestrator_status(json_mode: bool) -> i32 {
+    let status: serde_json::Value =
+        match post_action_body(&serde_json::json!({ "action": "orchestrator_status" }))
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status).unwrap_or_default()
+        );
+        return 0;
+    }
+    println!(
+        "orchestrator\t{}\tmode {}\t{}",
+        if status["enabled"].as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        },
+        status["mode"].as_str().unwrap_or("-"),
+        status["machine"].as_str().unwrap_or(""),
+    );
+    let session = &status["session"];
+    if session.is_object() {
+        println!(
+            "session\t{}\t{}\t{}",
+            session["id"].as_str().unwrap_or(""),
+            if session["closed"].as_bool() == Some(true) {
+                "closed"
+            } else {
+                "open"
+            },
+            session["activity"].as_str().unwrap_or("-"),
+        );
+    } else {
+        println!("session\tnone (okena orchestrator open)");
+    }
+    for wake in status["wakes"].as_array().into_iter().flatten() {
+        println!(
+            "wake\t{}\t{}\t{}",
+            wake["session"].as_str().unwrap_or(""),
+            wake["at"].as_str().unwrap_or(""),
+            wake["reason"].as_str().unwrap_or(""),
+        );
+    }
+    0
+}
+
+/// `okena automations intake [--dry-run]`
+pub fn cli_automations_intake(dry_run: bool) -> i32 {
+    post_and_print(serde_json::json!({ "action": "automations_intake_run", "dry_run": dry_run }))
+}
+
+/// `okena automations approve [--dry-run]`
+pub fn cli_automations_approve(dry_run: bool) -> i32 {
+    post_and_print(serde_json::json!({ "action": "automations_approve_run", "dry_run": dry_run }))
 }
 
 /// `okena theme list [--json]`

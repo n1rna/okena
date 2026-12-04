@@ -36,6 +36,7 @@ impl Sidebar {
             return div()
                 .mt(px(4.0))
                 .child(self.render_add_connection_button(cx))
+                .child(self.render_add_machine_button(cx))
                 .into_any_element();
         }
 
@@ -64,6 +65,7 @@ impl Sidebar {
             return div()
                 .child(self.render_remote_header(cx))
                 .child(self.render_add_connection_button(cx))
+                .child(self.render_add_machine_button(cx))
                 .into_any_element();
         }
 
@@ -84,6 +86,7 @@ impl Sidebar {
         }
 
         children.push(self.render_add_connection_button(cx).into_any_element());
+        children.push(self.render_add_machine_button(cx).into_any_element());
 
         div().children(children).into_any_element()
     }
@@ -231,6 +234,39 @@ impl Sidebar {
                     .text_size(ui_text_ms(cx))
                     .text_color(rgb(t.text_secondary))
                     .child("Add Connection"),
+            )
+    }
+
+    /// "Add machine over SSH…", under "Add Connection": join a box the user
+    /// only has SSH access to.
+    fn render_add_machine_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+
+        div()
+            .id("add-machine-over-ssh-btn")
+            .h(px(26.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(t.bg_hover)))
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.request_broker.update(cx, |broker, cx| {
+                    broker.push_overlay_request(OverlayRequest::MachineJoin, cx);
+                });
+            }))
+            .child(
+                div()
+                    .text_size(ui_text_xl(cx))
+                    .text_color(rgb(t.text_secondary))
+                    .child("+"),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_secondary))
+                    .child("Add machine over SSH…"),
             )
     }
 }

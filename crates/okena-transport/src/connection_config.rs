@@ -46,6 +46,11 @@ pub struct RemoteConnectionConfig {
     /// Remote user-managed connections leave this empty and use TCP host/port.
     #[serde(default)]
     pub local_endpoint: Option<LocalEndpoint>,
+    /// Set on a machine okena joined over SSH: its destination, the box's
+    /// daemon port, and whether it is reached through a tunnel the local
+    /// daemon keeps (`host:port` is then the tunnel's near end) or directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<okena_core::machines::SshMachine>,
 }
 
 impl RemoteConnectionConfig {

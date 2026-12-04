@@ -372,6 +372,74 @@ The `stream_id` maps to terminal UUIDs via the `subscribed` response, avoiding U
 
 If a subscriber can't keep up, the server drops oldest events and sends a `dropped` message. The client should refetch state and/or resubscribe.
 
+## Machines over SSH
+
+A Linux box you can only `ssh` to joins okena from the desktop. Okena installs
+and runs `okena-daemon` there, pairs with it and keeps an SSH tunnel to it; the
+box then shows up as a remote connection in the sidebar, like any other.
+
+- **Desktop:** **Add machine over SSH…** under **Add Connection** in the
+  sidebar's REMOTE section (also linked from the Connect dialog). It asks for a
+  destination and an optional name, then shows each step with its log.
+- **CLI:** `okena machine join <destination> [--name n] [--repo-url url]`
+  prints each step's progress and exits 0 once paired. `okena machine ls` lists
+  the machines and their tunnels; `okena machine rm <name>` forgets one.
+- **API:** `machine_join {destination, name?, repo_url?}` replies `{"job": id}`
+  at once; `machine_join_status {job}` replies the steps (`pending`, `running`,
+  `done`, `failed`), each with a one-line `summary` and its `log`, plus `error`,
+  `connection_id` and, once done, `setup_brief`. `machine_list` and
+  `machine_remove {name}` complete the set.
+
+`destination` is what `ssh` takes: `user@host` or an alias from
+`~/.ssh/config`. The **local daemon** runs every step, since it has your SSH
+keys and agent. It runs the system `ssh` with `BatchMode=yes` (a password or
+passphrase prompt fails instead of hanging; load the key into your agent
+first), `ConnectTimeout=15` and `StrictHostKeyChecking=accept-new` (a host key
+seen for the first time is accepted and checked from then on).
+
+### The steps
+
+| Step | What happens |
+|---|---|
+| **Probe** | `uname -sm`, the distribution, whether `tmux`, `git`, `cc`, `cargo` and `curl`/`wget` are there, free disk on `$HOME`, `systemctl --user`, and whether `~/.okena/bin/okena-daemon` is installed and at which commit (`~/.okena/bin/okena.commit`). Only Linux is joined. |
+| **Install** | An install of the same commit as this okena is kept. Otherwise okena is built from source on the box: rustup into `~/.cargo` if cargo is missing, the repository fetched at this build's commit into `~/.okena/src/okena`, `cargo build --release` of `okena-daemon` and the `okena-cli` binary, both copied into `~/.okena/bin/` (`okena-cli` as `okena`). A missing system package (a C compiler, git, tmux, curl) stops the join with the command that installs it; okena runs that command itself only when you joined as root. The build needs about 6 GiB free and takes a while the first time. |
+| **Run** | Writes `~/.okena/run.sh`, which starts the daemon in the tmux session `okena-daemon` on a loopback port and logs to `~/.okena/daemon.log`, and does nothing while that session exists. The port is the first free one from 44100, kept in `~/.okena/port`. After a new install the session is restarted. When `systemctl --user` works, `~/.config/systemd/user/okena-daemon.service` is written too, not enabled: `systemctl --user enable --now okena-daemon` runs the daemon from there instead (stop the tmux session first). |
+| **Reach** | Saves the connection and opens the tunnel: `ssh -N -L 127.0.0.1:<local port>:127.0.0.1:<box port> -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes <destination>`. The connection's host is `127.0.0.1` and its port the tunnel's near end, chosen once and kept. |
+| **Pair** | Runs `~/.okena/bin/okena pair` on the box over SSH and exchanges the code for a token through the tunnel, as the Connect dialog does. The token is saved on the connection in `settings.json`, where every paired connection keeps its token. |
+
+The repository built from is `repo_url`, else `settings.machines.repo_url`,
+else `https://github.com/n1rna/okena`. The commit is the one this okena was
+built from (embedded at build time), so it has to be pushed there. Joining the
+same destination again keeps its connection, port and, when the commit
+matches, its install.
+
+### Tunnels
+
+The local daemon keeps one tunnel per machine reached through one, starting
+them when it starts and checking the saved connections every 30 s (a
+connection removed from the desktop stops its tunnel). A tunnel that exits is
+started again after 1 s, doubling up to a minute, and back to 1 s once one
+stayed up for a minute; the desktop's own 60 s reconnect then finds it.
+`okena machine ls` shows each tunnel as `starting`, `up` or `down` with the
+error and the wait. A tunnel a killed daemon left behind is ended when the next
+one starts (pids in `<profile>/machines/tunnels.json`).
+
+A box already reachable, on a tailnet say, needs no tunnel: set the
+connection's `ssh.reach` to `"direct"` in `settings.json` and its `host`/`port`
+to the box's address. The box's daemon must then listen on that address.
+
+A desktop picks up a machine joined from its own dialog at once; one joined
+with the CLI shows up when the desktop next starts.
+
+### Set up with an agent
+
+Once a join is done, the dialog offers **Set up with an agent**: a local agent
+session whose goal is the `machine-setup` flow ([knowledge.md](knowledge.md#launch-prompts)),
+rendered with the machine's name, destination and what the probe found. The
+agent works over `ssh` on what okena leaves to people: git access, `gh` and
+agent CLI logins, the repositories to clone, their own setup. Override the flow
+in a knowledge store to change what it is told.
+
 ## Port Binding
 
 The server tries ports 19100-19200 in order, falling back to an OS-assigned port if all are taken. The actual port is always reported in `remote.json` and the status bar.
