@@ -103,7 +103,9 @@ jobs:
   test:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 20, not 10: compiling the workspace's tests alone takes ~8.5 min, so a
+    # 10-minute limit killed runs whose tests were still passing.
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v7
