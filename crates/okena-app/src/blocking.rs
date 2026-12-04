@@ -11,6 +11,7 @@
 //! Tests point their client at a closed port, so the inline call fails at
 //! once and never holds the test thread.
 
+#[cfg(not(test))]
 use std::future::Future;
 
 #[cfg(not(test))]
@@ -23,10 +24,10 @@ where
 }
 
 #[cfg(test)]
-pub fn unblock<T, F>(f: F) -> impl Future<Output = T> + Send + 'static
+pub async fn unblock<T, F>(f: F) -> T
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    async move { f() }
+    f()
 }
