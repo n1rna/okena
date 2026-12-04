@@ -21,13 +21,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HarnessSection {
+    /// What is going on across every machine: agents, background work,
+    /// schedules, and the pull requests with your name on them.
+    Home,
     Tasks,
     Library,
 }
 
 impl HarnessSection {
-    pub const fn all() -> [HarnessSection; 2] {
-        [HarnessSection::Tasks, HarnessSection::Library]
+    pub const fn all() -> [HarnessSection; 3] {
+        [
+            HarnessSection::Home,
+            HarnessSection::Tasks,
+            HarnessSection::Library,
+        ]
     }
 
     /// The section a persisted slug names. `None` for a slug this build does
@@ -50,6 +57,7 @@ impl HarnessSection {
 
     pub const fn label(self) -> &'static str {
         match self {
+            HarnessSection::Home => "Home",
             HarnessSection::Tasks => "Tasks",
             HarnessSection::Library => "Library",
         }
@@ -58,6 +66,7 @@ impl HarnessSection {
     /// Stable id used for element ids and persistence.
     pub const fn slug(self) -> &'static str {
         match self {
+            HarnessSection::Home => "home",
             HarnessSection::Tasks => "tasks",
             HarnessSection::Library => "library",
         }
@@ -67,6 +76,9 @@ impl HarnessSection {
     /// subtitle while the view itself is a stub.
     pub const fn blurb(self) -> &'static str {
         match self {
+            HarnessSection::Home => {
+                "What is going on: agents at work, background jobs, schedules and your pull requests."
+            }
             HarnessSection::Tasks => {
                 "Epics, features and stories from your task manager — launch an agent on one."
             }
@@ -118,7 +130,7 @@ mod tests {
         );
         // Neither is a section any more: the nav lists Library where they were.
         let labels: Vec<_> = HarnessSection::all().iter().map(|s| s.label()).collect();
-        assert_eq!(labels, ["Tasks", "Library"]);
+        assert_eq!(labels, ["Home", "Tasks", "Library"]);
     }
 
     #[test]

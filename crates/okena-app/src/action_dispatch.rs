@@ -2028,6 +2028,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::AutomationsApproveRun { .. }
         | ActionRequest::AutomationsSetSecret { .. }
         | ActionRequest::AutomationsIntegrations
+        | ActionRequest::PullRequestsMine
         | ActionRequest::LoopStatus
         | ActionRequest::OrchestratorTool { .. }
         | ActionRequest::OrchestratorOpen

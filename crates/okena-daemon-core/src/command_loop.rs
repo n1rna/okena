@@ -3088,7 +3088,8 @@ pub async fn daemon_command_loop(
             // never the automations loop's state.
             RemoteCommand::Action(
                 action @ (ActionRequest::AutomationsSetSecret { .. }
-                | ActionRequest::AutomationsIntegrations),
+                | ActionRequest::AutomationsIntegrations
+                | ActionRequest::PullRequestsMine),
             ) => {
                 runtime.spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
@@ -3096,6 +3097,9 @@ pub async fn daemon_command_loop(
                         match action {
                             ActionRequest::AutomationsSetSecret { name, value } => {
                                 integrations::set_secret(&name, &value)
+                            }
+                            ActionRequest::PullRequestsMine => {
+                                crate::automations::my_prs::fetch()
                             }
                             _ => {
                                 let settings = okena_workspace::settings::load_settings();

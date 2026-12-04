@@ -3058,6 +3058,11 @@ pub enum ActionRequest {
     /// Whether GitHub, Linear and Slack answer on this machine, and which
     /// secrets are set: `{github, linear, slack: {ok, detail}, secrets}`.
     AutomationsIntegrations,
+    /// The open pull requests with `gh`'s user's name on them, across every
+    /// repository it can see: `{login, review_requested: [pr], authored:
+    /// [pr]}`, each pr `{repo, number, title, url, author, draft, updated_at,
+    /// review_decision, checks}`. For the Home page.
+    PullRequestsMine,
     /// Loop an agent session: wake its agent whenever its PR has something
     /// new for it until the PR reaches `goal` (`reviewed` or `merged`; empty
     /// is `automations.loops.default_goal`). `None` stops the loop, and

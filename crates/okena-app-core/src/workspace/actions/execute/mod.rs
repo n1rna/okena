@@ -1326,6 +1326,7 @@ pub fn execute_action(
         | ActionRequest::AutomationsApproveRun { .. }
         | ActionRequest::AutomationsSetSecret { .. }
         | ActionRequest::AutomationsIntegrations
+        | ActionRequest::PullRequestsMine
         | ActionRequest::LoopSet { .. }
         | ActionRequest::LoopStatus
         | ActionRequest::OrchestratorTool { .. }

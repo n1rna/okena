@@ -18,6 +18,7 @@ pub mod integrations;
 mod intake;
 mod jobs;
 mod loops;
+pub mod my_prs;
 mod orchestrator;
 mod slack;
 

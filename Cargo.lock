@@ -7171,6 +7171,7 @@ dependencies = [
  "env_logger",
  "gpui-component",
  "gpui-fast",
+ "jiff",
  "log",
  "notify-rust",
  "nucleo-matcher",

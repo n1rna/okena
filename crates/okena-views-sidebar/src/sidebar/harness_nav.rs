@@ -63,7 +63,24 @@ impl Sidebar {
         })
         .collect();
 
-        let items: Vec<AnyElement> = harness_nav_entries()
+        // Home leads the list, above the overviews: it is where you look
+        // first, at everything at once.
+        let (home, rest): (Vec<_>, Vec<_>) = harness_nav_entries()
+            .into_iter()
+            .partition(|(section, _)| *section == HarnessSection::Home);
+        let nav_entry = |(section, id): (HarnessSection, SharedString), cx: &mut Context<Self>| {
+            let broker = self.request_broker.clone();
+            let is_active = active == Some(section);
+            self.nav_item(id, section.label(), is_active, cx)
+                .on_click(move |_, _window, cx| {
+                    broker.update(cx, |b, cx| {
+                        b.push_workbench_request(WorkbenchRequest::OpenHarnessView(section), cx);
+                    });
+                })
+                .into_any_element()
+        };
+        let home: Vec<AnyElement> = home.into_iter().map(|e| nav_entry(e, cx)).collect();
+        let items: Vec<AnyElement> = rest
             .into_iter()
             .map(|(section, id)| {
                 let broker = self.request_broker.clone();
@@ -147,6 +164,7 @@ impl Sidebar {
 
         v_flex()
             .child(self.nav_heading("HARNESS", cx))
+            .children(home)
             .children(overviews)
             .children(items)
             .child(manage)

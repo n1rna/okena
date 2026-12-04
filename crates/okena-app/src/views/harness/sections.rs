@@ -81,6 +81,7 @@ impl HarnessPane {
     /// needs the window, which only a frame has.
     fn ensure_brief_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.section {
+            HarnessSection::Home => {}
             HarnessSection::Tasks => self.tasks.new_task_body.ensure(window, cx),
             HarnessSection::Library => {
                 self.library.idea_input.ensure(window, cx);
@@ -280,6 +281,7 @@ impl Render for HarnessPane {
         // Exhaustive on purpose: a new section must choose its view here rather
         // than silently falling through to a placeholder.
         let body = match self.section {
+            HarnessSection::Home => self.render_home_view(cx),
             HarnessSection::Tasks => self.render_tasks_view(cx),
             HarnessSection::Library => self.render_library_view(window, cx),
         };

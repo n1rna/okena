@@ -51,6 +51,7 @@ gpui-component = { workspace = true, features = [
 
 # Async / concurrency
 smol = "2.0"
+jiff = "0.2"
 async-channel = "2.3"
 parking_lot = "0.12"
 tokio = { version = "1", features = ["sync"] }
