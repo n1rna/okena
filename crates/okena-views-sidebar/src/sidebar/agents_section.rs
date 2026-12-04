@@ -475,6 +475,7 @@ impl Sidebar {
         // while no process runs in it.
         let memory = okena_workspace::process_memory::project_memory(&row.info.id, cx)
             .map(okena_workspace::process_memory::format_memory);
+        let machine = self.render_agent_machine(&id, cx);
         // Flat and neutral, so a list of ten is calm. The agent's own colour
         // is only the thin bar on its left edge, enough to tell neighbours
         // apart without every card shouting. The selected card stands out by
@@ -549,7 +550,6 @@ impl Sidebar {
                             .bg(rgb(state_color)),
                     )
                     .child(self.render_agent_badge(row, kind_color, cx))
-                    .children(self.render_agent_machine(&id, cx))
                     .child(if renaming {
                         // Renamed in place, like a project row: a session's
                         // name is the user's, and the list is where it is read.
@@ -611,29 +611,6 @@ impl Sidebar {
                             .child(row.card.label()),
                     ),
             )
-            .children(project.map(|names| {
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(4.0))
-                    .items_center()
-                    .child(
-                        svg()
-                            .path("icons/folder.svg")
-                            .flex_shrink_0()
-                            .size(px(10.0))
-                            .text_color(rgb(t.text_muted)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(t.text_muted))
-                            .child(names),
-                    )
-                    .into_any_element()
-            }))
             .children(body.map(|text| {
                 // Two lines: enough to say what it is doing, short enough that
                 // a long report does not turn the list into a transcript.
@@ -646,6 +623,40 @@ impl Sidebar {
                     .child(text)
                     .into_any_element()
             }))
+            // Where it runs, at the foot: the machine, and the project when
+            // the heading above does not already say it. Off the title line,
+            // which is for what the agent is and how it is doing.
+            .when(project.is_some() || machine.is_some(), |d| {
+                d.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(8.0))
+                        .items_center()
+                        .children(machine)
+                        .children(project.map(|names| {
+                            h_flex()
+                                .min_w_0()
+                                .gap(px(4.0))
+                                .items_center()
+                                .child(
+                                    svg()
+                                        .path("icons/folder.svg")
+                                        .flex_shrink_0()
+                                        .size(px(10.0))
+                                        .text_color(rgb(t.text_muted)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(ui_text_ms(cx))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(names),
+                                )
+                        })),
+                )
+            })
             .debug_selector(|| format!("agent-card-{}", row.info.id))
             // Picked up to be placed among the pinned agents, or back out of
             // them. A sub-agent is not: it goes where its parent goes.
