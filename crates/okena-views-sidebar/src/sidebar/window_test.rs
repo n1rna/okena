@@ -682,9 +682,13 @@ fn a_running_orchestrator_takes_the_place_of_its_placeholder(cx: &mut TestAppCon
     data.project_order.push("orch".to_string());
     let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
     assert!(vcx.debug_bounds("agent-orchestrator-start-local-daemon").is_none());
-    let orch = center(vcx, "agent-card-orch");
-    // On top, not in the section of the repo it runs in.
-    assert!(orch.y < center(vcx, "agent-project-project:api").y);
+    // First in the section of the repo it runs in, above the agents there.
+    let y = |vcx: &mut VisualTestContext, s: &'static str| f32::from(center(vcx, s).y);
+    let api = y(vcx, "agent-project-project:api");
+    let orch = y(vcx, "agent-card-orch");
+    let fix = y(vcx, "agent-card-fix");
+    let web = y(vcx, "agent-project-project:web");
+    assert!(api < orch && orch < fix && fix < web);
 }
 
 #[gpui::test]

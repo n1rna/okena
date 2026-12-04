@@ -103,6 +103,9 @@ struct ProjectBucket {
     /// The repo's project id; `None` for agents tied to no repo.
     id: Option<String>,
     name: String,
+    /// The machine's orchestrator, when it runs in this repo: above all else
+    /// under the heading.
+    lead: Vec<AnyElement>,
     /// The pinned agent groups, first under the heading, as arranged.
     pinned: Vec<AnyElement>,
     /// The rest, in the header's sort.
@@ -981,20 +984,23 @@ impl Sidebar {
         // that is pinned and arranged. Every group sits under the project it
         // works in, the pinned ones first under the heading.
         let mut orchestrators: Vec<(String, AnyElement)> = Vec::new();
+        let mut running_orchestrators: Vec<String> = Vec::new();
         let mut buckets: Vec<ProjectBucket> = Vec::new();
         let mut first_pinned: Option<String> = None;
         let active = t.border_active;
         let mut i = 0;
         while i < sessions.len() {
             let root = &sessions[i];
-            if root.orchestrator && root.depth == 0 {
+            let repo = root.repos.first().cloned();
+            // An orchestrator tied to no repo has no section: it goes on top
+            // with the placeholders.
+            if root.orchestrator && repo.is_none() {
                 let (group, used) = self.render_agent_group(&sessions[i..], None, None, cx);
                 i += used.max(1);
                 let machine = machine_of.get(&root.info.id).cloned().unwrap_or_default();
                 orchestrators.push((machine, group));
                 continue;
             }
-            let repo = root.repos.first().cloned();
             let (group, used) = self.render_agent_group(
                 &sessions[i..],
                 None,
@@ -1012,6 +1018,7 @@ impl Sidebar {
                     buckets.push(ProjectBucket {
                         id,
                         name: repo.map_or_else(|| "No project".to_string(), |(_, name)| name),
+                        lead: Vec::new(),
                         pinned: Vec::new(),
                         groups: Vec::new(),
                         agents: 0,
@@ -1022,6 +1029,12 @@ impl Sidebar {
             };
             bucket.agents += 1;
             bucket.attention |= attention;
+            // Its machine's orchestrator leads the section of the repo it runs in.
+            if root.orchestrator {
+                bucket.lead.push(group);
+                running_orchestrators.push(machine_of.get(&root.info.id).cloned().unwrap_or_default());
+                continue;
+            }
             if !root.pinned {
                 bucket.groups.push(group);
                 continue;
@@ -1052,6 +1065,7 @@ impl Sidebar {
         for (machine, name) in machines {
             match orchestrators.iter().position(|(m, _)| *m == machine) {
                 Some(at) => top.push(orchestrators.remove(at).1),
+                None if running_orchestrators.contains(&machine) => {}
                 None => top.push(self.render_orchestrator_placeholder(machine, name, cx)),
             }
         }
@@ -1271,7 +1285,8 @@ impl Sidebar {
                     .when(!folded, |d| {
                         let key = bucket.id.clone().unwrap_or_default();
                         let has_pinned = !bucket.pinned.is_empty();
-                        d.children(bucket.pinned)
+                        d.children(bucket.lead)
+                            .children(bucket.pinned)
                             // Below its last pinned agent: still pinned, after
                             // every pinned one.
                             .when(has_pinned, |d| {
