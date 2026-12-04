@@ -5,7 +5,7 @@ use crate::keybindings::{
     About, AddTab, CheckForUpdates, ClearFocus, CloseWindow, CreateWorktree, EqualizeLayout,
     FocusActiveProject, FocusSidebar, InstallUpdate, NewProject, NewWindow, OpenSettingsFile,
     FocusIslandSearch, NextSpace, PreviousSpace, RestartDaemon, ReviewChanges, ShowAiProxyActivity,
-    ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowContentSearch, ShowDiffViewer, ShowFileSearch,
+    ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher, ShowContentSearch, ShowDiffViewer, ShowFileSearch,
     ShowHarness, ShowHookLog, ShowKeybindings, ShowLogConsole, ShowPairingDialog,
     ShowProfileManager, ShowProjectSwitcher, ShowSessionManager, ShowSettings, ShowThemeSelector,
     ShowWhatsNew, StartAllServices, StopAllServices, SwitchToSpace1, SwitchToSpace2,
@@ -1632,6 +1632,9 @@ impl Render for WindowView {
                 move |_this, _: &ShowCommandPalette, _window, cx| {
                     overlay_manager.update(cx, |om, cx| om.toggle_command_palette(cx));
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ShowAgentLauncher, _window, cx| {
+                this.toggle_agent_launcher(cx);
             }))
             // Handle show settings panel action
             .on_action(cx.listener({

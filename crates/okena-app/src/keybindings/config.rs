@@ -170,6 +170,13 @@ impl KeybindingConfig {
             ],
         );
         bindings.insert(
+            "ShowAgentLauncher".to_string(),
+            vec![
+                cmd_default("cmd-shift-o", None),
+                ctrl_default("ctrl-shift-o", None),
+            ],
+        );
+        bindings.insert(
             "ShowSettings".to_string(),
             vec![cmd_default("cmd-,", None), ctrl_default("ctrl-,", None)],
         );

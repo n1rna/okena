@@ -14,6 +14,7 @@ use crate::views::overlays::change_path_dialog::{ChangePathDialog, ChangePathDia
 use crate::views::overlays::close_worktree_dialog::{
     CloseWorktreeDialog, CloseWorktreeDialogEvent,
 };
+use crate::views::overlays::agent_launcher::{AgentLauncher, AgentLauncherEvent};
 use crate::views::overlays::command_palette::{CommandPalette, CommandPaletteEvent};
 use crate::views::overlays::content_search::{ContentSearchDialog, ContentSearchDialogEvent};
 use crate::views::overlays::context_menu::{ContextMenu, ContextMenuEvent};
@@ -870,6 +871,39 @@ impl OverlayManager {
             ThemeSelectorEvent,
             ThemeSelector::new
         );
+    }
+
+    /// Toggle the agent launcher.
+    pub fn toggle_agent_launcher(
+        &mut self,
+        client: okena_transport::remote_action::RemoteActionClient,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_modal::<AgentLauncher>() {
+            self.close_modal(cx);
+            return;
+        }
+        let workspace = self.workspace.clone();
+        let focus_manager = self.focus_manager.clone();
+        let window_id = self.window_id;
+        let entity = cx.new(|cx| {
+            AgentLauncher::new(client, workspace, focus_manager, window_id, cx)
+        });
+        cx.subscribe(&entity, |this, emitter, event: &AgentLauncherEvent, cx| {
+            this.close_modal_from(emitter.entity_id(), cx);
+            if let AgentLauncherEvent::Configure(prefill) = event {
+                // The full dialog, through the same request the sidebar used
+                // to send, so it is opened on the right daemon's client.
+                this.request_broker.update(cx, |broker, cx| {
+                    broker.push_overlay_request(
+                        OverlayRequest::NewAgentDialog(prefill.clone()),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+        self.open_modal(entity, cx);
     }
 
     /// Toggle command palette overlay.

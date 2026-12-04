@@ -20,6 +20,7 @@ pub mod add_project_dialog;
 pub mod ai_proxy_activity;
 pub mod change_path_dialog;
 pub mod close_worktree_dialog;
+pub mod agent_launcher;
 pub mod command_palette;
 pub mod content_search;
 pub mod context_menu;
