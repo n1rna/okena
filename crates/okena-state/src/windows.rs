@@ -284,6 +284,7 @@ impl WorkspaceData {
             window.hidden_project_ids.remove(project_id);
             sidebar_tree_changed |= window.sidebar_tree.remove_project(project_id);
             window.project_widths.remove(project_id);
+            window.info_panel_choice.remove(project_id);
             window.canvas_positions.remove(project_id);
             if window.project_widths.is_empty() {
                 window.project_width_scale = None;

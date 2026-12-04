@@ -186,13 +186,6 @@ pub struct ProjectColumn {
     info_panel_ctx: Option<crate::views::agent_session::InfoPanelContext>,
     /// The info panel for this column, built on first use.
     info_panel: Option<InfoPanel>,
-    /// This column's own choice of info vs terminal, when it has made one.
-    /// `None` follows the window-wide switch.
-    show_info: Option<bool>,
-    /// The window switch as this column last saw it. When it changes, the
-    /// column drops its override and follows — so "show info" means every
-    /// column, not just the ones you had not touched.
-    last_window_info: bool,
     /// This column's rendered width, captured each frame. Drives whether the
     /// info panel can sit beside the terminal or has to replace it.
     column_width: f32,
@@ -264,24 +257,17 @@ impl InfoPanel {
 /// lives here rather than at the call site so an edit to the caller cannot drop
 /// it — which is exactly how a switch once blanked columns it had no panel for.
 ///
-/// Otherwise: a change to the window-wide switch wins and clears the column's
-/// override, so "show info" means every column rather than every one you had
-/// not touched. While the switch holds still, the column's own choice wins.
+/// Otherwise the project's own choice in this window wins (kept per project,
+/// so it survives switching away and back), then the window-wide switch, then
+/// the default. Flipping the switch clears every choice
+/// (`WindowState::set_grid_show_info`), so "show info" means every column.
 fn reconcile_info(
     available: bool,
-    column_choice: &mut Option<bool>,
-    last_window: &mut bool,
+    choice: Option<bool>,
     window: bool,
     shown_by_default: bool,
 ) -> bool {
-    if !available {
-        return false;
-    }
-    if window != *last_window {
-        *last_window = window;
-        *column_choice = None;
-    }
-    column_choice.unwrap_or(window || shown_by_default)
+    available && choice.unwrap_or(window || shown_by_default)
 }
 
 impl ProjectColumn {
@@ -428,8 +414,6 @@ impl ProjectColumn {
             header_hovered: false,
             info_panel_ctx: None,
             info_panel: None,
-            show_info: None,
-            last_window_info: false,
             column_width: 0.0,
             info_expanded: false,
             info_showing: false,
@@ -496,18 +480,27 @@ impl ProjectColumn {
         Some(panel)
     }
 
+    /// Remember this project's info panel as shown or closed by hand. Kept by
+    /// the window per project, so switching to another agent and back finds
+    /// it as it was left.
+    fn set_show_info(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let (window_id, project_id) = (self.window_id, self.project_id.clone());
+        self.workspace.update(cx, |ws, cx| {
+            ws.set_info_panel_choice(window_id, &project_id, shown, cx)
+        });
+        cx.notify();
+    }
+
     /// Show this column's info panel, whatever the grid's switch says — a
     /// link on another project's panel opening this one's.
     pub fn show_info_panel(&mut self, cx: &mut Context<Self>) {
-        self.show_info = Some(true);
-        cx.notify();
+        self.set_show_info(true, cx);
     }
 
     /// Show or hide this column's info panel: the shortcut's and the panel's
     /// close button's way, an override for this column like the header toggle.
     pub fn toggle_info_panel(&mut self, cx: &mut Context<Self>) {
-        self.show_info = Some(!self.info_showing);
-        cx.notify();
+        self.set_show_info(!self.info_showing, cx);
     }
 
     /// Expand the info panel across the column, or shrink it back to its
@@ -518,7 +511,7 @@ impl ProjectColumn {
             self.info_expanded = !self.info_expanded;
         } else {
             self.info_expanded = true;
-            self.show_info = Some(true);
+            self.set_show_info(true, cx);
         }
         cx.notify();
     }
@@ -540,7 +533,7 @@ impl ProjectColumn {
     /// Reconciles the switch of the grid on screen with this column's own
     /// override: a change to the switch wins and clears the override, so
     /// flipping it always affects every column.
-    fn resolve_show_info(&mut self, content: ColumnContent, cx: &App) -> bool {
+    fn resolve_show_info(&self, content: ColumnContent, cx: &App) -> bool {
         let available = self.info_available(content);
         // A closed session's panel is all there is to see of it: always shown,
         // whatever the switch says.
@@ -559,8 +552,7 @@ impl ProjectColumn {
                 .is_some_and(|p| info_kind(p) == InfoKind::Agent);
         reconcile_info(
             available,
-            &mut self.show_info,
-            &mut self.last_window_info,
+            ws.info_panel_choice(self.window_id, &self.project_id),
             window_flag,
             shown_by_default,
         )
@@ -732,8 +724,7 @@ impl ProjectColumn {
                 button("info-panel-close", "icons/close.svg")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         cx.stop_propagation();
-                        this.show_info = Some(false);
-                        cx.notify();
+                        this.set_show_info(false, cx);
                     }))
                     .tooltip(move |window, cx| Tooltip::new(close_tip.clone()).build(window, cx)),
             )
@@ -1465,10 +1456,9 @@ impl ProjectColumn {
                 })
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     cx.stop_propagation();
-                    // An explicit override for this column only; it goes back
-                    // to following the switch the next time that moves.
-                    this.show_info = Some(!showing);
-                    cx.notify();
+                    // An explicit choice for this project; it goes back to
+                    // following the switch the next time that moves.
+                    this.set_show_info(!showing, cx);
                 }))
                 .child(
                     svg()
@@ -2443,47 +2433,23 @@ mod info_tests {
     // `gpui::test`, which expands into itself forever.
     use super::{InfoKind, info_kind, reconcile_info};
 
-    /// Run the real rule and report what it left behind.
-    fn resolve(
-        column_choice: Option<bool>,
-        last_window: bool,
-        window: bool,
-    ) -> (bool, Option<bool>, bool) {
-        resolve_for(true, column_choice, last_window, window)
-    }
-
-    fn resolve_for(
-        available: bool,
-        column_choice: Option<bool>,
-        last_window: bool,
-        window: bool,
-    ) -> (bool, Option<bool>, bool) {
-        let mut choice = column_choice;
-        let mut last = last_window;
-        let showing = reconcile_info(available, &mut choice, &mut last, window, false);
-        (showing, choice, last)
-    }
-
     fn project(json: serde_json::Value) -> crate::workspace::state::ProjectData {
         serde_json::from_value(json).unwrap()
     }
 
     #[test]
-    fn a_session_shows_its_panel_until_its_column_closes_it() {
-        let mut choice = None;
-        let mut last = false;
-        assert!(reconcile_info(true, &mut choice, &mut last, false, true));
-        choice = Some(false);
-        assert!(!reconcile_info(true, &mut choice, &mut last, false, true));
-        assert!(!reconcile_info(false, &mut None, &mut false, false, true));
+    fn a_session_shows_its_panel_until_it_is_closed_on_it() {
+        assert!(reconcile_info(true, None, false, true));
+        assert!(!reconcile_info(true, Some(false), false, true));
+        assert!(!reconcile_info(true, Some(false), true, true));
     }
 
     #[test]
     fn a_column_with_no_panel_to_show_never_shows_one() {
         // The regression: the overview-wide switch replaced terminals with an
         // empty panel in columns that had nothing to put there.
-        assert!(!resolve_for(false, None, false, true).0);
-        assert!(!resolve_for(false, Some(true), true, true).0);
+        assert!(!reconcile_info(false, None, true, true));
+        assert!(!reconcile_info(false, Some(true), true, false));
     }
 
     #[test]
@@ -2519,31 +2485,13 @@ mod info_tests {
 
     #[test]
     fn a_column_follows_the_switch_when_it_has_no_opinion() {
-        assert!(resolve(None, false, true).0);
-        assert!(!resolve(None, true, false).0);
+        assert!(reconcile_info(true, None, true, false));
+        assert!(!reconcile_info(true, None, false, false));
     }
 
     #[test]
-    fn a_columns_own_choice_wins_while_the_switch_is_unchanged() {
-        // You flipped one column to its terminal; it stays there.
-        assert!(!resolve(Some(false), true, true).0);
-        assert!(resolve(Some(true), false, false).0);
-    }
-
-    #[test]
-    fn moving_the_switch_clears_every_override() {
-        // The whole point of the overview switch: "show info for all agents"
-        // has to mean all of them, not all the ones you had not touched.
-        let (showing, choice, last) = resolve(Some(false), false, true);
-        assert!(showing, "the switch wins");
-        assert_eq!(choice, None, "the override is dropped");
-        assert!(last, "and the new value is remembered");
-    }
-
-    #[test]
-    fn a_column_can_be_flipped_back_after_the_switch_moved() {
-        // Switch turned on, clearing overrides; then one column opts out again.
-        let (_, _, last) = resolve(Some(false), false, true);
-        assert!(!resolve(Some(false), last, true).0);
+    fn a_projects_own_choice_wins_over_the_switch() {
+        assert!(!reconcile_info(true, Some(false), true, false));
+        assert!(reconcile_info(true, Some(true), false, false));
     }
 }

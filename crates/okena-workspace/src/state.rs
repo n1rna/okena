@@ -1878,6 +1878,31 @@ impl Workspace {
             .is_some_and(|w| w.grid_show_info())
     }
 
+    /// Whether `project_id`'s info panel was opened (`Some(true)`) or closed
+    /// by hand in this window; `None` when it was not.
+    pub fn info_panel_choice(&self, window_id: WindowId, project_id: &str) -> Option<bool> {
+        self.data
+            .window(window_id)
+            .and_then(|w| w.info_panel_choice.get(project_id).copied())
+    }
+
+    /// Remember `project_id`'s info panel as opened or closed by hand in this
+    /// window. Persisted via `notify_data`, with the window's layout.
+    pub fn set_info_panel_choice(
+        &mut self,
+        window_id: WindowId,
+        project_id: &str,
+        shown: bool,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        let Some(window) = self.data.window_mut(window_id) else {
+            return;
+        };
+        if window.info_panel_choice.insert(project_id.to_string(), shown) != Some(shown) {
+            self.notify_data(cx);
+        }
+    }
+
     /// Set the info switch of whichever grid the window is showing. Persisted
     /// via `notify_data`.
     pub fn set_grid_show_info(&mut self, window_id: WindowId, on: bool, cx: &mut impl WorkspaceCx) {

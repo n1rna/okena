@@ -223,6 +223,12 @@ pub struct WindowState {
     /// orientation flips, so a window's relative sizing survives a toggle.
     #[serde(default)]
     pub project_widths: HashMap<String, f32>,
+    /// Whether each project's info panel was opened or closed by hand in
+    /// this window, by project id. Absent follows the default: shown for an
+    /// agent session with room beside it, else the grid's switch. Cleared
+    /// when the grid's switch flips, which speaks for every column.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub info_panel_choice: HashMap<String, bool>,
     /// Persisted pixels per project-width unit after the first resize.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_width_scale: Option<f32>,
@@ -354,6 +360,7 @@ impl Default for WindowState {
             hidden_project_ids: HashSet::new(),
             folder_filter: None,
             project_widths: HashMap::new(),
+            info_panel_choice: HashMap::new(),
             project_width_scale: None,
             project_layout: ProjectLayoutMode::default(),
             project_sort_mode: ProjectSortMode::default(),
@@ -392,6 +399,7 @@ impl WindowState {
 
     /// Set the info switch of whichever grid this window is showing.
     pub fn set_grid_show_info(&mut self, on: bool) {
+        self.info_panel_choice.clear();
         if self.agents_overview {
             self.agents_show_info = on;
         } else {
@@ -404,6 +412,15 @@ impl WindowState {
 mod tests {
     use super::*;
     use okena_core::types::SplitDirection;
+
+    #[test]
+    fn flipping_the_info_switch_clears_each_projects_choice() {
+        let mut window = WindowState::default();
+        window.info_panel_choice.insert("s1".into(), false);
+        window.set_grid_show_info(true);
+        assert!(window.info_panel_choice.is_empty());
+        assert!(window.grid_show_info());
+    }
 
     #[test]
     fn the_harness_section_survives_a_round_trip_and_an_unknown_one_is_dropped() {
@@ -506,6 +523,7 @@ mod tests {
             hidden_project_ids: hidden,
             folder_filter: Some("folder-7".to_string()),
             project_widths: widths,
+            info_panel_choice: HashMap::new(),
             project_width_scale: Some(12.5),
             project_layout: ProjectLayoutMode::Rows,
             project_sort_mode: ProjectSortMode::Activity,
@@ -680,6 +698,7 @@ mod tests {
         let original = WindowState {
             project_layout: ProjectLayoutMode::Grid,
             project_widths: widths,
+            info_panel_choice: HashMap::new(),
             ..WindowState::default()
         };
 
