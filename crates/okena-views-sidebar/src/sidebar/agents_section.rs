@@ -88,6 +88,24 @@ pub(super) struct SessionRow {
     pub(super) status: Option<String>,
     /// The tokens it has used, pre-formatted; `None` when none are known.
     pub(super) tokens: Option<String>,
+    /// The tickets it works on, its own first: key and title.
+    pub(super) tickets: Vec<(String, String)>,
+    /// The repos it works in, first the one it is most about: id and name.
+    /// Filled in by the Agents list, which groups by the first.
+    pub(super) repos: Vec<(String, String)>,
+}
+
+/// A project heading in the Agents list: the repo, and the agent groups
+/// under it.
+struct ProjectBucket {
+    /// The repo's project id; `None` for agents tied to no repo.
+    id: Option<String>,
+    name: String,
+    groups: Vec<AnyElement>,
+    /// Top-level agents in it, sub-agents not counted.
+    agents: usize,
+    /// Whether any agent in it wants you.
+    attention: bool,
 }
 
 /// A closed session's row: who it was and when it was closed.
@@ -213,6 +231,11 @@ impl Sidebar {
             card: card_state(running, activity),
             status,
             tokens: p.agent_usage.as_ref().and_then(|usage| usage.tokens_short()),
+            tickets: p
+                .linked_tasks()
+                .map(|t| (t.display_key.clone(), t.title.clone()))
+                .collect(),
+            repos: Vec::new(),
         }
     }
 
@@ -318,11 +341,75 @@ impl Sidebar {
     /// thing to read about an agent at a glance — more than the task key,
     /// which the name usually already is. An agent that wants you gets an
     /// accent edge and a filled pill, so a list of ten reads as "these two".
+    /// The card's badge: its ticket's key when it works on one, its kind
+    /// otherwise. More tickets add a "+N" whose tooltip lists them all; the
+    /// key alone shows the ticket's title on hover.
+    fn render_agent_badge(
+        &self,
+        row: &SessionRow,
+        kind_color: u32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let chip = |text: String| {
+            div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .rounded(px(3.0))
+                .bg(okena_ui::theme::with_alpha(kind_color, 0.15))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(kind_color))
+                .child(text)
+        };
+        let Some((key, _)) = row.tickets.first() else {
+            return chip(row.role.badge().to_string()).into_any_element();
+        };
+        let tip: SharedString = row
+            .tickets
+            .iter()
+            .map(|(key, title)| {
+                if title.trim().is_empty() {
+                    key.clone()
+                } else {
+                    format!("{key}  {title}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        let more = row.tickets.len() - 1;
+        h_flex()
+            .id(SharedString::from(format!("agent-tickets-{}", row.info.id)))
+            .debug_selector(|| format!("agent-tickets-{}", row.info.id))
+            .flex_shrink_0()
+            .gap(px(3.0))
+            .items_center()
+            .child(chip(key.clone()))
+            .when(more > 0, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(4.0))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(okena_ui::theme::with_alpha(kind_color, 0.4))
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_secondary))
+                        .child(format!("+{more}")),
+                )
+            })
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .into_any_element()
+    }
+
     fn render_agent_card(
         &self,
         row: &SessionRow,
         nested: bool,
         color: AgentColor,
+        group_repo: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
@@ -334,7 +421,33 @@ impl Sidebar {
         let state_color = Self::card_color(row.card, &t);
         let attention = row.card.wants_attention();
         let focused = row.focused;
-        let body = row.status.clone().or_else(|| row.subtitle.clone());
+        let ticket = row.tickets.first();
+        // A ticket session is usually named after its ticket, which the badge
+        // now shows; the ticket's title says more than its key twice.
+        let title = match ticket {
+            Some((key, title)) if &row.info.name == key && !title.trim().is_empty() => {
+                title.clone()
+            }
+            _ => row.info.name.clone(),
+        };
+        // The subtitle of a ticket session is the ticket's key, already the badge.
+        let subtitle = row
+            .subtitle
+            .clone()
+            .filter(|s| !row.tickets.iter().any(|(key, _)| key == s));
+        let body = row.status.clone().or(subtitle);
+        // The project, where the heading above it does not already say it:
+        // a pinned card, or one working in more repos than its heading's.
+        let project = (row.repos.len() > 1
+            || row.repos.first().map(|(id, _)| id.as_str()) != group_repo)
+            .then(|| {
+                row.repos
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|names| !names.is_empty());
         // What its terminals hold, split and tab shells included; nothing
         // while no process runs in it.
         let memory = okena_workspace::process_memory::project_memory(&row.info.id, cx)
@@ -404,16 +517,7 @@ impl Sidebar {
                             .rounded_full()
                             .bg(rgb(state_color)),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(px(5.0))
-                            .rounded(px(3.0))
-                            .bg(okena_ui::theme::with_alpha(kind_color, 0.15))
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(kind_color))
-                            .child(role.badge()),
-                    )
+                    .child(self.render_agent_badge(row, kind_color, cx))
                     .children(self.render_agent_machine(&id, cx))
                     .child(if renaming {
                         // Renamed in place, like a project row: a session's
@@ -433,7 +537,7 @@ impl Sidebar {
                             .truncate()
                             .text_size(okena_ui::tokens::ui_text(13.0, cx))
                             .text_color(rgb(t.text_primary))
-                            .child(row.info.name.clone())
+                            .child(title)
                             .into_any_element()
                     })
                     // The pin is the group's, so only its top-level card
@@ -476,6 +580,29 @@ impl Sidebar {
                             .child(row.card.label()),
                     ),
             )
+            .children(project.map(|names| {
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .items_center()
+                    .child(
+                        svg()
+                            .path("icons/folder.svg")
+                            .flex_shrink_0()
+                            .size(px(10.0))
+                            .text_color(rgb(t.text_muted)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_muted))
+                            .child(names),
+                    )
+                    .into_any_element()
+            }))
             .children(body.map(|text| {
                 // Two lines: enough to say what it is doing, short enough that
                 // a long report does not turn the list into a transcript.
@@ -544,6 +671,7 @@ impl Sidebar {
         &self,
         rows: &[SessionRow],
         family: Option<AgentColor>,
+        group_repo: Option<&str>,
         cx: &mut Context<Self>,
     ) -> (AnyElement, usize) {
         let root = &rows[0];
@@ -557,12 +685,13 @@ impl Sidebar {
             if rows[used].depth == root.depth + 1 {
                 child_states.push(rows[used].card);
             }
-            let (child, consumed) = self.render_agent_group(&rows[used..], Some(family), cx);
+            let (child, consumed) =
+                self.render_agent_group(&rows[used..], Some(family), group_repo, cx);
             children.push(child);
             used += consumed;
         }
         let nested = root.depth > 0;
-        let card = self.render_agent_card(root, nested, color, cx);
+        let card = self.render_agent_card(root, nested, color, group_repo, cx);
         if children.is_empty() {
             return (card, used);
         }
@@ -768,6 +897,7 @@ impl Sidebar {
             .projects_in_active_space()
             .map(|p| (p.id.as_str(), p))
             .collect();
+        let projects = &workspace.data().projects;
         let sessions: Vec<SessionRow> = self
             .live_agent_order(workspace)
             .into_iter()
@@ -777,6 +907,13 @@ impl Sidebar {
                     self.live_session_row(p, p.agent_role()?, workspace, focused_id.as_deref());
                 row.depth = placed.depth;
                 row.pinned = placed.pinned;
+                row.repos = okena_workspace::state::agent_links::session_repos(p, projects)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let name = workspace.project(&id)?.name.clone();
+                        Some((id, name))
+                    })
+                    .collect();
                 Some(row)
             })
             .collect();
@@ -800,20 +937,49 @@ impl Sidebar {
         }
 
         // Each top-level agent with its sub-agents is one group, and the unit
-        // that is pinned and arranged.
+        // that is pinned and arranged. The unpinned ones sit under the project
+        // they work in; the pinned tier is the user's own arrangement, so each
+        // pinned card names its project instead.
         let mut pinned: Vec<AnyElement> = Vec::new();
-        let mut rest: Vec<AnyElement> = Vec::new();
+        let mut buckets: Vec<ProjectBucket> = Vec::new();
         let mut first_pinned: Option<String> = None;
         let active = t.border_active;
         let mut i = 0;
         while i < sessions.len() {
             let root = &sessions[i];
-            let (group, used) = self.render_agent_group(&sessions[i..], None, cx);
-            i += used.max(1);
             if !root.pinned {
-                rest.push(group);
+                let repo = root.repos.first().cloned();
+                let (group, used) = self.render_agent_group(
+                    &sessions[i..],
+                    None,
+                    repo.as_ref().map(|(id, _)| id.as_str()),
+                    cx,
+                );
+                let attention = sessions[i..i + used.max(1)]
+                    .iter()
+                    .any(|row| row.card.wants_attention());
+                i += used.max(1);
+                let id = repo.as_ref().map(|(id, _)| id.clone());
+                let bucket = match buckets.iter_mut().position(|b| b.id == id) {
+                    Some(at) => &mut buckets[at],
+                    None => {
+                        buckets.push(ProjectBucket {
+                            id,
+                            name: repo.map_or_else(|| "No project".to_string(), |(_, name)| name),
+                            groups: Vec::new(),
+                            agents: 0,
+                            attention: false,
+                        });
+                        buckets.last_mut().expect("just pushed")
+                    }
+                };
+                bucket.groups.push(group);
+                bucket.agents += 1;
+                bucket.attention |= attention;
                 continue;
             }
+            let (group, used) = self.render_agent_group(&sessions[i..], None, None, cx);
+            i += used.max(1);
             // Dropped on a pinned agent, another lands just above it.
             let target = root.info.id.clone();
             first_pinned.get_or_insert_with(|| target.clone());
@@ -880,9 +1046,109 @@ impl Sidebar {
                     .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
                         this.drop_agent(&drag.project_id, AgentDrop::Unpinned, cx);
                     }))
-                    .children(rest),
+                    .children(self.render_project_buckets(buckets, cx)),
             )
             .into_any_element()
+    }
+
+    /// The unpinned agents under a heading per project: the project's name,
+    /// its machine, and how many agents work in it. Projects by name, agents
+    /// tied to no repo last. A heading folds its agents away like a group's
+    /// header does, kept in the same fold set under a `project:` key.
+    fn render_project_buckets(
+        &self,
+        mut buckets: Vec<ProjectBucket>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        buckets.sort_by(|a, b| {
+            a.id.is_none()
+                .cmp(&b.id.is_none())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let t = theme(cx);
+        let folds = self
+            .sidebar_tree(cx)
+            .map(|tree| tree.collapsed_agent_groups.clone())
+            .unwrap_or_default();
+        buckets
+            .into_iter()
+            .map(|bucket| {
+                let fold_id = format!("project:{}", bucket.id.as_deref().unwrap_or(""));
+                let folded = folds.contains(&fold_id);
+                let machine = bucket
+                    .id
+                    .as_deref()
+                    .and_then(|id| self.render_agent_machine(id, cx));
+                let count = if bucket.agents == 1 {
+                    "1 agent".to_string()
+                } else {
+                    format!("{} agents", bucket.agents)
+                };
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.0))
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("agent-project-{fold_id}")))
+                            .debug_selector(|| format!("agent-project-{fold_id}"))
+                            .w_full()
+                            .min_w_0()
+                            .px(px(2.0))
+                            .pt(px(2.0))
+                            .gap(px(5.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(rgb(t.bg_hover)))
+                            .child(
+                                svg()
+                                    .path(if folded {
+                                        "icons/chevron-right.svg"
+                                    } else {
+                                        "icons/chevron-down.svg"
+                                    })
+                                    .flex_shrink_0()
+                                    .size(px(10.0))
+                                    .text_color(rgb(t.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui_text_ms(cx))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(bucket.name.clone()),
+                            )
+                            .children(machine)
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_ms(cx))
+                                    // Folded, the heading is all that shows of
+                                    // its agents, so it says when one wants you.
+                                    .text_color(rgb(if folded && bucket.attention {
+                                        t.warning
+                                    } else {
+                                        t.text_muted
+                                    }))
+                                    .child(count),
+                            )
+                            .on_click(cx.listener({
+                                let fold_id = fold_id.clone();
+                                move |this, _, _window, cx| {
+                                    this.toggle_agent_group(&fold_id, cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(!folded, |d| d.children(bucket.groups))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// The menu a right-click on an agent opens: pin it or unpin it, and

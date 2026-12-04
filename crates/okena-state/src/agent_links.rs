@@ -153,9 +153,76 @@ pub fn place_sessions(
     placement
 }
 
+/// The repos an agent session works in, as project ids, first the one it is
+/// most about: the repos of the worktrees on its tasks, then the repos it was
+/// given in `repo_ids`, and failing both the repo it runs in.
+///
+/// What the Agents list groups a session under and names on its card. The
+/// last rule is for sessions started in a repo's own checkout (a scheduled
+/// job, the orchestrator), which carry no task and no `repo_ids`. Only repos
+/// on the session's own machine count: two machines can hold the same path.
+pub fn session_repos(session: &ProjectData, projects: &[ProjectData]) -> Vec<String> {
+    let machine = |id: &str| {
+        id.strip_prefix("remote:")
+            .and_then(|rest| rest.split_once(':'))
+            .map(|(connection, _)| connection.to_string())
+    };
+    let here = machine(&session.id);
+    let is_repo = |p: &ProjectData| {
+        p.worktree_info.is_none() && p.agent_role().is_none() && machine(&p.id) == here
+    };
+    let tasks: Vec<String> = session
+        .linked_tasks()
+        .map(|t| t.id.external_id.clone())
+        .collect();
+    let mut repos: Vec<String> = Vec::new();
+    let add = |repos: &mut Vec<String>, id: &str| {
+        if !repos.iter().any(|r| r == id) {
+            repos.push(id.to_string());
+        }
+    };
+    if !tasks.is_empty() {
+        for wt in projects.iter().filter(|p| p.worktree_info.is_some()) {
+            if is_related(&session.id, &tasks, &wt.id, wt.linked_tasks())
+                && let Some(info) = &wt.worktree_info
+                && projects
+                    .iter()
+                    .any(|p| p.id == info.parent_project_id && is_repo(p))
+            {
+                add(&mut repos, &info.parent_project_id);
+            }
+        }
+    }
+    for id in &session.repo_ids {
+        if projects.iter().any(|p| &p.id == id && is_repo(p)) {
+            add(&mut repos, id);
+        }
+    }
+    if repos.is_empty() {
+        let path = session.path.trim_end_matches('/');
+        // The checkout it runs in: the repo itself, or a worktree of it.
+        let home = projects.iter().find_map(|p| {
+            if p.id == session.id || p.path.trim_end_matches('/') != path || machine(&p.id) != here {
+                return None;
+            }
+            match &p.worktree_info {
+                Some(info) => Some(info.parent_project_id.clone()),
+                None if is_repo(p) => Some(p.id.clone()),
+                None => None,
+            }
+        });
+        if let Some(id) = home
+            && projects.iter().any(|p| p.id == id && is_repo(p))
+        {
+            add(&mut repos, &id);
+        }
+    }
+    repos
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_related, place_sessions};
+    use super::{is_related, place_sessions, session_repos};
     use crate::{AgentSortMode, ProjectData};
     use okena_core::tasks::{TaskId, TaskRef};
 
@@ -440,5 +507,48 @@ mod tests {
                 .collect();
             assert_eq!(pins, [true, true, false, false]);
         }
+    }
+
+    #[test]
+    fn a_sessions_repos_come_from_its_worktrees_then_its_given_repos() {
+        let mut given = session("s2", &[]);
+        given.repo_ids = ids(&["web"]);
+        let projects = vec![
+            repo("okena"),
+            repo("web"),
+            worktree("wt1", "okena", &["u1"]),
+            session("s1", &["u1"]),
+            given,
+        ];
+        assert_eq!(session_repos(&projects[3], &projects), ["okena"]);
+        assert_eq!(session_repos(&projects[4], &projects), ["web"]);
+    }
+
+    #[test]
+    fn a_session_without_links_belongs_to_the_checkout_it_runs_in() {
+        let mut job = custom("job");
+        job.path = "/r".to_string();
+        let mut in_worktree = custom("fix");
+        in_worktree.path = "/r/wt".to_string();
+        let mut nowhere = custom("free");
+        nowhere.path = "/elsewhere".to_string();
+        let projects = vec![
+            repo("okena"),
+            worktree("wt1", "okena", &[]),
+            job,
+            in_worktree,
+            nowhere,
+        ];
+        assert_eq!(session_repos(&projects[2], &projects), ["okena"]);
+        assert_eq!(session_repos(&projects[3], &projects), ["okena"]);
+        assert!(session_repos(&projects[4], &projects).is_empty());
+    }
+
+    #[test]
+    fn a_repo_on_another_machine_is_not_a_sessions_checkout() {
+        let mut remote_job = custom("remote:box:job");
+        remote_job.path = "/r".to_string();
+        let projects = vec![repo("okena"), remote_job];
+        assert!(session_repos(&projects[1], &projects).is_empty());
     }
 }

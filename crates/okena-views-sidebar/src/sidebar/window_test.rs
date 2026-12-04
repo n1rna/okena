@@ -524,10 +524,12 @@ fn an_agent_from_another_machine_offers_no_space_to_move_to(cx: &mut TestAppCont
 #[gpui::test]
 fn a_sub_agents_menu_does_not_offer_to_pin_it(cx: &mut TestAppContext) {
     let (_sidebar, _actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
-    right_click(vcx, "agent-card-epic");
-    assert!(vcx.debug_bounds("agent-menu-pin").is_some());
+    // The sub-agent first: the parent's menu, once open, covers the card
+    // below it.
     right_click(vcx, "agent-card-story");
     assert!(vcx.debug_bounds("agent-menu-pin").is_none());
+    right_click(vcx, "agent-card-epic");
+    assert!(vcx.debug_bounds("agent-menu-pin").is_some());
 }
 
 #[gpui::test]
@@ -604,4 +606,60 @@ fn the_list_paints_pinned_agents_first_in_both_sorts(cx: &mut TestAppContext) {
         painted_order(vcx),
         ["p2", "p1", "epic", "story", "u1", "u2"]
     );
+}
+
+/// Agents in two repos and one in none: `web-job` runs in `web`'s checkout,
+/// `fix` works on two tickets in `api`, `free` is tied to no repo.
+fn agents_by_project_data() -> WorkspaceData {
+    let mut data = WorkspaceData::empty();
+    let mut fix = on_task("fix", "API-1", None);
+    fix.also_tasks = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": { "provider": "linear", "external_id": "API-2" },
+            "display_key": "API-2", "title": "second", "url": "http://x",
+        }))
+        .unwrap(),
+    ];
+    fix.repo_ids = vec!["api".to_string()];
+    let mut web_job = agent("web-job", false);
+    web_job.path = "/w".to_string();
+    data.projects = vec![
+        project(serde_json::json!({ "id": "web", "name": "web", "path": "/w" })),
+        project(serde_json::json!({ "id": "api", "name": "api", "path": "/a" })),
+        web_job,
+        fix,
+        agent("free", false),
+    ];
+    data.project_order = ["web", "api", "web-job", "fix", "free"]
+        .map(String::from)
+        .to_vec();
+    data
+}
+
+#[gpui::test]
+fn agents_sit_under_their_project_by_name_and_unlinked_ones_last(cx: &mut TestAppContext) {
+    let (_sidebar, _actions, vcx) = draw(cx, agents_by_project_data(), SidebarList::Agents);
+    let y = |vcx: &mut VisualTestContext, s: &'static str| f32::from(center(vcx, s).y);
+    let api = y(vcx, "agent-project-project:api");
+    let fix = y(vcx, "agent-card-fix");
+    let web = y(vcx, "agent-project-project:web");
+    let job = y(vcx, "agent-card-web-job");
+    let none = y(vcx, "agent-project-project:");
+    let free = y(vcx, "agent-card-free");
+    assert!(api < fix && fix < web && web < job && job < none && none < free);
+    // A ticket session's badge is its tickets, not its kind.
+    assert!(vcx.debug_bounds("agent-tickets-fix").is_some());
+    assert!(vcx.debug_bounds("agent-tickets-free").is_none());
+}
+
+#[gpui::test]
+fn folding_a_project_hides_its_agents_and_nothing_else(cx: &mut TestAppContext) {
+    let (_sidebar, actions, vcx) = draw(cx, agents_by_project_data(), SidebarList::Agents);
+    press(vcx, "agent-project-project:api");
+    assert!(vcx.debug_bounds("agent-card-fix").is_none());
+    assert!(vcx.debug_bounds("agent-project-project:api").is_some());
+    assert!(vcx.debug_bounds("agent-card-web-job").is_some());
+    assert!(dispatched(&actions).is_empty(), "a fold is the window's, not the daemon's");
+    press(vcx, "agent-project-project:api");
+    assert!(vcx.debug_bounds("agent-card-fix").is_some());
 }
