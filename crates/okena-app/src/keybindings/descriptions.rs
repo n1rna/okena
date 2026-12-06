@@ -853,7 +853,7 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
         "ToggleInfoPanelExpanded",
         ActionDescription {
             name: "Expand Info Panel",
-            description: "Expand the focused info panel across its column, or shrink it back",
+            description: "Expand the focused info panel (a session's summary card to its full panel), or shrink it back",
             category: "Layout",
             factory: || Box::new(ToggleInfoPanelExpanded),
         },

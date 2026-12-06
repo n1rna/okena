@@ -10,7 +10,7 @@ use super::{
     AgentSessionInfo, AgentSessionKind, AgentSessionPanel, DeleteChoice, PanelTab, SessionActivity,
 };
 use crate::theme::{theme, with_alpha};
-use crate::ui::tokens::{ui_text, ui_text_ms};
+use crate::ui::tokens::{ui_text, ui_text_md, ui_text_ms};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
@@ -232,54 +232,172 @@ impl AgentSessionPanel {
             .into_any_element()
     }
 
-    /// Restart, stop and start as icon buttons in one small segment, beside
-    /// the session facts so they line up with them.
-    ///
-    /// Restart resumes the conversation; Start begins again from the brief.
-    /// Both are offered while stopped because they mean different things.
-    fn render_controls(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let button = |id: &'static str, icon: &'static str, tip: &'static str| {
-            okena_ui::icon_button::icon_button_sized(id, icon, 24.0, 14.0, &t).tooltip(
-                move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx),
-            )
-        };
-        let mut row = h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(2.0))
-            .p(px(2.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgb(t.border))
-            .bg(rgb(t.bg_secondary));
-        if info.resumable {
-            let tip = if info.running {
-                "Restart agent, resuming its conversation"
+    /// Everything that acts on the session, as `(id, icon, label, danger)`
+    /// in the order the ⋯ menu lists them. Empty when there is nothing to do.
+    fn menu_entries(&self, info: &AgentSessionInfo, cx: &App) -> Vec<(String, &'static str, String, bool)> {
+        let mut entries = Vec::new();
+        if !info.closed() {
+            if info.resumable {
+                entries.push((
+                    "resume".to_string(),
+                    "icons/refresh.svg",
+                    if info.running {
+                        "Restart, resuming the conversation"
+                    } else {
+                        "Resume the conversation"
+                    }
+                    .to_string(),
+                    false,
+                ));
+            }
+            entries.push(if info.running {
+                ("stop".to_string(), "icons/stop.svg", "Stop the agent".to_string(), false)
             } else {
-                "Resume session"
-            };
-            row = row.child(
-                button("agent-panel-resume", "icons/refresh.svg", tip)
-                    .on_click(cx.listener(|this, _, _window, cx| this.resume_agent(cx))),
-            );
-        }
-        row = if info.running {
-            row.child(
-                button("agent-panel-stop", "icons/stop.svg", "Stop agent")
-                    .on_click(cx.listener(|this, _, _window, cx| this.stop_agent(cx))),
-            )
-        } else {
-            row.child(
-                button(
-                    "agent-panel-start",
+                (
+                    "start".to_string(),
                     "icons/play.svg",
-                    "Start agent again from its brief",
+                    "Start again from its brief".to_string(),
+                    false,
                 )
-                .on_click(cx.listener(|this, _, _window, cx| this.restart_agent(cx))),
+            });
+            // No confirm: nothing is lost, and the closed view resumes it.
+            entries.push((
+                "close".to_string(),
+                "icons/close.svg",
+                "Close, keeping its worktrees".to_string(),
+                false,
+            ));
+            // Only for a session on this machine: the daemon here carries it,
+            // and it needs one that okena can resume.
+            if info.resumable && self.client.is_local_daemon() {
+                for (id, name) in crate::views::host_route::connected_remotes(cx) {
+                    let label = match &self.moving {
+                        Some(to) if *to == name => format!("Moving to {name}…"),
+                        _ => format!("Move to {name}"),
+                    };
+                    entries.push((format!("move:{id}:{name}"), "icons/server.svg", label, false));
+                }
+            }
+        }
+        if self.density.allows_delete() {
+            entries.push((
+                "delete".to_string(),
+                "icons/trash.svg",
+                "Delete session…".to_string(),
+                true,
+            ));
+        }
+        entries
+    }
+
+    /// The ⋯ button that opens the session's menu, with the menu when open.
+    fn render_menu_button(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+        const SIZE: f32 = 24.0;
+        let t = theme(cx);
+        let open = self.menu_open;
+        div()
+            .relative()
+            .flex_shrink_0()
+            .size(px(SIZE))
+            .child(
+                okena_ui::icon_button::icon_button_sized(
+                    SharedString::from(format!("agent-panel-menu-{}", self.project_id)),
+                    "icons/more-horizontal.svg",
+                    SIZE,
+                    14.0,
+                    &t,
+                )
+                .when(open, |b| b.bg(rgb(t.bg_hover)))
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new("Session actions").build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.menu_open = !this.menu_open;
+                    cx.notify();
+                })),
             )
-        };
-        row.into_any_element()
+            .children(open.then(|| self.render_menu(info, SIZE, cx)))
+            .into_any_element()
+    }
+
+    /// The open ⋯ menu, under its button and right-aligned with it.
+    ///
+    /// Placed relative to the button (`Local`), not from measured window
+    /// bounds: inside the column's floating card, measured bounds and the
+    /// offset the menu is painted at disagree by the card's own offset.
+    fn render_menu(&self, info: &AgentSessionInfo, button: f32, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let entries = self.menu_entries(info, cx);
+        let mut panel = okena_ui::menu::context_menu_panel(
+            SharedString::from(format!("agent-panel-menu-list-{}", self.project_id)),
+            &t,
+        )
+        .min_w(px(230.0))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.menu_open = false;
+            cx.notify();
+        }));
+        for (i, (id, icon, label, danger)) in entries.into_iter().enumerate() {
+            // Destructive last, set apart.
+            if danger && i > 0 {
+                panel = panel.child(okena_ui::menu::menu_separator(&t));
+            }
+            let item = if danger {
+                okena_ui::menu::menu_item_with_color(
+                    SharedString::from(format!("agent-menu-{id}")),
+                    icon,
+                    label,
+                    t.error,
+                    t.error,
+                    &t,
+                )
+            } else {
+                okena_ui::menu::menu_item(SharedString::from(format!("agent-menu-{id}")), icon, label, &t)
+            };
+            panel = panel.child(item.on_click(cx.listener(move |this, _, _window, cx| {
+                cx.stop_propagation();
+                this.menu_open = false;
+                this.run_menu_entry(&id, cx);
+                cx.notify();
+            })));
+        }
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .child(
+                deferred(
+                    anchored()
+                        .position_mode(AnchoredPositionMode::Local)
+                        .position(point(px(button), px(button + 4.0)))
+                        .anchor(Anchor::TopRight)
+                        .snap_to_window()
+                        .child(div().occlude().child(panel)),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
+    }
+
+    fn run_menu_entry(&mut self, id: &str, cx: &mut Context<Self>) {
+        match id {
+            "resume" => self.resume_agent(cx),
+            "stop" => self.stop_agent(cx),
+            "start" => self.restart_agent(cx),
+            "close" => self.close_session(cx),
+            // Two steps on purpose: this removes checkouts. The defaults come
+            // back every time it opens.
+            "delete" => self.pending_delete = Some(DeleteChoice::default()),
+            other => {
+                if let Some((host, name)) = other
+                    .strip_prefix("move:")
+                    .and_then(|rest| rest.split_once(':'))
+                {
+                    self.move_to(host.to_string(), name.to_string(), cx);
+                }
+            }
+        }
     }
 
     /// The working directory as a chip: its end on the chip, all of it on
@@ -602,8 +720,8 @@ impl AgentSessionPanel {
                                 .child(activity.label()),
                         ),
                 )
-                .when(self.density.allows_delete(), |row| {
-                    row.child(self.render_session_actions(info, cx))
+                .when(!self.menu_entries(info, cx).is_empty(), |row| {
+                    row.child(self.render_menu_button(info, cx))
                 })
                 .into_any_element()
         });
@@ -627,10 +745,10 @@ impl AgentSessionPanel {
                     .justify_between()
                     .gap(px(6.0))
                     .child(h_flex().min_w_0().gap(px(4.0)).flex_wrap().children(facts))
-                    // A closed session has no agent to act on: bringing it
-                    // back is the closed view's one button, beside this panel.
-                    .when(!info.closed(), |row| {
-                        row.child(self.render_controls(info, cx))
+                    // Where the panel has its own header, the ⋯ menu is in the
+                    // title row; here it sits with the facts.
+                    .when(!embedded && !self.menu_entries(info, cx).is_empty(), |row| {
+                        row.child(self.render_menu_button(info, cx))
                     }),
             )
             .child(
@@ -641,80 +759,6 @@ impl AgentSessionPanel {
             )
             .children(stray_loop)
             .into_any_element()
-    }
-
-    /// Close, move and delete, at the top where you look for them: each ends
-    /// the session's place here, so none hides at the bottom of a scroll.
-    fn render_session_actions(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let mut row = h_flex().flex_shrink_0().items_center().gap(px(4.0));
-        if !info.closed() {
-            row = row.child(
-                self.pill_button("agent-panel-close", None, "Close", t.text_secondary, false, cx)
-                    .tooltip(|window, cx| {
-                        gpui_component::tooltip::Tooltip::new(
-                            "Stop the agent and move it to closed agents, \
-                             keeping its worktrees and everything it had",
-                        )
-                        .build(window, cx)
-                    })
-                    // No confirm card: nothing is lost, and the closed view
-                    // resumes it.
-                    .on_click(cx.listener(|this, _, _window, cx| this.close_session(cx))),
-            );
-        }
-        // Only for a session on this machine: the daemon here carries it, and
-        // it needs one that okena can resume.
-        let movable = !info.closed()
-            && info.resumable
-            // The panel holds the client of the session's own daemon.
-            && self.client.is_local_daemon();
-        if movable {
-            for (id, name) in crate::views::host_route::connected_remotes(cx) {
-                let tip = match &self.moving {
-                    Some(to) if *to == name => format!("Moving to {name}…"),
-                    _ => format!(
-                        "Move to {name}: stop the agent here and continue it there, \
-                         with its branch, uncommitted changes and conversation"
-                    ),
-                };
-                let tip = SharedString::from(tip);
-                row = row.child(
-                    okena_ui::icon_button::icon_button_sized(
-                        SharedString::from(format!("agent-panel-move-{id}")),
-                        "icons/server.svg",
-                        24.0,
-                        13.0,
-                        &t,
-                    )
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.move_to(id.clone(), name.clone(), cx)
-                    })),
-                );
-            }
-        }
-        row.child(
-            okena_ui::icon_button::icon_button_sized(
-                "agent-panel-delete",
-                "icons/trash.svg",
-                24.0,
-                13.0,
-                &t,
-            )
-            .tooltip(|window, cx| {
-                gpui_component::tooltip::Tooltip::new("Delete session…").build(window, cx)
-            })
-            .on_click(cx.listener(|this, _, _window, cx| {
-                // Two steps on purpose: this removes checkouts. The defaults
-                // come back every time it opens.
-                this.pending_delete = Some(DeleteChoice::default());
-                cx.notify();
-            })),
-        )
-        .into_any_element()
     }
 
     /// The scrolling body: every section, in the same order at both densities.
@@ -742,32 +786,7 @@ impl AgentSessionPanel {
 
         // What it needs from you, first: an agent waiting on a decision is
         // the one thing on this panel that is blocking work.
-        let activity = info.activity();
-        if let SessionActivity::NeedsAttention { reason } = activity {
-            let accent = activity.color(&t);
-            let mut attention = v_flex()
-                .mt(px(4.0))
-                .gap(px(4.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .border_l_2()
-                .border_color(rgb(accent))
-                .bg(with_alpha(accent, 0.1))
-                .child(
-                    div()
-                        .text_size(ui_text_ms(cx))
-                        .text_color(rgb(accent))
-                        .child(reason.label().to_uppercase()),
-                );
-            if let Some(question) = &info.question {
-                attention = attention.child(
-                    div()
-                        .text_size(ui_text_ms(cx))
-                        .text_color(rgb(t.text_primary))
-                        .child(question.clone()),
-                );
-            }
+        if let Some(attention) = self.render_attention(info, cx) {
             body = body.child(attention);
         }
 
@@ -891,6 +910,149 @@ impl AgentSessionPanel {
             ));
         }
 
+        body.into_any_element()
+    }
+
+    /// What it needs from you, when it is waiting: the reason and its question.
+    fn render_attention(&self, info: &AgentSessionInfo, cx: &App) -> Option<AnyElement> {
+        let t = theme(cx);
+        let activity = info.activity();
+        let SessionActivity::NeedsAttention { reason } = activity else {
+            return None;
+        };
+        let accent = activity.color(&t);
+        let mut attention = v_flex()
+            .mt(px(4.0))
+            .gap(px(4.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(4.0))
+            .border_l_2()
+            .border_color(rgb(accent))
+            .bg(with_alpha(accent, 0.1))
+            .child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(accent))
+                    .child(reason.label().to_uppercase()),
+            );
+        if let Some(question) = &info.question {
+            attention = attention.child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_primary))
+                    .child(question.clone()),
+            );
+        }
+        Some(attention.into_any_element())
+    }
+
+    /// The summary the column's floating card shows: how it is doing and its
+    /// status line, what it needs from you, its suggested next steps, one line
+    /// of facts, and the pull requests it opened. Everything else is one
+    /// expand away.
+    pub(super) fn render_summary(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let activity = info.activity();
+        let color = activity.color(&t);
+
+        let mut facts: Vec<String> = Vec::new();
+        if let Some(agent) = &info.agent {
+            facts.push(agent.clone());
+        }
+        if let Some(key) = info.tasks.first().map(|task| task.display_key.clone()) {
+            facts.push(match info.tasks.len() {
+                1 => key,
+                n => format!("{key} +{}", n - 1),
+            });
+        }
+        if let Some(usage) = &info.usage {
+            facts.extend(usage.tokens_label());
+            facts.extend(usage.cost_label());
+        }
+        let waiting = info
+            .children
+            .iter()
+            .filter(|c| c.activity.wants_attention())
+            .count();
+        if !info.children.is_empty() {
+            facts.push(match waiting {
+                0 => format!("{} sub-agents", info.children.len()),
+                n => format!("{} sub-agents, {n} waiting", info.children.len()),
+            });
+        }
+        if !info.mcp && !info.closed() {
+            facts.push("no okena mcp".to_string());
+        }
+
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .py(px(10.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_shrink_0().size(px(8.0)).rounded_full().bg(rgb(color)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui_text_md(cx))
+                            .text_color(rgb(color))
+                            .child(activity.label()),
+                    )
+                    .when(!self.menu_entries(info, cx).is_empty(), |row| {
+                        row.child(self.render_menu_button(info, cx))
+                    }),
+            )
+            .children(info.status.clone().map(|status| {
+                div()
+                    .w_full()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_secondary))
+                    .child(status)
+                    .into_any_element()
+            }))
+            .children(self.render_attention(info, cx));
+        if self.density.allows_delete()
+            && let Some(choice) = self.pending_delete
+        {
+            body = body.child(self.render_delete_confirm(info, choice, cx));
+        }
+        if info.running && !info.suggestions.is_empty() {
+            body = body.child(self.render_suggestions(info, cx));
+        }
+        if !facts.is_empty() {
+            body = body.child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(facts.join(" · ")),
+            );
+        }
+        let loop_on = (!info.closed())
+            .then(|| info.assets.iter().position(crate::views::components::is_open_pr))
+            .flatten();
+        for (i, asset) in info.assets.iter().enumerate() {
+            if !crate::views::components::is_open_pr(asset) {
+                continue;
+            }
+            let footer = (loop_on == Some(i)).then(|| self.render_pr_loop(info, cx));
+            body = body.child(crate::views::components::render_asset_row_with(
+                asset,
+                t.bg_primary,
+                footer,
+                cx,
+            ));
+        }
         body.into_any_element()
     }
 
@@ -1377,6 +1539,14 @@ impl Render for AgentSessionPanel {
                 .child(self.note("This session is gone.", cx));
         };
         self.fetch_task_states(&info.assets, cx);
+
+        // The floating card: sized to what it says, not to the column.
+        if self.summary && !self.density.has_header() {
+            return v_flex()
+                .w_full()
+                .bg(rgb(t.bg_primary))
+                .child(self.render_summary(&info, cx));
+        }
 
         let runs = self.verification_runs(cx);
         let tab = super::testing::visible_tab(self.tab, !runs.is_empty());
