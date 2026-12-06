@@ -18,7 +18,9 @@ mod render;
 mod testing;
 
 pub use detect::{AGENT_COMMANDS, detect_agent};
-pub use launch::{launch_option, launch_options, launcher_session, no_agent_option};
+pub use launch::{
+    launch_option, launch_options, launcher_session, no_agent_option, offered_commands,
+};
 pub use model::{
     AgentSessionInfo, AgentSessionKind, RelatedAgent, RelatedWorkspace, ReopenChoice,
     SessionActivity, session_kind,
