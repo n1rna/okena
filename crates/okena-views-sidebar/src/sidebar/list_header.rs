@@ -244,7 +244,7 @@ impl Sidebar {
                     ))
                     // One add button on both tabs. Projects opens a menu, since
                     // there are two things to create; agents go straight to the
-                    // dialog, since there is one.
+                    // launcher, since there is one.
                     .child(self.render_add_button(agents, create_open, cx)),
             )
             .child(self.render_header_menu(cx))
@@ -301,9 +301,7 @@ impl Sidebar {
                 if agents {
                     this.request_broker.update(cx, |broker, cx| {
                         broker.push_overlay_request(
-                            okena_workspace::requests::OverlayRequest::NewAgentDialog(
-                                Default::default(),
-                            ),
+                            okena_workspace::requests::OverlayRequest::AgentLauncher,
                             cx,
                         );
                     });

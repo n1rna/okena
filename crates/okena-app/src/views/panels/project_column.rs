@@ -192,6 +192,10 @@ pub struct ProjectColumn {
     /// Whether the info panel is expanded across the whole column rather than
     /// floating over its right side.
     info_expanded: bool,
+    /// Whether a session's panel shows everything at full height rather than
+    /// its summary in a small card at the top right. Off by default: the card
+    /// says how the agent is doing without covering its screen.
+    info_full: bool,
     /// Whether the info panel showed in the last frame: what the shortcut
     /// flips.
     info_showing: bool,
@@ -416,6 +420,7 @@ impl ProjectColumn {
             info_panel: None,
             column_width: 0.0,
             info_expanded: false,
+            info_full: false,
             info_showing: false,
         }
     }
@@ -506,12 +511,39 @@ impl ProjectColumn {
     /// Expand the info panel across the column, or shrink it back to its
     /// floating width. Opens it first when it is hidden: asking for the big
     /// panel means wanting to see it.
+    ///
+    /// A session's panel grows a step at a time instead: from its summary
+    /// card to the full panel, and back.
     pub fn toggle_info_expanded(&mut self, cx: &mut Context<Self>) {
+        let session = self
+            .workspace
+            .read(cx)
+            .project(&self.project_id)
+            .is_some_and(|p| info_kind(p) == InfoKind::Agent);
+        if session {
+            if self.info_showing {
+                self.set_info_full(!(self.info_full || self.info_expanded), cx);
+            } else {
+                self.set_info_full(true, cx);
+                self.set_show_info(true, cx);
+            }
+            return;
+        }
         if self.info_showing {
             self.info_expanded = !self.info_expanded;
         } else {
             self.info_expanded = true;
             self.set_show_info(true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show a session's full panel, or shrink it back to its summary card —
+    /// from across the column too.
+    fn set_info_full(&mut self, full: bool, cx: &mut Context<Self>) {
+        self.info_full = full;
+        if !full {
+            self.info_expanded = false;
         }
         cx.notify();
     }
@@ -570,22 +602,71 @@ impl ProjectColumn {
     /// opening it never reflows the terminal: the shell keeps its width and
     /// its scrollback stays where it was. Expanded, or in a column too narrow
     /// for both, the card covers the whole column.
+    ///
+    /// A session's panel starts as its summary in a small card at the top
+    /// right, sized to what it says; expanding shows the full panel. With
+    /// `allow_summary` off — a closed session, whose panel is all there is to
+    /// see of it — it is always the full panel.
     fn render_with_info(
         &mut self,
         project: &ProjectData,
+        allow_summary: bool,
         main: impl FnOnce(&mut Self, &mut Context<Self>) -> Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         const INSET: f32 = 8.0;
-        let narrow = !self.info_panel_fits_beside();
-        let expanded = self.info_expanded || narrow;
-        let width = INFO_PANEL_WIDTH;
-        let main = main(self, cx);
         let kind = info_kind(project);
+        let summary = allow_summary
+            && kind == InfoKind::Agent
+            && !self.info_full
+            && !self.info_expanded;
+        let narrow = !self.info_panel_fits_beside();
+        let expanded = !summary && (self.info_expanded || narrow);
+        let width = if summary {
+            INFO_PANEL_WIDTH.min((self.column_width - 2.0 * INSET).max(200.0))
+        } else {
+            INFO_PANEL_WIDTH
+        };
+        let main = main(self, cx);
         let panel = self.info_panel(project, cx);
+        if let Some(InfoPanel::Agent(agent)) = &panel {
+            agent.update(cx, |agent, cx| agent.set_summary(summary, cx));
+        }
+        let title: SharedString = match kind {
+            InfoKind::Agent => project.name.clone().into(),
+            InfoKind::Project => "Project".into(),
+        };
         let t = theme(cx);
         let floating = panel.map(|panel| {
-            let header = self.render_info_panel_header(kind, expanded, narrow, cx);
+            let header = self.render_info_panel_header(kind, title, summary, expanded, narrow, cx);
+            if summary {
+                return div()
+                    .id("project-column-info")
+                    .debug_selector(|| "project-column-info".to_string())
+                    .occlude()
+                    .absolute()
+                    .top(px(INSET))
+                    .right(px(INSET))
+                    .w(px(width))
+                    .max_h(relative(0.6))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(rgb(t.border))
+                    .bg(rgb(t.bg_primary))
+                    .shadow_xl()
+                    .overflow_hidden()
+                    .child(header)
+                    .child(
+                        div()
+                            .id("project-column-info-summary")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(panel.view()),
+                    )
+                    .into_any_element();
+            }
             div()
                 .id("project-column-info")
                 .debug_selector(|| "project-column-info".to_string())
@@ -630,15 +711,14 @@ impl ProjectColumn {
     fn render_info_panel_header(
         &self,
         kind: InfoKind,
+        title: SharedString,
+        summary: bool,
         expanded: bool,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let title = match kind {
-            InfoKind::Agent => "Session",
-            InfoKind::Project => "Project",
-        };
+        let session = kind == InfoKind::Agent;
         let toggle_key =
             okena_ui::shortcuts::shortcut_for_action_in(&crate::keybindings::ToggleInfoPanel, &[], cx);
         let expand_key = okena_ui::shortcuts::shortcut_for_action_in(
@@ -654,6 +734,8 @@ impl ProjectColumn {
         };
         let close_tip = with_key("Close", &toggle_key);
         let expand_tip = with_key(if expanded { "Collapse" } else { "Expand" }, &expand_key);
+        let more_tip = with_key("Show everything", &expand_key);
+        let less_tip = with_key("Show the summary", &expand_key);
         let button = |id: &'static str, icon: &'static str| {
             div()
                 .id(id)
@@ -701,9 +783,31 @@ impl ProjectColumn {
                     .text_color(rgb(t.text_primary))
                     .child(title),
             )
+            // A session's summary card grows to the full panel…
+            .when(summary, |d| {
+                d.child(
+                    button("info-panel-more", "icons/unfold-vertical.svg")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.set_info_full(true, cx);
+                        }))
+                        .tooltip(move |window, cx| Tooltip::new(more_tip.clone()).build(window, cx)),
+                )
+            })
+            // …and the full panel shrinks back to it.
+            .when(session && !summary, |d| {
+                d.child(
+                    button("info-panel-less", "icons/minimize.svg")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.set_info_full(false, cx);
+                        }))
+                        .tooltip(move |window, cx| Tooltip::new(less_tip.clone()).build(window, cx)),
+                )
+            })
             // A narrow column always shows it across, so there is nothing to
             // expand to.
-            .when(!narrow, |d| {
+            .when(!narrow && !summary, |d| {
                 d.child(
                     button(
                         "info-panel-expand",
@@ -1720,11 +1824,17 @@ impl ProjectColumn {
         if self.info_panel_fits_beside() {
             return self.render_with_info(
                 project,
+                false,
                 |this, cx| Some(this.render_closed_state(false, cx)),
                 cx,
             );
         }
         let panel = self.info_panel(project, cx);
+        // A closed session's panel is all there is to see of it: never the
+        // summary.
+        if let Some(InfoPanel::Agent(agent)) = &panel {
+            agent.update(cx, |agent, cx| agent.set_summary(false, cx));
+        }
         v_flex()
             .id("project-column-content")
             .flex_1()
@@ -1992,6 +2102,7 @@ impl Render for ProjectColumn {
                         let path = project.path.clone();
                         self.render_with_info(
                             &project,
+                            true,
                             move |this, cx| {
                                 this.ensure_layout_container(path, cx);
                                 this.layout_container.clone().map(|container| {
@@ -2006,6 +2117,7 @@ impl Render for ProjectColumn {
                     // A project with no terminal still has a repo to describe.
                     ColumnContent::Empty if show_info => self.render_with_info(
                         &project,
+                        true,
                         |this, cx| Some(this.render_empty_state(cx).into_any_element()),
                         cx,
                     ),

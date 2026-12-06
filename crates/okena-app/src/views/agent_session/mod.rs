@@ -18,7 +18,9 @@ mod render;
 mod testing;
 
 pub use detect::{AGENT_COMMANDS, detect_agent};
-pub use launch::{launch_option, launch_options, launcher_session, no_agent_option};
+pub use launch::{
+    launch_option, launch_options, launcher_session, no_agent_option, offered_commands,
+};
 pub use model::{
     AgentSessionInfo, AgentSessionKind, RelatedAgent, RelatedWorkspace, ReopenChoice,
     SessionActivity, session_kind,
@@ -185,6 +187,11 @@ pub struct AgentSessionPanel {
     /// The generation of the client's connection, kept current so a daemon
     /// that refused `TaskGetMany` is asked again once it has reconnected.
     connection_generation: u64,
+    /// Show only the summary: how it is doing, what it needs from you and
+    /// what it made. The column's small floating card, until expanded.
+    summary: bool,
+    /// Whether the ⋯ menu of session actions is open.
+    menu_open: bool,
 }
 
 struct EmbeddedTerminal {
@@ -246,6 +253,17 @@ impl AgentSessionPanel {
             looping: false,
             task_states_requested: Default::default(),
             connection_generation,
+            summary: false,
+            menu_open: false,
+        }
+    }
+
+    /// Show only the summary, or everything. Set by the host each frame from
+    /// its own expanded state, so it only notifies on a change.
+    pub fn set_summary(&mut self, summary: bool, cx: &mut Context<Self>) {
+        if self.summary != summary {
+            self.summary = summary;
+            cx.notify();
         }
     }
 

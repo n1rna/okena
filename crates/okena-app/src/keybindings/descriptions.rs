@@ -10,7 +10,7 @@ use super::{
     JumpToNextPrompt, JumpToPreviousFailedCommand, JumpToPreviousPrompt, MinimizeTerminal,
     NewProject, NewWindow, NextSpace, OpenSettingsFile, Paste, PreviousSpace, Quit, ResetZoom,
     RestartDaemon, ReviewChanges, SaveDocument, ScrollDown, ScrollUp, Search, SearchNext,
-    SearchPrev, SendEscape, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette,
+    SearchPrev, SendEscape, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
     ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowSessionManager,
     ShowSettings, ShowThemeSelector, ShowWhatsNew, SplitHorizontal, SplitVertical,
@@ -615,6 +615,15 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
         },
     );
     map.insert(
+        "ShowAgentLauncher",
+        ActionDescription {
+            name: "Start Agent",
+            description: "Start an agent in a project or on a machine",
+            category: "Global",
+            factory: || Box::new(ShowAgentLauncher),
+        },
+    );
+    map.insert(
         "ShowSettings",
         ActionDescription {
             name: "Settings",
@@ -844,7 +853,7 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
         "ToggleInfoPanelExpanded",
         ActionDescription {
             name: "Expand Info Panel",
-            description: "Expand the focused info panel across its column, or shrink it back",
+            description: "Expand the focused info panel (a session's summary card to its full panel), or shrink it back",
             category: "Layout",
             factory: || Box::new(ToggleInfoPanelExpanded),
         },

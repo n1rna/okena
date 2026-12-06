@@ -195,6 +195,8 @@ pub enum OverlayRequest {
     },
     /// Configure and start a free-form agent session, starting from `prefill`.
     NewAgentDialog(Box<NewAgentPrefill>),
+    /// The agent launcher: pick where, and start.
+    AgentLauncher,
     /// Offer to remove a worktree, through the close-worktree dialog.
     CloseWorktree {
         project_id: String,

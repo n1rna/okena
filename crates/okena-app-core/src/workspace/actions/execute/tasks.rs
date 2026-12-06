@@ -3452,9 +3452,10 @@ pub(super) fn start_custom_session(
     cx: &mut impl WorkspaceCx,
 ) -> ActionResult {
     let goal = goal.trim().to_string();
-    if goal.is_empty() && brief.is_none() {
-        return ActionResult::Err("describe what the agent should do first".into());
-    }
+    // No goal and no standing job is a bare agent: started with okena's MCP
+    // wired in and no opening prompt, waiting for the person to type — what
+    // the agent launcher's Enter starts.
+    let bare = goal.is_empty() && brief.is_none();
 
     // Every selected project must exist before anything is created: pointing an
     // agent at a project that has since gone is worth saying, not ignoring.
@@ -3476,7 +3477,12 @@ pub(super) fn start_custom_session(
         return ActionResult::Err(format!("working directory not found: {root}"));
     }
 
-    let label = session_label(&name, &goal, brief);
+    let label = if bare && name.trim().is_empty() {
+        // Nothing typed to name it after: the project it runs in names it.
+        bare_label(&context)
+    } else {
+        session_label(&name, &goal, brief)
+    };
     let display = label.clone();
     // Resolved before the session exists, from this side's roots: a ref whose
     // item has gone since the user picked it is dropped, not trusted.
@@ -3520,7 +3526,9 @@ pub(super) fn start_custom_session(
     let install = super::agent_context::install(&command, &context_items);
     let prompts = briefs::prompt_roots(&ws.data.projects, settings);
     let flow = session_flow(brief);
-    let opening = if flow == Flow::Orchestrator {
+    let opening = if bare {
+        String::new()
+    } else if flow == Flow::Orchestrator {
         orchestrator_brief(
             ws,
             settings,
@@ -3646,6 +3654,14 @@ fn session_label(name: &str, goal: &str, brief: Option<SessionBrief>) -> String 
         "agent".to_string()
     } else {
         label
+    }
+}
+
+/// A bare agent's label: the one project it was given, else "agent".
+fn bare_label(projects: &[(String, String)]) -> String {
+    match projects {
+        [(name, _)] if !name.trim().is_empty() => name.trim().to_string(),
+        _ => "agent".to_string(),
     }
 }
 
@@ -3833,7 +3849,11 @@ pub(super) fn custom_agent_shell(
         settings,
         model.for_agent(&command).as_deref(),
     ));
-    args.extend(super::briefs::brief_args(&command, brief));
+    // An empty brief is a bare agent: no opening prompt at all, rather than
+    // an empty one the agent would answer.
+    if !brief.is_empty() {
+        args.extend(super::briefs::brief_args(&command, brief));
+    }
     args.extend(super::agent_mcp::injection_args(&command, settings));
     args.extend(install.args.iter().cloned());
     Some(okena_terminal::shell_config::ShellType::Custom {
@@ -4659,9 +4679,12 @@ mod delete_workspace_tests {
 
 #[cfg(test)]
 mod custom_session_tests {
+    use super::agent_shell_tests::{custom_args, settings_with_mcp_marker};
     use super::{
-        custom_brief, orchestrator_brief, resolve_session_root, session_flow, session_label,
+        bare_label, custom_brief, orchestrator_brief, resolve_session_root, session_flow,
+        session_label,
     };
+    use okena_terminal::brief_file;
     use crate::workspace::persistence::AppSettings;
     use crate::workspace::state::{WindowState, Workspace, WorkspaceData};
     use okena_core::harness::SessionBrief;
@@ -4749,6 +4772,33 @@ mod custom_session_tests {
         assert_eq!(
             session_label("", "", Some(SessionBrief::ExtensionBuild)),
             "extension"
+        );
+    }
+
+    #[test]
+    fn a_bare_agent_is_named_after_its_one_project() {
+        assert_eq!(bare_label(&ctx(&[("okena", "/p/okena")])), "okena");
+        assert_eq!(bare_label(&[]), "agent");
+        assert_eq!(
+            bare_label(&ctx(&[("okena", "/p/okena"), ("nance", "/p/nance")])),
+            "agent"
+        );
+    }
+
+    #[test]
+    fn a_bare_agent_starts_with_no_opening_prompt() {
+        let mut s = settings_with_mcp_marker();
+        s.harness.agent_command = Some("claude".into());
+        let args = custom_args(super::custom_agent_shell(
+            &s,
+            None,
+            "",
+            &Default::default(),
+            &Default::default(),
+        ));
+        assert!(
+            args.iter().all(|a| brief_file::path_of(a).is_none() && !a.is_empty()),
+            "{args:?}"
         );
     }
 
