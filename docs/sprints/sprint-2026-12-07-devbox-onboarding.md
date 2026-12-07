@@ -205,3 +205,18 @@ Success looks like this:
 - 2026-12-07, WU1. Witnessed on devbox-nima: `okena health --port` prints
   `44100`, `okena pair` prints a code, and `POST /v1/pair` with it answers 200.
   cmd-twr side: nance-ai/cmd-twr branch `feat/open-okena`.
+- 2026-12-07, WU2. Reach is chosen, not guessed from the destination:
+  `MachineJoin.reach` (`--direct`, a "Reach" switch in the dialog). The dialog
+  still asks for a destination, with a hint for devboxes
+  (`root@devbox-<name>-code`, directly), instead of a name-only "Add devbox"
+  that would hardcode nance's naming into okena. A direct join adopts a
+  connection added by hand for the same `host:port`, so people who paired
+  their devbox before keep one connection. A running daemon of okena's *own*
+  install is still rebuilt and restarted when its commit differs (upgrades
+  keep working); only the system's install is attached to as is.
+- 2026-12-07, WU2. The new probe, run on devbox-nima with `/data/okena/current`
+  on `PATH` (standing in for the image's `/usr/local/bin`), reports
+  `system_bin`, `system_version=0.5.0`, `running_port=44100`,
+  `running_version=0.5.0`: an attach. The full join against devbox-nima is not
+  witnessed yet (it waits for the devbox to run the image with okena in
+  `/usr/local/bin`, and for the person's go-ahead).

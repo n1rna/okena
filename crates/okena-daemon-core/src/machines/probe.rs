@@ -33,6 +33,16 @@ pub struct Probe {
     pub installed: bool,
     /// The commit `~/.okena/bin/okena.commit` says they were built from.
     pub installed_commit: Option<String>,
+    /// The directory of an `okena-daemon` and `okena` on `PATH` outside
+    /// `~/.okena/bin`: installed by the system or an image (a cmd-twr devbox
+    /// has them in `/usr/local/bin`). okena does not replace these.
+    pub system_bin: Option<String>,
+    /// What that `okena-daemon --version` says (`0.5.0`).
+    pub system_version: Option<String>,
+    /// The port of a daemon already answering there, whoever started it.
+    pub running_port: Option<u16>,
+    /// The version that daemon reports.
+    pub running_version: Option<String>,
 }
 
 /// The probe, as one script. Plain POSIX `sh`; prints only `key=value`.
@@ -62,6 +72,20 @@ if [ -x "$HOME/.okena/bin/okena-daemon" ] && [ -x "$HOME/.okena/bin/okena" ]; th
   echo "installed_commit=$(cat "$HOME/.okena/bin/okena.commit" 2>/dev/null)"
 else
   echo installed=no
+fi
+CLI=
+[ -x "$HOME/.okena/bin/okena" ] && CLI="$HOME/.okena/bin/okena"
+if have okena-daemon && have okena; then
+  d=$(dirname "$(command -v okena-daemon)")
+  if [ "$d" != "$HOME/.okena/bin" ] && [ -x "$d/okena" ]; then
+    echo "system_bin=$d"
+    echo "system_version=$("$d/okena-daemon" --version 2>/dev/null | awk '{print $2}')"
+    CLI="$d/okena"
+  fi
+fi
+if [ -n "$CLI" ]; then
+  echo "running_port=$("$CLI" health --port 2>/dev/null)"
+  echo "running_version=$("$CLI" health 2>/dev/null | cut -f2)"
 fi
 "#;
 
@@ -95,10 +119,33 @@ pub fn parse(output: &str) -> Probe {
                     .filter(|v| v.len() >= 7 && v.bytes().all(|b| b.is_ascii_hexdigit()))
                     .map(str::to_ascii_lowercase)
             }
+            "system_bin" => p.system_bin = Some(value).filter(|v| safe_path(v)).map(str::to_string),
+            "system_version" => p.system_version = version(value),
+            "running_port" => p.running_port = value.parse().ok().filter(|p| *p != 0),
+            "running_version" => p.running_version = version(value),
             _ => {}
         }
     }
     p
+}
+
+/// An absolute path okena can put in a script unquoted-safe: no quotes,
+/// spaces or shell syntax.
+fn safe_path(v: &str) -> bool {
+    v.starts_with('/')
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(&b))
+}
+
+/// A version as `okena-daemon --version` or `/health` print it.
+fn version(v: &str) -> Option<String> {
+    Some(v)
+        .filter(|v| !v.is_empty() && v.len() <= 40)
+        .filter(|v| {
+            v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        })
+        .map(str::to_string)
 }
 
 impl Probe {
@@ -152,6 +199,22 @@ impl Probe {
             format!("- systemd user units: {}", yn(self.systemd_user)),
             format!("- Free disk on home: {free}"),
             format!("- okena installed: {installed}"),
+            format!(
+                "- okena from the system: {}",
+                match (&self.system_bin, &self.system_version) {
+                    (None, _) => "no".to_string(),
+                    (Some(bin), Some(v)) => format!("{v} in {bin}"),
+                    (Some(bin), None) => format!("in {bin}"),
+                }
+            ),
+            format!(
+                "- okena daemon running: {}",
+                match (self.running_port, &self.running_version) {
+                    (None, _) => "no".to_string(),
+                    (Some(port), Some(v)) => format!("{v} on port {port}"),
+                    (Some(port), None) => format!("on port {port}"),
+                }
+            ),
         ]
         .join("\n")
     }
@@ -218,6 +281,29 @@ installed_commit=897E7A7F0123456789abcdef0123456789abcdef
         let p = parse("installed=yes\ninstalled_commit=not a sha\n");
         assert!(p.installed);
         assert_eq!(p.installed_commit, None);
+    }
+
+    #[test]
+    fn a_system_install_and_a_running_daemon_are_read() {
+        let p = parse(
+            "installed=no\nsystem_bin=/usr/local/bin\nsystem_version=0.5.0\nrunning_port=44100\nrunning_version=0.5.0\n",
+        );
+        assert_eq!(p.system_bin.as_deref(), Some("/usr/local/bin"));
+        assert_eq!(p.system_version.as_deref(), Some("0.5.0"));
+        assert_eq!(p.running_port, Some(44100));
+        assert_eq!(p.running_version.as_deref(), Some("0.5.0"));
+        let d = p.describe();
+        assert!(d.contains("okena from the system: 0.5.0 in /usr/local/bin"));
+        assert!(d.contains("okena daemon running: 0.5.0 on port 44100"));
+    }
+
+    #[test]
+    fn nothing_running_and_unsafe_paths_read_as_absent() {
+        let p = parse("system_bin=/opt/my okena\"; rm -rf ~\nrunning_port=\nrunning_version=\n");
+        assert_eq!(p.system_bin, None);
+        assert_eq!(p.running_port, None);
+        assert_eq!(p.running_version, None);
+        assert!(parse("").describe().contains("okena daemon running: no"));
     }
 
     #[test]
