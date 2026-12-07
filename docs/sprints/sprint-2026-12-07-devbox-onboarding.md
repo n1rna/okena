@@ -1,0 +1,195 @@
+# Sprint — devbox onboarding and moving people off cmd-twr (2026-12-07)
+
+**Goal.** A nance engineer gets from a fresh devbox, or from their cmd-twr
+setup, to a working okena on that box. Nobody types a pairing code or edits a
+settings file, and nothing duplicates cmd-twr's automations.
+
+**Theme.** The [cmd-twr parity sprint](sprint-2026-12-03-cmd-twr-parity.md)
+gave okena everything cmd-twr *runs*. Getting someone *onto* it is still
+manual (see `/data/okena/*.sh` on devbox-nima):
+- the daemon is started by hand,
+- the Mac is paired with a code from the daemon's output,
+- the Linear key, the Slack token and the worktree hook are set by hand,
+- automations are typed into `settings.json`,
+- cmd-twr's duplicate automations are switched off in its TOML.
+
+The cmd-twr image now ships the daemon (nance-ai/cmd-twr#366, opt-in).
+Success looks like this:
+1. On a box that ran cmd-twr, the person clicks **Open Okena** in cmd-twr and lands in okena's web client, already paired.
+2. They click **Import from cmd-twr**: their projects, worktrees and in-flight agents, Linear, Slack, secret files and automations come across, and cmd-twr's copies switch off.
+3. The **Setup** checklist shows what is left (GitHub, Claude login) and does it from the browser.
+4. On the Mac, **Add devbox** asks only for the box's name.
+
+## Refs re-verified at HEAD `67cdc995` (2026-12-07)
+
+**Web client and pairing**
+- ✔ The web client is pairing plus terminals and the workspace. It has no settings, secrets, tasks or machine screens. `api/types.ts:445-447` declares `get_settings`/`set_settings`, but nothing uses them (`web/src/components/`).
+- ✔ `PairingScreen.tsx` pairs only with a typed code. `POST /v1/pair {code}` is public and rate-limited (`okena-remote-server/src/routes/pair.rs:10`).
+- ✔ `okena pair` writes `<config>/pair_code`, which `try_pair` accepts (`okena-cli/src/commands.rs:13-53`, `auth.rs:501`). Anything on the box that can run `okena` can mint a code.
+- ✔ `/v1/actions` forwards any `ActionRequest` from any bearer token (`routes/actions.rs:141-210`). Every setup action is already reachable from a browser.
+- ⚠ `GetSettings` returns the whole settings, including `remote_connections[].saved_token` (`daemon_config.rs:122`). A Setup page must not render that object, and the action should redact it.
+
+**SSH join**
+- ✔ `machine join` probes for `~/.okena/bin/okena-daemon` with a matching `okena.commit`, else builds from source: up to 90 min and 6 GiB (`machines/probe.rs:60`, `install.rs:131,171`).
+- ⚠ The probe does not see the image's `/usr/local/bin/okena-daemon`, nor the daemon the entrypoint already runs on 44100. So a join against a cmd-twr devbox would build a second copy and start a second daemon.
+- ✔ `MachineReach::Direct` exists for a box reachable without a tunnel (`okena-core/src/machines.rs:60-68`).
+
+**Credentials and project setup**
+- ✔ Existing actions:
+  - Linear: `TasksConnectApiKey {provider, api_key}` checks the key, then writes `tasks_credentials.json` (`api.rs:2998-3016`).
+  - Slack token: `AutomationsSetSecret` (`slack_bot_token` only, `automations/integrations.rs:14`).
+  - Projects: `CloneProject`/`AddProject` (`api.rs:1589-1613`).
+  - Settings: `SetSettings` deep-merge (`remote_config.rs:120`).
+- ✔ GitHub is the box's `gh` login only. okena stores no GitHub credential (`okena-git/src/repository/github.rs:398-470`).
+- ✔ okena has no per-worktree copy/symlink rules, no secret-file sync and no port pool. It only detects ports (`docs/reference/services.md:140-166`). The nance setup on devbox-nima is a hand-written `on_worktree_create` hook.
+
+**The cmd-twr box** (nance-ai/cmd-twr @ a614911)
+- ✔ The container gets `GIT_USER_NAME`, `GIT_USER_EMAIL`, `GITHUB_OAUTH_CLIENT_ID` (device flow enabled, approved for nance-ai) and `TS_HOSTNAME=devbox-<name>-code` (`deploy/iac/cloud-init.yaml:148-193`).
+- ✔ `HOME=/data`, and `gh` and `claude` are installed.
+- ⚠ There is deliberately **no `op` CLI**. Secret files come from 1Password through the Python SDK in `/app/.venv` (`Dockerfile:62-65`, NAN-1330).
+- ✔ cmd-twr state lives in `/data/.config/cmd-twr/`:
+  - `config.toml`: global settings, the 1Password token, auto-approve.
+  - `projects/<name>.toml`: per project. Linear, Slack, Sentry, Plain and HubSpot keys; `[worktree] copy_files/symlink/hardlink`; `[[project.secret_files]] {vault,item,field,dest}`; `[services.*]` with `auto_port`/`port_env`; `[loops.merge]`; `[linear_intake]`.
+  - `crons.json`, `tower.json`.
+- ✔ Worktrees are at `/data/.cmd-twr/worktrees/<project>/<branch>`. Each has a `.twr.json` holding `issue_identifier`, `claude_session_id` and `loop`.
+- ✔ The tailnet ACL lets the owner reach `devbox-<name>-code` on 22, 443 and 40000-49999, including okena's 44100, plus Tailscale SSH as root (`deploy/iac/RUNBOOK.md:92-137`).
+
+## Work units
+
+### WU1 — Open Okena from cmd-twr, already paired (S)
+
+- **Problem.** The first browser login on a box needs a pairing code that only the daemon's output or a shell can give.
+- **Scope.**
+  - **Web client:** read `#pair=<code>` from the URL fragment on load, pair with it, then clear the fragment. A fragment is never sent to a server or kept in logs.
+  - **cmd-twr:** `POST /api/okena/open`.
+    - It runs `okena pair` on the box and returns `http://<TS_HOSTNAME>:<port>/#pair=<code>`. The port comes from `okena health --port`.
+    - An **Open Okena** button in the header and Settings opens that URL. The button shows only when the daemon answers.
+    - cmd-twr is already owner-only on the tailnet, so it is the trust anchor while both exist.
+- **Acceptance.** A web test: a fragment code pairs and leaves no fragment, and a bad code shows the pairing screen with its error. Witness on devbox-nima: the button lands in a paired web client.
+- **Touch points.** `web/src/App.tsx`, `web/src/auth/`, `PairingScreen.tsx`; cmd-twr `src/cmd_twr/routers/` and the frontend header.
+
+### WU2 — A devbox joins without building, by name (M)
+
+- **Problem.** On a cmd-twr devbox, `machine join` would build and run a second daemon (see the ⚠ above). Adding a devbox also needs a host, a port and a code.
+- **Scope.**
+  - **The probe** also reports a system install (`command -v okena-daemon okena`, plus version) and a running daemon (`okena health --port`).
+  - **The join decision:**
+    - A running daemon whose version is compatible is *reused*: no install step, no run step, pair against its port.
+    - A system install with no daemon running is started through the image's own run path.
+    - A build happens only when neither exists.
+  - **Reach:** `MachineReach::Direct` to `<name>-code:<port>` when the destination is a tailnet name.
+  - **Desktop:** "Add devbox…" asks for the box name only. It joins `root@devbox-<name>-code` with direct reach.
+- **Acceptance.**
+  - Unit tests over probe outputs: running → reuse, installed → start, neither → build.
+  - Witness: joining devbox-nima from the Mac reuses the 0.5.0 daemon, builds nothing and pairs.
+- **Touch points.** `okena-daemon-core/src/machines/{probe,install,run,join}.rs`, `okena-core/src/machines.rs`, `okena-views-remote/src/machine_join_dialog.rs`, `docs/reference/remote.md`.
+
+### WU3 — Setup checklist in the web client (L)
+
+- **Problem.** Every setup action exists, but there is nowhere to do them except by hand.
+- **Scope.** A daemon action `MachineSetupStatus` returns one row per check: `{id, state: done|todo|error, detail}`. The web client gets a **Setup** page that lists the rows and acts on each one:
+  1. **GitHub:**
+     - status from `gh auth status`;
+     - sign-in by device flow (`GithubDeviceStart`/`GithubDevicePoll`, client id from `GITHUB_OAUTH_CLIENT_ID`);
+     - on success, `gh auth login --with-token` and `gh auth setup-git`.
+  2. **Claude:** status from `~/.claude/.credentials.json`. Sign-in opens a terminal running `claude` at its login, on the box, in the web client's own terminal view.
+  3. **Repos:** `gh repo list` across the person's orgs, pick some, then `CloneProject` into `/data/repos`.
+  4. **Linear:** `TasksConnectApiKey`.
+  5. **Slack:**
+     - the DM address is prefilled from `GIT_USER_EMAIL`;
+     - the bot token is set via `AutomationsSetSecret`, unless an org-wide one is already set.
+  6. **Automations:** presets for auto-approve authors, intake, morning brief and CI doctor, each toggled with `SetSettings`.
+  7. **Mac:** a link to download the desktop, and how to add this devbox (WU2).
+  - It also opens on first visit while any row is `todo`, and stays reachable from the sidebar.
+  - `GetSettings` redacts `saved_token`s.
+- **Acceptance.**
+  - Daemon tests for `MachineSetupStatus` on a fixture home: no gh, gh logged in, no claude credentials, …
+  - Web tests for each row's states.
+  - Witness: on a fresh profile on devbox-nima every row reaches `done` from the browser.
+- **Touch points.** `okena-core/src/api.rs`, `okena-daemon-core/src/machines/setup.rs` (new), `web/src/components/Setup*.tsx`, `web/src/api/types.ts`, `docs/reference/devbox.md` (new).
+
+### WU4 — Per-repo worktree setup: files, secrets, ports (L)
+
+- **Problem.** What cmd-twr's `[worktree]`, `[[project.secret_files]]` and `[services]` port env did, okena only gets from a per-person shell hook.
+- **Scope.**
+  - **Project setting `worktree_setup`**, kept per project in `workspace.json` like project hooks, holding:
+    - `copy`, `symlink`, `hardlink`: paths relative to the repo;
+    - `secret_files`: `[{vault, item, field, dest}]`;
+    - `ports`: `[{name, env}]`.
+  - **Applied** by the daemon on worktree create, before `worktree.on_create`, so hooks see the files and ports.
+  - **Ports:** each named port gets a free port from a per-machine range (default 41000-49999, below the tailnet ACL's top). It is kept per worktree, so it survives restarts, and exported as its `env`. Hooks and services see it too.
+  - **Secret files:** a small Python helper, run with the image's SDK venv when there is one, or an error that says what is missing. The 1Password token is a setup secret (`AutomationsSetSecret` name `onepassword_token`), never in settings.
+  - **Setup page:** a row per project for its secret files.
+- **Acceptance.**
+  - Daemon tests: copy, symlink and hardlink land; ports are unique per worktree and stable across restarts; a missing secret names the item.
+  - Witness: the nance repo on devbox-nima drops its hand-written hook for this.
+- **Touch points.** `okena-state` (project data), `okena-workspace` (worktree create), `okena-daemon-core`, a `secret_sync.py` shipped beside the daemon, and `docs/reference/worktrees.md`.
+
+### WU5 — Import from cmd-twr (L)
+
+- **Problem.** Moving someone by hand took an afternoon on devbox-nima.
+- **Scope.** `MachineImport {source: "cmd-twr", dry_run}` reads `/data/.config/cmd-twr` and returns a plan: what will be created, set, switched off or skipped, and why. Applying it:
+  - **Projects:**
+    - each `projects/<name>.toml` with a `main_repo` → `AddProject`, plus `worktree_setup` from `[worktree]`, `[[project.secret_files]]` and service `port_env`s (WU4);
+    - each `/data/.cmd-twr/worktrees/<project>/<branch>` → `AddDiscoveredWorktree`;
+    - a `.twr.json` `claude_session_id` → an agent session resumed with that id;
+    - its `issue_identifier` → the session's task.
+  - **Credentials:**
+    - `[linear] api_key` → `TasksConnectApiKey`;
+    - `[slack] bot_token`/`dm_user_email` → secret plus `automations.slack`;
+    - `onepassword_token` → secret (WU4).
+  - **Automations:**
+    - `auto_approve_prs_*` → `automations.auto_approve`;
+    - `[linear_intake]` → `automations.intake` with `label_prefix` kept as `cmd-twr`, so labelled tickets keep working;
+    - `[loops.merge]` and `reviewers` → `automations.loops`;
+    - `crons.json` → `automations.jobs`: `schedule` and `github_workflow` triggers, `prompt`/`skill`/`command` runs, `on_conflict`, `notify_slack`;
+    - `tower.json` mode → `automations.orchestrator.mode`;
+    - `fable_limit_fallback` → `automations.fable_fallback`.
+  - **cmd-twr off:** through its own API, as done by hand on devbox-nima:
+    - auto-approve, intake and plain/sentry triage off;
+    - `[loops] enabled = false`;
+    - crons disabled;
+    - the TOMLs backed up first.
+  - **Skipped, and named in the plan:** push devices, deploy watches, Plain/Sentry triage and HubSpot (okena has none), session titles.
+  - **Entry points:** the Setup page shows **Import from cmd-twr** when `/data/.config/cmd-twr` exists; CLI `okena import cmd-twr [--dry-run]`.
+- **Acceptance.**
+  - Tests over a fixture `/data/.config/cmd-twr`, anonymised from devbox-nima's shape (no client data): the plan lists each mapping, a re-run imports nothing twice, and `dry_run` writes nothing.
+  - Witness: importing on a copy of a colleague-shaped box, after which their in-flight agents resume in okena.
+- **Touch points.** `okena-daemon-core/src/machines/import_cmd_twr.rs` (new), `okena-cli`, `web/src/components/Setup*.tsx`.
+
+### WU6 — Rollout (S, cmd-twr)
+
+- **Scope.**
+  - The image starts the daemon by default (`OKENA_DAEMON` defaults on; `0` opts out).
+  - cmd-twr shows a **Move to Okena** banner leading to WU1's button.
+  - `deploy/RUNBOOK.md` gains an "Okena" section.
+  - `docs/reference/devbox.md` describes the whole path.
+- **Acceptance.** A nudged colleague box comes up with okena running, and the banner leads through WU1 → WU5 → WU3.
+
+## Out of scope (explicit)
+
+- **Plain/Sentry triage, deploy watches, push notifications, HubSpot:** okena has none of these, so the import names them as skipped. They are needed for support engineers before *they* move; each becomes a backlog item when that is planned.
+- **Provisioning the box itself:** Pulumi and the Tailscale ACL stay as they are (admin work).
+- **Tailscale-identity login:** pairing through cmd-twr (WU1) and over SSH (WU2) covers it; the header-trust design needs its own security review.
+- **Retiring cmd-twr's server:** that waits until nobody depends on it.
+
+## Decisions
+
+- **The checklist lives in okena's web client,** not the desktop. It works from any browser before someone has the desktop, and it is one UI to build (decided 2026-12-07).
+- **First browser access goes through cmd-twr's Open Okena,** using the tailnet-owner-only cmd-twr as the trust anchor. After cmd-twr, the desktop pairs over Tailscale SSH (WU2) (decided 2026-12-07).
+- **No `op` CLI:** secret files go through the 1Password Python SDK, as cmd-twr does, because of NAN-1330.
+
+## Sequencing
+
+| Order | WU | Depends on |
+|---|---|---|
+| 1 | WU1 Open Okena | — |
+| 1 | WU2 join without building | — (parallel with WU1) |
+| 2 | WU3 Setup checklist | WU1 (to reach it) |
+| 2 | WU4 worktree setup | — (parallel with WU3) |
+| 3 | WU5 import | WU4 (its target schema), WU3 (its button) |
+| 4 | WU6 rollout | WU1-WU5 |
+
+## Run log
+
+<!-- Append as you work: discoveries, deviations, blockers. -->
