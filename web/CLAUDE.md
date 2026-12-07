@@ -26,7 +26,8 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
 
 ## Architecture
 
-- **Auth:** 4-letter pairing code → JWT token in localStorage, auto-refresh at 75% TTL
+- **Auth:** pairing code (typed, or from a `#pair=<code>` link that `auth/pairLink.ts` takes out of the address on load) → token in localStorage, auto-refresh at 75% TTL
+- **Tests:** `bun run test` (bun's runner, `src/**/*.test.ts`, kept out of `tsc -b`)
 - **REST API:** `/v1/pair`, `/v1/state`, `/v1/actions`, `/v1/refresh`, `/v1/usage` (+ `/v1/usage/refresh`), `/v1/claude/terminals/*` (Claude chat, see `docs/reference/claude-remote.md`)
 - **WebSocket** (`/v1/stream`): binary frame protocol for PTY I/O, JSON for control messages, auto-reconnect with exponential backoff
 - **Layout:** recursive tree of splits/tabs/terminals, mirroring desktop's `LayoutNode`

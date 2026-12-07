@@ -1,9 +1,16 @@
 import { useState, useRef, type FormEvent } from "react";
 import { pair } from "../api/client";
 
-export function PairingScreen({ onPaired }: { onPaired: () => void }) {
+export function PairingScreen({
+  onPaired,
+  initialError = null,
+}: {
+  onPaired: () => void;
+  /** Why a pairing link did not get in, shown until the next try. */
+  initialError?: string | null;
+}) {
   const [code, setCode] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 

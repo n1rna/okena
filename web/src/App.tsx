@@ -2,14 +2,16 @@ import { useReducer, useEffect, useRef, useCallback, useState } from "react";
 import { appReducer, initialState, AppContext, TerminalRegistry } from "./state/store";
 import { WsManager, type WsStatus } from "./api/websocket";
 import type { WsOutbound } from "./api/types";
-import { getState, refresh, AuthError } from "./api/client";
+import { getState, pair, refresh, AuthError } from "./api/client";
 import { loadToken, clearToken, tokenTtlSecs } from "./auth/token";
+import { takePairCodeFromLocation } from "./auth/pairLink";
 import { PairingScreen } from "./components/PairingScreen";
 import { WorkspaceLayout } from "./components/WorkspaceLayout";
 
 export function App() {
   const [state, dispatch] = useReducer(appReducer, initialState);
   const [authed, setAuthed] = useState<boolean | null>(null); // null = checking
+  const [pairError, setPairError] = useState<string | null>(null);
   const wsRef = useRef<WsManager>(null!);
   const registryRef = useRef<TerminalRegistry>(null!);
 
@@ -59,27 +61,45 @@ export function App() {
   const handleWsMessageRef = useRef(handleWsMessage);
   useEffect(() => { handleWsMessageRef.current = handleWsMessage; });
 
-  // Check auth on mount
+  // Check auth on mount: pair first when opened from a pairing link.
   useEffect(() => {
-    const token = loadToken();
-    if (!token) {
-      setAuthed(false);
+    const verify = () => {
+      const token = loadToken();
+      if (!token) {
+        setAuthed(false);
+        return;
+      }
+      // Verify token by fetching state
+      getState()
+        .then((ws) => {
+          dispatch({ type: "set_workspace", workspace: ws });
+          const projectId = ws.focused_project_id ?? ws.projects[0]?.id ?? null;
+          if (projectId) dispatch({ type: "select_project", projectId });
+          setAuthed(true);
+        })
+        .catch((e) => {
+          if (e instanceof AuthError) {
+            clearToken();
+          }
+          setAuthed(false);
+        });
+    };
+
+    const linkCode = takePairCodeFromLocation();
+    if (!linkCode) {
+      verify();
       return;
     }
-    // Verify token by fetching state
-    getState()
-      .then((ws) => {
-        dispatch({ type: "set_workspace", workspace: ws });
-        const projectId = ws.focused_project_id ?? ws.projects[0]?.id ?? null;
-        if (projectId) dispatch({ type: "select_project", projectId });
-        setAuthed(true);
-      })
+    pair(linkCode)
       .catch((e) => {
-        if (e instanceof AuthError) {
-          clearToken();
-        }
-        setAuthed(false);
-      });
+        // A token held from before still gets in; otherwise the pairing
+        // screen says why the link did not.
+        const reason = e instanceof Error ? e.message : "pairing failed";
+        setPairError(
+          `This link's pairing code did not work (${reason}). A link lasts a minute and works once: open Okena again, or enter a code.`,
+        );
+      })
+      .finally(verify);
   }, []);
 
   // Connect WS when authed — use ref for handler to avoid re-running on handler changes
@@ -130,7 +150,7 @@ export function App() {
   }
 
   if (!authed) {
-    return <PairingScreen onPaired={handlePaired} />;
+    return <PairingScreen onPaired={handlePaired} initialError={pairError} />;
   }
 
   return (

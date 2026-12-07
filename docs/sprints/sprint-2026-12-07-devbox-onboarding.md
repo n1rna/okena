@@ -193,3 +193,15 @@ Success looks like this:
 ## Run log
 
 <!-- Append as you work: discoveries, deviations, blockers. -->
+
+- 2026-12-07, WU1. The link uses the box's short MagicDNS name
+  (`http://devbox-<name>-code:<port>/#pair=<code>`), taken from `TS_HOSTNAME`,
+  which cmd-twr's server process inherits from the container. The `*.ts.net`
+  name cannot be used: it is on the HSTS preload list, so a browser forces it to
+  https and the daemon speaks plain http. Short names need MagicDNS on the
+  viewer's machine. Fronting the daemon with Tailscale serve (TLS on the ts.net
+  name, the way cmd-twr fronts dev ports in `services/tailscale.py`) would
+  remove that dependency; left for later.
+- 2026-12-07, WU1. Witnessed on devbox-nima: `okena health --port` prints
+  `44100`, `okena pair` prints a code, and `POST /v1/pair` with it answers 200.
+  cmd-twr side: nance-ai/cmd-twr branch `feat/open-okena`.
