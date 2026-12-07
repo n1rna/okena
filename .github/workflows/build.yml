@@ -70,7 +70,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Build web client
-        run: cd web && bun install --frozen-lockfile && bun run build
+        run: cd web && bun install --frozen-lockfile && bun run build && bun run test
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
