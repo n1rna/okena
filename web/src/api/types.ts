@@ -30,6 +30,18 @@ export interface StateResponse {
   claude_dialogs?: Record<string, number>;
   /** Terminals whose `claude` is connected to Claude remote. */
   claude_sessions?: string[];
+  /**
+   * Every terminal in the daemon's registry. A pane whose id is missing here
+   * has nothing running in it. Absent from older daemons.
+   */
+  live_terminal_ids?: string[];
+  /** When each terminal last rang the bell or raised a notification (Unix ms). */
+  terminal_attention?: Record<string, ApiTerminalAttention>;
+}
+
+export interface ApiTerminalAttention {
+  bell_at?: number;
+  notification_at?: number;
 }
 
 /**
@@ -66,6 +78,190 @@ export interface ApiProject {
   hooks?: ApiHooksConfig;
   /** The space this project belongs to. Missing means Default. */
   space_id?: string;
+
+  // ── Agent sessions ────────────────────────────────────────────────────────
+  // A project is an agent session when one of the markers below says so; see
+  // `agentRole` in utils/agents.ts, which mirrors `ProjectData::agent_role`.
+
+  /** The task this project was started for. */
+  task_ref?: TaskRef;
+  /** Other tasks it covers, beside `task_ref`. */
+  also_tasks?: TaskRef[];
+  /** Repositories a worktree-less session was given, by project id. */
+  repo_ids?: string[];
+  /** The agent session that started this one, by project id. */
+  started_by?: string;
+  /** What the agent last reported, and what the session produced. */
+  agent?: AgentSessionState;
+  /** Verification runs the session's agents reported, oldest first. */
+  verification_runs?: VerificationRun[];
+  /** What the agent in each terminal is doing, as the daemon decided it. Agent terminals only. */
+  agent_activity?: Record<string, AgentActivity>;
+  spec_change?: string;
+  knowledge_root?: string;
+  project_scan?: string;
+  task_draft?: string;
+  /** The goal a free-form session was started with. */
+  custom_session?: string;
+  agent_purpose?: AgentPurpose;
+  /** When the session was closed (Unix ms). Closed sessions are history, not live agents. */
+  closed_at?: number;
+  agent_usage?: AgentUsage;
+  /** A closed session whose working directory is gone: it cannot be reopened. */
+  cwd_missing?: boolean;
+  is_creating?: boolean;
+  is_closing?: boolean;
+}
+
+// ── Agent sessions (okena-core harness.rs, agent_activity.rs, tasks.rs) ─────
+
+// serde(rename_all = "snake_case"); a value from a newer daemon reads as "unknown"
+export type AgentActivity =
+  | "working"
+  | "waiting"
+  | "needs_input"
+  | "ready_for_review"
+  | "blocked"
+  | "done"
+  | "stopped"
+  | "unknown";
+
+// serde(rename_all = "snake_case")
+export type AgentState = "working" | "needs_input" | "ready_for_review" | "blocked" | "done" | "unknown";
+
+export interface AgentSuggestion {
+  label: string;
+  instruction: string;
+}
+
+export interface AgentSessionState {
+  status?: string;
+  state?: AgentState;
+  /** What the agent is waiting on you to answer. */
+  question?: string;
+  suggestions?: AgentSuggestion[];
+  /** Unix ms. */
+  reported_at?: number;
+  assets?: AgentAsset[];
+  tracked_prs?: TrackedPullRequest[];
+  pushed_branches?: PushedBranch[];
+  loop?: AgentLoop;
+}
+
+export type AgentAssetKind = "pull_request" | "branch" | "document" | "task" | "other";
+
+export interface AgentAsset {
+  kind: AgentAssetKind;
+  title: string;
+  url?: string;
+  project?: string;
+  branch?: string;
+  created_at?: number;
+  task?: TaskRef;
+}
+
+export interface TrackedPullRequest {
+  project: string;
+  repo_path: string;
+  branch?: string;
+  number: number;
+  url: string;
+  state: PrState;
+  readiness?: PrReadiness;
+  readiness_unavailable?: boolean;
+}
+
+export interface PushedBranch {
+  project: string;
+  repo_path: string;
+  branch: string;
+}
+
+export type LoopGoal = "reviewed" | "merged";
+export type LoopPhase =
+  | "implementing"
+  | "pr_open"
+  | "ci_and_reviews"
+  | "done"
+  | "merged"
+  | "failed"
+  | "cancelled";
+
+export interface AgentLoop {
+  goal: LoopGoal;
+  phase: LoopPhase;
+  nudges?: number;
+  max_nudges?: number;
+  /** "ci" | "reviewer" | "merge" | "agent" */
+  waiting_on?: string;
+  detail?: string;
+  pr_url?: string;
+}
+
+export interface AgentUsage {
+  tokens?: number;
+  output_only?: boolean;
+  cost_usd?: number;
+}
+
+// serde(tag = "kind", rename_all = "snake_case")
+export type AgentPurpose =
+  | { kind: "work" }
+  | { kind: "breakdown" }
+  | { kind: "refine" }
+  | { kind: "spec_draft"; root: string; change: string }
+  | { kind: "spec_edit"; root: string; path: string }
+  | { kind: "knowledge_draft"; root: string }
+  | { kind: "knowledge_edit"; root: string; path: string }
+  | { kind: "freeform_draft"; root: string }
+  | { kind: "freeform_edit"; root: string; path: string }
+  | { kind: "automation"; job: string }
+  | { kind: "orchestrator" }
+  | { kind: "extension"; extension: string; item?: string; item_label?: string };
+
+export interface TaskId {
+  provider: string;
+  external_id: string;
+}
+
+export interface TaskRef {
+  id: TaskId;
+  display_key: string;
+  title: string;
+  url: string;
+  parent_id?: string;
+  parent_key?: string;
+}
+
+export type VerificationStepState = "pending" | "running" | "passed" | "failed" | "skipped";
+export type VerificationVerdict = "passed" | "failed" | "inconclusive";
+
+export interface VerificationEvidence {
+  log_tail?: string;
+  url?: string;
+  screenshot_path?: string;
+}
+
+export interface VerificationStep {
+  title: string;
+  proves?: string;
+  state?: VerificationStepState;
+  started_at?: number;
+  ended_at?: number;
+  reason?: string;
+  evidence?: VerificationEvidence;
+}
+
+export interface VerificationRun {
+  id: string;
+  terminal_id: string;
+  task?: TaskRef;
+  worktree?: string;
+  created_at: number;
+  finished_at?: number;
+  verdict?: VerificationVerdict;
+  summary?: string;
+  steps?: VerificationStep[];
 }
 
 // serde(rename_all = "snake_case")
@@ -217,6 +413,8 @@ export interface ApiServiceInfo {
 export interface ApiWorktreeMetadata {
   parent_project_id: string;
   color_override?: FolderColor | null;
+  /** Branch the worktree is checked out on. */
+  branch_name?: string;
   custom_name?: boolean;
 }
 
@@ -298,6 +496,8 @@ export type ApiLayoutNode =
       rows?: number | null;
       /** The agent session's agent pane; absent on ordinary panes. */
       agent?: boolean;
+      /** What the pane runs. On a stopped agent pane, the command that brings it back. */
+      shell_type?: ShellType;
     }
   | { type: "split"; direction: SplitDirection; sizes: number[]; children: ApiLayoutNode[] }
   | { type: "tabs"; children: ApiLayoutNode[]; active_tab: number };
@@ -449,6 +649,34 @@ export type ActionRequest =
   | { action: "get_theme"; id?: string | null }
   | { action: "set_theme"; id: string }
   | { action: "save_custom_theme"; id: string; config: JsonValue; activate?: boolean }
+  // Agent sessions
+  | {
+      action: "agent_start_session";
+      goal: string;
+      name?: string;
+      root?: string;
+      project_ids?: string[];
+      /** Omitted = the configured default agent; "" = a plain shell. */
+      agent_command?: string;
+      model?: string;
+    }
+  | { action: "agent_send_instruction"; project_id: string; text: string }
+  | { action: "agent_restart"; project_id: string }
+  | { action: "agent_start"; project_id: string }
+  | { action: "agent_stop"; project_id: string }
+  | { action: "agent_close"; project_id: string }
+  | { action: "agent_reopen"; project_id: string; fresh?: boolean }
+  | { action: "agent_move_to_space"; project_id: string; space: string }
+  | {
+      action: "task_delete_workspace";
+      project_id: string;
+      force?: boolean;
+      remove_worktrees?: boolean;
+      delete_branches?: boolean;
+    }
+  /** `goal`: null stops the loop, "" is the configured default, else "reviewed" | "merged". */
+  | { action: "loop_set"; project_id: string; goal: string | null }
+  | { action: "orchestrator_open" }
   | { action: "list_actions" }
   | { action: "invoke_action"; action_name: string; window?: string | null };
 

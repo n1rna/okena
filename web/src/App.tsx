@@ -18,22 +18,40 @@ export function App() {
   if (!wsRef.current) wsRef.current = new WsManager();
   if (!registryRef.current) registryRef.current = new TerminalRegistry();
 
+  // One fetch at a time. Agents change state many times a second and a
+  // snapshot is large, so changes that arrive during a fetch are answered by
+  // a single fetch after it instead of one each.
+  const fetching = useRef(false);
+  const fetchAgain = useRef(false);
+  const selectedProjectIdRef = useRef(state.selectedProjectId);
+  selectedProjectIdRef.current = state.selectedProjectId;
+
   const fetchState = useCallback(async () => {
+    if (fetching.current) {
+      fetchAgain.current = true;
+      return;
+    }
+    fetching.current = true;
     try {
-      const ws = await getState();
-      dispatch({ type: "set_workspace", workspace: ws });
-      // Auto-select focused project or first project
-      if (!state.selectedProjectId) {
-        const projectId = ws.focused_project_id ?? ws.projects[0]?.id ?? null;
-        if (projectId) dispatch({ type: "select_project", projectId });
-      }
+      do {
+        fetchAgain.current = false;
+        const ws = await getState();
+        dispatch({ type: "set_workspace", workspace: ws });
+        // Auto-select focused project or first project
+        if (!selectedProjectIdRef.current) {
+          const projectId = ws.focused_project_id ?? ws.projects[0]?.id ?? null;
+          if (projectId) dispatch({ type: "select_project", projectId });
+        }
+      } while (fetchAgain.current);
     } catch (e) {
       if (e instanceof AuthError) {
         clearToken();
         setAuthed(false);
       }
+    } finally {
+      fetching.current = false;
     }
-  }, [state.selectedProjectId]);
+  }, []);
 
   const handleWsMessage = useCallback(
     (msg: WsOutbound) => {
@@ -42,7 +60,15 @@ export function App() {
           dispatch({ type: "set_stream_mappings", mappings: msg.mappings });
           break;
         case "state_changed":
+        // Nothing is replayed after a reconnect, so what changed meanwhile has to be fetched.
+        case "auth_ok":
           fetchState();
+          break;
+        case "toast":
+          dispatch({
+            type: "push_toast",
+            toast: { id: msg.id, level: msg.level, message: msg.message, detail: msg.detail, ttl_ms: msg.ttl_ms },
+          });
           break;
         case "git_status_changed":
           dispatch({ type: "set_git_statuses", statuses: msg.projects });

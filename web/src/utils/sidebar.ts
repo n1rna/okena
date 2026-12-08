@@ -23,7 +23,7 @@ export function activeSpaceId(workspace: StateResponse | null): string {
 }
 
 /** Whether `id` names `space`, treating a missing space as Default. */
-function inSpace(space: string, id: string | undefined): boolean {
+export function inSpace(space: string, id: string | undefined): boolean {
   return (id || DEFAULT_SPACE_ID) === space;
 }
 

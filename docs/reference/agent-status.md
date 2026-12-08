@@ -87,6 +87,11 @@ shown verbatim.
   at all today.
 - **Remote** — `GET /v1/state` includes `terminal_agent_status` per project, and
   a status change bumps `state_version` so subscribed clients re-fetch.
+- **Web client** — the same Agents list (sessions per project, sub-agents,
+  closed agents, panes outside sessions) and session info panel, a status dot
+  on each pane header and tab, and a toast plus a count in the browser tab's
+  title when an agent starts waiting on you while the page is connected. No
+  desktop notification and no sound.
 
 Agent status is **runtime-only** — it is never written to `workspace.json` and
 does not survive a restart. (The *agent session* below is the part that is
