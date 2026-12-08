@@ -466,6 +466,21 @@ impl KeybindingConfig {
             ],
         );
 
+        // The focused agent session's controls.
+        for (action, mac, other) in [
+            ("RestartAgentSession", "cmd-alt-r", "ctrl-alt-r"),
+            ("StartAgentSessionFresh", "cmd-alt-shift-r", "ctrl-alt-shift-r"),
+            ("StopAgentSession", "cmd-alt-s", "ctrl-alt-s"),
+            ("CloseAgentSession", "cmd-alt-w", "ctrl-alt-w"),
+            // Not ctrl-alt-backspace: Linux desktops keep that for themselves.
+            ("DeleteAgentSession", "cmd-alt-backspace", "ctrl-alt-shift-w"),
+        ] {
+            bindings.insert(
+                action.to_string(),
+                vec![cmd_default(mac, None), ctrl_default(other, None)],
+            );
+        }
+
         bindings.insert(
             "NewProject".to_string(),
             vec![cmd_default("cmd-n", None), ctrl_default("ctrl-n", None)],

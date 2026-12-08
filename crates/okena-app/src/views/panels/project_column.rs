@@ -508,6 +508,30 @@ impl ProjectColumn {
         self.set_show_info(!self.info_showing, cx);
     }
 
+    /// Run a session control from its keyboard shortcut. Nothing happens on a
+    /// column that is not an agent session.
+    pub fn run_session_command(
+        &mut self,
+        command: crate::views::agent_session::SessionCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.workspace.read(cx).project(&self.project_id).cloned() else {
+            return;
+        };
+        if info_kind(&project) != InfoKind::Agent {
+            return;
+        }
+        let Some(InfoPanel::Agent(panel)) = self.info_panel(&project, cx) else {
+            return;
+        };
+        // The delete question is asked on the panel, so the panel has to show.
+        if command == crate::views::agent_session::SessionCommand::Delete && !self.info_showing {
+            self.set_show_info(true, cx);
+        }
+        panel.update(cx, |panel, cx| panel.run_command(command, window, cx));
+    }
+
     /// Expand the info panel across the column, or shrink it back to its
     /// floating width. Opens it first when it is hidden: asking for the big
     /// panel means wanting to see it.

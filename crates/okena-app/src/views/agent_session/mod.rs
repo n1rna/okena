@@ -22,7 +22,8 @@ pub use launch::{
     launch_option, launch_options, launcher_session, no_agent_option, offered_commands,
 };
 pub use model::{
-    AgentSessionInfo, AgentSessionKind, RelatedAgent, RelatedWorkspace, ReopenChoice,
+    AgentSessionInfo, AgentSessionKind, CommandStep, RelatedAgent, RelatedWorkspace,
+    ReopenChoice, SessionCommand,
     SessionActivity, session_kind,
 };
 
@@ -173,6 +174,11 @@ pub struct AgentSessionPanel {
     /// that never show the terminal tab.
     remote_manager: Option<Entity<okena_remote_client::RemoteConnectionManager>>,
     terminal_focus: FocusHandle,
+    /// Holds the keyboard while the delete card was opened by its shortcut,
+    /// so Enter confirms and Escape cancels.
+    delete_focus: FocusHandle,
+    /// Where the keyboard was before the delete shortcut took it.
+    delete_return_focus: Option<FocusHandle>,
     /// An instruction on its way, so a double click does not send it twice.
     sending: bool,
     /// The machine a move is on its way to, so it is not sent twice.
@@ -248,6 +254,8 @@ impl AgentSessionPanel {
             terminal: None,
             remote_manager: None,
             terminal_focus: cx.focus_handle(),
+            delete_focus: cx.focus_handle(),
+            delete_return_focus: None,
             sending: false,
             moving: None,
             looping: false,
@@ -467,6 +475,67 @@ impl AgentSessionPanel {
             &project_id,
             cx,
         );
+        cx.notify();
+    }
+
+    /// Run a session control from its keyboard shortcut. What it comes to is
+    /// [`AgentSessionInfo::command_step`]'s call; a command that does not
+    /// apply says why instead of doing nothing.
+    pub fn run_command(
+        &mut self,
+        command: SessionCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(info) = self.info(cx) else {
+            return;
+        };
+        use crate::views::panels::toast::ToastManager;
+        match info.command_step(command) {
+            CommandStep::Reopen { fresh } => {
+                ToastManager::info(
+                    if fresh { "Starting the session again" } else { "Resuming the session" },
+                    cx,
+                );
+                self.reopen(fresh, cx);
+            }
+            CommandStep::Resume => {
+                ToastManager::info(
+                    if info.running { "Restarting the agent" } else { "Resuming the agent" },
+                    cx,
+                );
+                self.resume_agent(cx);
+            }
+            CommandStep::StartFromBrief => {
+                ToastManager::info("Starting the agent from its brief", cx);
+                self.restart_agent(cx);
+            }
+            CommandStep::Stop => {
+                ToastManager::info("Stopping the agent", cx);
+                self.stop_agent(cx);
+            }
+            CommandStep::Close => self.close_session(cx),
+            CommandStep::AskDelete => {
+                if !self.density.allows_delete() {
+                    return;
+                }
+                if self.pending_delete.is_none() {
+                    self.pending_delete = Some(DeleteChoice::default());
+                    self.delete_return_focus = window.focused(cx);
+                }
+                window.focus(&self.delete_focus, cx);
+                cx.notify();
+            }
+            CommandStep::Refuse(why) => ToastManager::warning(why, cx),
+        }
+    }
+
+    /// Put the delete card away, handing the keyboard back if its shortcut took it.
+    fn cancel_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_delete = None;
+        if let Some(back) = self.delete_return_focus.take() {
+            window.focus(&back, cx);
+        }
         cx.notify();
     }
 
@@ -718,6 +787,7 @@ impl AgentSessionPanel {
         let daemon_id =
             okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
         self.pending_delete = None;
+        self.delete_return_focus = None;
         cx.notify();
 
         cx.spawn(async move |_this, cx| {

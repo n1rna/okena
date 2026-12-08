@@ -314,6 +314,18 @@ impl WindowView {
         self.project_columns.get(&project_id).cloned()
     }
 
+    /// Run a session control on the focused project's column.
+    pub(crate) fn run_session_command(
+        &mut self,
+        command: crate::views::agent_session::SessionCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(col) = self.focused_project_column(cx) {
+            col.update(cx, |col, cx| col.run_session_command(command, window, cx));
+        }
+    }
+
     pub fn new(
         window_id: WindowId,
         workspace: Entity<Workspace>,

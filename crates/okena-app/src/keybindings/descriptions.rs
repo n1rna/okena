@@ -10,7 +10,8 @@ use super::{
     JumpToNextPrompt, JumpToPreviousFailedCommand, JumpToPreviousPrompt, MinimizeTerminal,
     NewProject, NewWindow, NextSpace, OpenSettingsFile, Paste, PreviousSpace, Quit, ResetZoom,
     RestartDaemon, ReviewChanges, SaveDocument, ScrollDown, ScrollUp, Search, SearchNext,
-    SearchPrev, SendEscape, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
+    SearchPrev, SendEscape, CloseAgentSession, DeleteAgentSession, RestartAgentSession,
+    StartAgentSessionFresh, StopAgentSession, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
     ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowSessionManager,
     ShowSettings, ShowThemeSelector, ShowWhatsNew, SplitHorizontal, SplitVertical,
@@ -856,6 +857,52 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
             description: "Expand the focused info panel (a session's summary card to its full panel), or shrink it back",
             category: "Layout",
             factory: || Box::new(ToggleInfoPanelExpanded),
+        },
+    );
+
+    map.insert(
+        "RestartAgentSession",
+        ActionDescription {
+            name: "Restart Agent Session",
+            description: "Get the focused session's agent going again: reopen a closed session, resume a stopped agent, restart a running one",
+            category: "Agents",
+            factory: || Box::new(RestartAgentSession),
+        },
+    );
+    map.insert(
+        "StartAgentSessionFresh",
+        ActionDescription {
+            name: "Start Agent From Brief",
+            description: "Start the focused session's agent on a new conversation from its brief (a stopped or closed session)",
+            category: "Agents",
+            factory: || Box::new(StartAgentSessionFresh),
+        },
+    );
+    map.insert(
+        "StopAgentSession",
+        ActionDescription {
+            name: "Stop Agent",
+            description: "Stop the focused session's agent; its pane and worktrees stay",
+            category: "Agents",
+            factory: || Box::new(StopAgentSession),
+        },
+    );
+    map.insert(
+        "CloseAgentSession",
+        ActionDescription {
+            name: "Close Agent Session",
+            description: "Close the focused session, keeping its worktrees and branches",
+            category: "Agents",
+            factory: || Box::new(CloseAgentSession),
+        },
+    );
+    map.insert(
+        "DeleteAgentSession",
+        ActionDescription {
+            name: "Delete Agent Session",
+            description: "Ask to delete the focused session; Enter confirms, Escape cancels",
+            category: "Agents",
+            factory: || Box::new(DeleteAgentSession),
         },
     );
 

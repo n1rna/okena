@@ -104,6 +104,36 @@ impl ReopenChoice {
     }
 }
 
+/// A session control reached from the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionCommand {
+    /// Get the agent going again: reopen a closed session, resume a stopped
+    /// one, restart a running one.
+    Restart,
+    /// Start a new conversation from the brief.
+    StartFresh,
+    Stop,
+    Close,
+    Delete,
+}
+
+/// What a [`SessionCommand`] comes to for a session as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandStep {
+    /// Bring a closed session back, resuming or with `fresh` from its brief.
+    Reopen { fresh: bool },
+    /// Start the agent's process, resuming its conversation.
+    Resume,
+    /// Start the agent from its brief.
+    StartFromBrief,
+    Stop,
+    Close,
+    /// Show the delete card; nothing is removed until it is confirmed.
+    AskDelete,
+    /// The command does not apply, and why.
+    Refuse(&'static str),
+}
+
 /// A checkout this session's work lands in.
 #[derive(Clone, Debug)]
 pub struct RelatedWorkspace {
@@ -549,6 +579,45 @@ impl AgentSessionInfo {
         }
     }
 
+    /// What `command` does to this session right now: the same choice its
+    /// buttons make, so a key never does something no button offers.
+    pub fn command_step(&self, command: SessionCommand) -> CommandStep {
+        const REMOVED: &str = "Its worktree was removed";
+        match command {
+            SessionCommand::Restart if self.closed() => match self.reopen_choice() {
+                ReopenChoice::WorktreeRemoved => CommandStep::Refuse(REMOVED),
+                choice => CommandStep::Reopen { fresh: choice.fresh() },
+            },
+            SessionCommand::Restart if self.resumable => CommandStep::Resume,
+            // Starting from the brief would end a conversation okena cannot
+            // bring back: that takes a deliberate stop first.
+            SessionCommand::Restart if self.running => CommandStep::Refuse(
+                "This agent's conversation cannot be resumed. Stop it first to start again.",
+            ),
+            SessionCommand::Restart => CommandStep::StartFromBrief,
+            SessionCommand::StartFresh if self.closed() => {
+                if self.cwd_missing {
+                    CommandStep::Refuse(REMOVED)
+                } else {
+                    CommandStep::Reopen { fresh: true }
+                }
+            }
+            SessionCommand::StartFresh if self.running => {
+                CommandStep::Refuse("The agent is running. Stop it first to start again.")
+            }
+            SessionCommand::StartFresh => CommandStep::StartFromBrief,
+            SessionCommand::Stop if self.closed() || !self.running => {
+                CommandStep::Refuse("The agent is not running")
+            }
+            SessionCommand::Stop => CommandStep::Stop,
+            SessionCommand::Close if self.closed() => {
+                CommandStep::Refuse("The session is already closed")
+            }
+            SessionCommand::Close => CommandStep::Close,
+            SessionCommand::Delete => CommandStep::AskDelete,
+        }
+    }
+
     /// The line identifying what the session works on, for a card.
     ///
     /// A session on several picked tasks says how many more beside the first,
@@ -626,6 +695,78 @@ mod tests {
             cwd_missing: false,
             looped: None,
         }
+    }
+
+    #[test]
+    fn restart_does_what_the_session_needs_to_get_going() {
+        use super::{CommandStep, SessionCommand};
+        let mut closed = info(false, None, "");
+        closed.closed_at = Some(1);
+        closed.resumable = true;
+        assert_eq!(
+            closed.command_step(SessionCommand::Restart),
+            CommandStep::Reopen { fresh: false }
+        );
+        closed.resumable = false;
+        assert_eq!(
+            closed.command_step(SessionCommand::Restart),
+            CommandStep::Reopen { fresh: true }
+        );
+        closed.cwd_missing = true;
+        assert!(matches!(
+            closed.command_step(SessionCommand::Restart),
+            CommandStep::Refuse(_)
+        ));
+        assert!(matches!(
+            closed.command_step(SessionCommand::StartFresh),
+            CommandStep::Refuse(_)
+        ));
+
+        let mut stopped = info(false, None, "");
+        assert_eq!(
+            stopped.command_step(SessionCommand::Restart),
+            CommandStep::StartFromBrief
+        );
+        stopped.resumable = true;
+        assert_eq!(stopped.command_step(SessionCommand::Restart), CommandStep::Resume);
+        assert_eq!(
+            stopped.command_step(SessionCommand::StartFresh),
+            CommandStep::StartFromBrief
+        );
+
+        let mut running = info(true, None, "");
+        assert!(matches!(
+            running.command_step(SessionCommand::Restart),
+            CommandStep::Refuse(_)
+        ));
+        running.resumable = true;
+        assert_eq!(running.command_step(SessionCommand::Restart), CommandStep::Resume);
+    }
+
+    #[test]
+    fn a_key_never_ends_a_running_conversation_or_deletes_by_itself() {
+        use super::{CommandStep, SessionCommand};
+        let running = info(true, None, "");
+        assert!(matches!(
+            running.command_step(SessionCommand::StartFresh),
+            CommandStep::Refuse(_)
+        ));
+        assert_eq!(running.command_step(SessionCommand::Stop), CommandStep::Stop);
+        assert_eq!(running.command_step(SessionCommand::Close), CommandStep::Close);
+        assert_eq!(running.command_step(SessionCommand::Delete), CommandStep::AskDelete);
+
+        let stopped = info(false, None, "");
+        assert!(matches!(
+            stopped.command_step(SessionCommand::Stop),
+            CommandStep::Refuse(_)
+        ));
+        let mut closed = info(false, None, "");
+        closed.closed_at = Some(1);
+        assert!(matches!(
+            closed.command_step(SessionCommand::Close),
+            CommandStep::Refuse(_)
+        ));
+        assert_eq!(closed.command_step(SessionCommand::Delete), CommandStep::AskDelete);
     }
 
     #[test]

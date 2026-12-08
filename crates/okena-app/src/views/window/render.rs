@@ -1364,6 +1364,42 @@ impl Render for WindowView {
                     col.update(cx, |col, cx| col.toggle_info_expanded(cx));
                 }
             }))
+            // The focused agent session's controls.
+            .on_action(cx.listener(|this, _: &crate::keybindings::RestartAgentSession, window, cx| {
+                this.run_session_command(
+                    crate::views::agent_session::SessionCommand::Restart,
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::StartAgentSessionFresh, window, cx| {
+                this.run_session_command(
+                    crate::views::agent_session::SessionCommand::StartFresh,
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::StopAgentSession, window, cx| {
+                this.run_session_command(
+                    crate::views::agent_session::SessionCommand::Stop,
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::CloseAgentSession, window, cx| {
+                this.run_session_command(
+                    crate::views::agent_session::SessionCommand::Close,
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::DeleteAgentSession, window, cx| {
+                this.run_session_command(
+                    crate::views::agent_session::SessionCommand::Delete,
+                    window,
+                    cx,
+                );
+            }))
             // Handle equalize layout action
             .on_action(cx.listener(|this, _: &EqualizeLayout, _window, cx| {
                 let fm = this.focus_manager.read(cx).clone();
