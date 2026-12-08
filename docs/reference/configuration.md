@@ -656,6 +656,16 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `ClearFocus` | `Cmd+0` / `Ctrl+0` | Clear focus |
 | `ShowCommandPalette` | `Cmd+Shift+P` / `Ctrl+Shift+P` | Open command palette |
 | `ShowAgentLauncher` | `Cmd+Shift+O` / `Ctrl+Shift+O` | Start an agent: pick a project and machine. Enter starts a bare agent (no opening prompt), Cmd/Ctrl+Enter opens the New agent dialog filled in, Alt+Enter picks a task to start work on there. The sidebar's + on the Agents tab opens it too. |
+| `ShowHome` | `Cmd+K Cmd+H` / `Ctrl+K Ctrl+H` | Open Home |
+| `ShowAgentsOverview` | `Cmd+K Cmd+G` / `Ctrl+K Ctrl+G` | Open the Agents overview: every agent session side by side |
+| `ShowProjectsOverview` | `Cmd+K Cmd+P` / `Ctrl+K Ctrl+P` | Open the Projects overview |
+| `ShowHarness` | `Cmd+K Cmd+A` / `Ctrl+K Ctrl+A` | Open Tasks |
+| `ShowLibrary` | `Cmd+K Cmd+L` / `Ctrl+K Ctrl+L` | Open the Library |
+| `NextView` | `Cmd+Alt+]` / `Ctrl+Alt+]` | Step to the next view in the sidebar's list (Home, Agents, Projects, Tasks, Library), wrapping. A focused project counts as the overview it was opened from. |
+| `PreviousView` | `Cmd+Alt+[` / `Ctrl+Alt+[` | Step to the previous view in the sidebar's list |
+| `NextAgent` | `Cmd+Alt+N` / `Ctrl+Alt+N` | Go to the next live agent session, in the Agents list's order, wrapping |
+| `PreviousAgent` | `Cmd+Alt+P` / `Ctrl+Alt+P` | Go to the previous live agent session |
+| `NextWaitingAgent` | `Cmd+Alt+A` / `Ctrl+Alt+A` | Go to the next agent session that is waiting on you; a toast says so when none is |
 | `RestartAgentSession` | `Cmd+Alt+R` / `Ctrl+Alt+R` | Get the focused session's agent going again: reopen a closed session, resume a stopped agent, restart a running one. An agent okena cannot resume starts from its brief instead, unless it is running. |
 | `StartAgentSessionFresh` | `Cmd+Alt+Shift+R` / `Ctrl+Alt+Shift+R` | Start the focused session's agent on a new conversation from its brief. Only for a stopped or closed session. |
 | `StopAgentSession` | `Cmd+Alt+S` / `Ctrl+Alt+S` | Stop the focused session's agent. Its pane and worktrees stay. |

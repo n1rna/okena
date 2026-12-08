@@ -14,6 +14,39 @@ use okena_core::harness::HarnessSection;
 
 use super::WindowView;
 
+/// A view the sidebar's nav lists: what the main area can be switched to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MainView {
+    Harness(HarnessSection),
+    Agents,
+    Projects,
+}
+
+impl MainView {
+    /// Every view, in the order the nav lists them.
+    pub(crate) const ORDER: [MainView; 5] = [
+        MainView::Harness(HarnessSection::Home),
+        MainView::Agents,
+        MainView::Projects,
+        MainView::Harness(HarnessSection::Tasks),
+        MainView::Harness(HarnessSection::Library),
+    ];
+
+    /// The view `delta` steps from `current`, wrapping at the ends. From a
+    /// page that is not in the list, forward starts at the top and back at
+    /// the bottom.
+    pub(crate) fn step(current: Option<MainView>, delta: isize) -> MainView {
+        let len = Self::ORDER.len() as isize;
+        let at = current.and_then(|view| Self::ORDER.iter().position(|v| *v == view));
+        let next = match at {
+            Some(at) => (at as isize + delta).rem_euclid(len),
+            None if delta >= 0 => 0,
+            None => len - 1,
+        };
+        Self::ORDER[next as usize]
+    }
+}
+
 impl WindowView {
     /// Show `section` full-width. A no-op if it is already showing.
     pub(crate) fn show_harness_view(&mut self, section: HarnessSection, cx: &mut Context<Self>) {
@@ -72,6 +105,43 @@ impl WindowView {
         self.show_harness_view(section, cx);
     }
 
+    /// Show one of the views the sidebar's nav lists, as its entry would.
+    pub(crate) fn show_main_view(&mut self, view: MainView, cx: &mut Context<Self>) {
+        match view {
+            MainView::Harness(section) => self.show_harness_view(section, cx),
+            MainView::Agents | MainView::Projects => {
+                let agents = view == MainView::Agents;
+                self.sidebar.update(cx, |sidebar, cx| sidebar.show_overview(agents, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The nav view on screen. A focused project counts as the overview it
+    /// was opened from, so stepping from it moves on from there; an
+    /// extension's page is none of them.
+    pub(crate) fn current_main_view(&self, cx: &App) -> Option<MainView> {
+        if let Some(section) = okena_workspace::harness_state::active_harness(self.window_id, cx) {
+            return Some(MainView::Harness(section));
+        }
+        if okena_workspace::harness_state::active_extension(self.window_id, cx).is_some() {
+            return None;
+        }
+        let agents = self
+            .workspace
+            .read(cx)
+            .data()
+            .window(self.window_id)
+            .is_some_and(|w| w.agents_overview);
+        Some(if agents { MainView::Agents } else { MainView::Projects })
+    }
+
+    /// Step to the next (`delta` 1) or previous (-1) view in the nav's order.
+    pub(crate) fn step_main_view(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let next = MainView::step(self.current_main_view(cx), delta);
+        self.show_main_view(next, cx);
+    }
+
     /// The pane filling the main area, if a harness view is showing.
     pub(crate) fn active_harness_pane(&self, cx: &App) -> Option<Entity<HarnessPane>> {
         let section = okena_workspace::harness_state::active_harness(self.window_id, cx)?;
@@ -88,6 +158,24 @@ mod tests {
     // `gpui::test`, which expands into itself forever.
     use crate::workspace::state::{WindowId, WorkspaceData};
     use okena_core::harness::HarnessSection;
+
+    #[test]
+    fn stepping_views_follows_the_nav_and_wraps() {
+        use super::MainView;
+        // Every harness section is a stop, so a new one cannot be unreachable.
+        for section in HarnessSection::all() {
+            assert!(MainView::ORDER.contains(&MainView::Harness(section)), "{section:?}");
+        }
+        let home = MainView::Harness(HarnessSection::Home);
+        let library = MainView::Harness(HarnessSection::Library);
+        assert_eq!(MainView::step(Some(home), 1), MainView::Agents);
+        assert_eq!(MainView::step(Some(MainView::Agents), 1), MainView::Projects);
+        assert_eq!(MainView::step(Some(library), 1), home);
+        assert_eq!(MainView::step(Some(home), -1), library);
+        // From an extension's page: in at either end.
+        assert_eq!(MainView::step(None, 1), home);
+        assert_eq!(MainView::step(None, -1), library);
+    }
 
     #[test]
     fn every_section_reaches_the_nav_the_views_and_the_saved_layout() {

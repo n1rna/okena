@@ -10,7 +10,8 @@ use super::{
     JumpToNextPrompt, JumpToPreviousFailedCommand, JumpToPreviousPrompt, MinimizeTerminal,
     NewProject, NewWindow, NextSpace, OpenSettingsFile, Paste, PreviousSpace, Quit, ResetZoom,
     RestartDaemon, ReviewChanges, SaveDocument, ScrollDown, ScrollUp, Search, SearchNext,
-    SearchPrev, SendEscape, CloseAgentSession, DeleteAgentSession, RestartAgentSession,
+    SearchPrev, SendEscape, NextAgent, NextView, NextWaitingAgent, PreviousAgent, PreviousView,
+    ShowAgentsOverview, ShowHome, ShowLibrary, ShowProjectsOverview, CloseAgentSession, DeleteAgentSession, RestartAgentSession,
     StartAgentSessionFresh, StopAgentSession, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
     ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowSessionManager,
@@ -573,9 +574,9 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
     map.insert(
         "ShowHarness",
         ActionDescription {
-            name: "Engineering Harness",
-            description: "Open the harness window (tasks, library, testing)",
-            category: "Global",
+            name: "Show Tasks",
+            description: "Open Tasks",
+            category: "Views",
             factory: || Box::new(ShowHarness),
         },
     );
@@ -860,6 +861,87 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
         },
     );
 
+    map.insert(
+        "ShowHome",
+        ActionDescription {
+            name: "Show Home",
+            description: "Open Home: everything going on, across every machine",
+            category: "Views",
+            factory: || Box::new(ShowHome),
+        },
+    );
+    map.insert(
+        "ShowAgentsOverview",
+        ActionDescription {
+            name: "Show Agents",
+            description: "Open the Agents overview: every agent session side by side",
+            category: "Views",
+            factory: || Box::new(ShowAgentsOverview),
+        },
+    );
+    map.insert(
+        "ShowProjectsOverview",
+        ActionDescription {
+            name: "Show Projects",
+            description: "Open the Projects overview",
+            category: "Views",
+            factory: || Box::new(ShowProjectsOverview),
+        },
+    );
+    map.insert(
+        "ShowLibrary",
+        ActionDescription {
+            name: "Show Library",
+            description: "Open the Library",
+            category: "Views",
+            factory: || Box::new(ShowLibrary),
+        },
+    );
+    map.insert(
+        "NextView",
+        ActionDescription {
+            name: "Next View",
+            description: "Step to the next view in the sidebar's list: Home, Agents, Projects, Tasks, Library",
+            category: "Views",
+            factory: || Box::new(NextView),
+        },
+    );
+    map.insert(
+        "PreviousView",
+        ActionDescription {
+            name: "Previous View",
+            description: "Step to the previous view in the sidebar's list",
+            category: "Views",
+            factory: || Box::new(PreviousView),
+        },
+    );
+    map.insert(
+        "NextAgent",
+        ActionDescription {
+            name: "Next Agent",
+            description: "Go to the next agent session, in the Agents list's order",
+            category: "Agents",
+            factory: || Box::new(NextAgent),
+        },
+    );
+    map.insert(
+        "PreviousAgent",
+        ActionDescription {
+            name: "Previous Agent",
+            description: "Go to the previous agent session, in the Agents list's order",
+            category: "Agents",
+            factory: || Box::new(PreviousAgent),
+        },
+    );
+    map.insert(
+        "NextWaitingAgent",
+        ActionDescription {
+            name: "Next Waiting Agent",
+            description: "Go to the next agent session that is waiting on you",
+            category: "Agents",
+            factory: || Box::new(NextWaitingAgent),
+        },
+    );
     map.insert(
         "RestartAgentSession",
         ActionDescription {

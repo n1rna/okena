@@ -28,6 +28,7 @@ use gpui::prelude::*;
 use gpui::*;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::harness_columns::MainView;
 use super::{WINDOW_CONTEXT, WindowView};
 
 impl WindowView {
@@ -1364,6 +1365,46 @@ impl Render for WindowView {
                     col.update(cx, |col, cx| col.toggle_info_expanded(cx));
                 }
             }))
+            // Switching what the main area shows, and between agents.
+            .on_action(cx.listener(|this, _: &crate::keybindings::ShowHome, _window, cx| {
+                this.show_main_view(
+                    MainView::Harness(okena_core::harness::HarnessSection::Home),
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::ShowLibrary, _window, cx| {
+                this.show_main_view(
+                    MainView::Harness(okena_core::harness::HarnessSection::Library),
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(
+                |this, _: &crate::keybindings::ShowAgentsOverview, _window, cx| {
+                    this.show_main_view(MainView::Agents, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &crate::keybindings::ShowProjectsOverview, _window, cx| {
+                    this.show_main_view(MainView::Projects, cx);
+                },
+            ))
+            .on_action(cx.listener(|this, _: &crate::keybindings::NextView, _window, cx| {
+                this.step_main_view(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::PreviousView, _window, cx| {
+                this.step_main_view(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::NextAgent, _window, cx| {
+                this.step_agent(1, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::PreviousAgent, _window, cx| {
+                this.step_agent(-1, false, cx);
+            }))
+            .on_action(cx.listener(
+                |this, _: &crate::keybindings::NextWaitingAgent, _window, cx| {
+                    this.step_agent(1, true, cx);
+                },
+            ))
             // The focused agent session's controls.
             .on_action(cx.listener(|this, _: &crate::keybindings::RestartAgentSession, window, cx| {
                 this.run_session_command(
