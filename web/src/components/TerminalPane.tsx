@@ -5,6 +5,10 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { postAction } from "../api/client";
 import { useApp } from "../state/store";
 import { ClaudeBadge } from "./ClaudeBadge";
+import { LIFECYCLE_COLOR } from "./claudeStyles";
+import { SMALL_BUTTON_CLASS, SMALL_PRIMARY_BUTTON_CLASS } from "./agents/agentStyles";
+import { agentCommand, resumable } from "../utils/agents";
+import { snippet } from "../utils/format";
 
 /** Minimum container dimensions (px) required for fit() to produce usable results. */
 const MIN_FIT_WIDTH = 40;
@@ -27,12 +31,15 @@ export function TerminalPane({
   projectId,
   path,
   hideSplitActions,
+  agent,
 }: {
   terminalId: string | null;
   name?: string;
   projectId: string;
   path: number[];
   hideSplitActions?: boolean;
+  /** The agent session's agent pane. */
+  agent?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -191,7 +198,12 @@ export function TerminalPane({
     };
   }, [terminalId, ws, sendResize]);
 
+  const project = state.workspace?.projects.find((candidate) => candidate.id === projectId);
+
   if (!terminalId) {
+    if (agent && project) {
+      return <StoppedAgentPane projectId={projectId} canResume={resumable(project, state.workspace?.projects ?? [])} />;
+    }
     return (
       <div className="flex items-center justify-center h-full text-zinc-600 text-sm">
         No terminal
@@ -199,11 +211,28 @@ export function TerminalPane({
     );
   }
 
+  const status = project?.terminal_agent_status?.[terminalId];
+  const command = agent && project ? agentCommand(project) : null;
+  const title = name ?? (agent ? `Agent${command ? ` · ${command}` : ""}` : "Terminal");
+
   return (
     <div className="terminal-pane flex h-full flex-col" onMouseDown={handleFocus}>
       <div className="terminal-header flex flex-shrink-0 items-center border-b px-2">
-        <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--ok-text-secondary)]">
-          {name ?? "Terminal"}
+        {status && (
+          <span
+            className="mr-1.5 h-1.5 w-1.5 flex-shrink-0 rounded-full"
+            style={{ backgroundColor: LIFECYCLE_COLOR[status.lifecycle] ?? LIFECYCLE_COLOR.unknown }}
+            title={`${status.lifecycle}${status.custom ? ` · ${snippet(status.custom)}` : ""}`}
+          />
+        )}
+        <span
+          className="min-w-0 flex-1 truncate text-[11px] text-[var(--ok-text-secondary)]"
+          title={status?.custom ? snippet(status.custom, 300) : undefined}
+        >
+          {title}
+          {status?.custom && (
+            <span className="ml-2 text-[var(--ok-text-muted)]">{snippet(status.custom, 80)}</span>
+          )}
         </span>
         <div className="flex items-center gap-0.5 ml-2">
           <ClaudeBadge terminalId={terminalId} projectId={projectId} />
@@ -246,6 +275,39 @@ export function TerminalPane({
         </div>
       </div>
       <div ref={containerRef} className="flex-1 min-h-0 overflow-hidden" />
+    </div>
+  );
+}
+
+/** The agent's pane while its agent is stopped: the session's other terminals keep running. */
+function StoppedAgentPane({ projectId, canResume }: { projectId: string; canResume: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = (action: "agent_restart" | "agent_start") => {
+    setBusy(true);
+    setError(null);
+    postAction({ action, project_id: projectId })
+      .catch((e) => setError(e instanceof Error ? e.message : "Failed to start the agent"))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 bg-[var(--ok-terminal)] px-4 text-center">
+      <div className="text-[12px] text-[var(--ok-text-muted)]">The agent is stopped.</div>
+      <div className="flex flex-wrap justify-center gap-1.5">
+        {canResume && (
+          <button className={SMALL_PRIMARY_BUTTON_CLASS} disabled={busy} onClick={() => start("agent_restart")}>
+            Resume session
+          </button>
+        )}
+        <button
+          className={canResume ? SMALL_BUTTON_CLASS : SMALL_PRIMARY_BUTTON_CLASS}
+          disabled={busy}
+          onClick={() => start("agent_start")}
+        >
+          Start again from brief
+        </button>
+      </div>
+      {error && <div className="max-w-80 break-words text-[11px] text-[var(--ok-red)]">{error}</div>}
     </div>
   );
 }

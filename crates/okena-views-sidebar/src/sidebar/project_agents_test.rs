@@ -366,3 +366,49 @@ fn the_agents_list_draws_a_coordinators_agents_under_it(cx: &mut TestAppContext)
         ["other", "coord", "  one", "  two"]
     );
 }
+
+#[gpui::test]
+fn the_list_picks_the_overview_only_while_the_grid_is_the_agents_overview(
+    cx: &mut TestAppContext,
+) {
+    let sidebar = sidebar(cx, true);
+    let picks = |cx: &mut TestAppContext| sidebar.update(cx, |s, cx| s.picks_overview(cx));
+    assert!(!picks(cx), "the Projects overview has nothing to pick");
+
+    sidebar.update(cx, |s, cx| s.open_overview(super::SidebarList::Agents, cx));
+    assert!(picks(cx));
+
+    // One session filling the grid is not the overview.
+    sidebar.update(cx, |s, cx| s.focus_project_from_sidebar("live".into(), true, cx));
+    assert!(!picks(cx));
+}
+
+#[gpui::test]
+fn ticking_agents_decides_which_ones_the_overview_shows(cx: &mut TestAppContext) {
+    let sidebar = sidebar(cx, true);
+    sidebar.update(cx, |s, cx| s.open_overview(super::SidebarList::Agents, cx));
+    let shown = |cx: &mut TestAppContext| {
+        sidebar.update(cx, |s, cx| {
+            let mut ids: Vec<String> = s
+                .workspace
+                .read(cx)
+                .visible_projects(WindowId::Main, None, false)
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            ids.sort();
+            ids
+        })
+    };
+    assert_eq!(shown(cx), ["coord", "live", "spec"]);
+
+    let all = ["coord", "live", "spec"].map(String::from);
+    sidebar.update(cx, |s, cx| s.set_overview_shown(&all[..2], false, cx));
+    assert_eq!(shown(cx), ["spec"]);
+
+    // Asking for what is already so changes nothing; All brings the rest back.
+    sidebar.update(cx, |s, cx| s.set_overview_shown(&all[2..], true, cx));
+    assert_eq!(shown(cx), ["spec"]);
+    sidebar.update(cx, |s, cx| s.set_overview_shown(&all, true, cx));
+    assert_eq!(shown(cx), ["coord", "live", "spec"]);
+}

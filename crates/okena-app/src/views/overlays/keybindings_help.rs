@@ -1338,6 +1338,7 @@ impl Render for KeybindingsHelp {
             "Fullscreen",
             "Layout",
             "Project",
+            "Agents",
             "Services",
             "Git",
             "Other",

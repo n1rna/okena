@@ -34,6 +34,7 @@ export function LayoutRenderer({
           name={node.terminal_id ? project.terminal_names[node.terminal_id] : undefined}
           projectId={project.id}
           path={path}
+          agent={node.agent}
         />
       );
     case "split":

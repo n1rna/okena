@@ -36,6 +36,7 @@
   --ok-green: #4ec9b0;
   --ok-yellow: #dcdcaa;
   --ok-red: #f44747;
+  --ok-purple: #c586c0;
   --ok-radius: 4px;
 }
 
@@ -116,6 +117,26 @@ input:focus-visible {
 
 .project-column:only-child {
   max-width: none;
+}
+
+/* An agent session shows its info panel beside its terminals, so it gets more room. */
+.project-column[data-session-info="true"] {
+  min-width: 680px;
+  max-width: 1280px;
+  flex-basis: clamp(680px, 62vw, 1100px);
+}
+
+/* Shown alone, a project takes the whole strip. */
+.project-column[data-focused="true"] {
+  max-width: none;
+  flex-basis: 100%;
+  border-right: none;
+}
+
+.session-info {
+  width: 340px;
+  flex: none;
+  border-right: 1px solid var(--ok-border);
 }
 
 .project-column[data-selected="true"] {

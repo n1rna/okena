@@ -1236,6 +1236,22 @@ impl AgentSessionPanel {
         };
 
         let mut card = v_flex()
+            // Opened by its shortcut the card has the keyboard: Enter is the
+            // Delete button, Escape is Cancel.
+            .track_focus(&self.delete_focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" if !event.is_held => {
+                        cx.stop_propagation();
+                        this.delete_workspace(choice, cx);
+                    }
+                    "escape" => {
+                        cx.stop_propagation();
+                        this.cancel_delete(window, cx);
+                    }
+                    _ => {}
+                }
+            }))
             .mt(px(10.0))
             .gap(px(10.0))
             .p(px(12.0))
@@ -1297,9 +1313,8 @@ impl AgentSessionPanel {
                         .child("Cancel")
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _window, cx| {
-                                this.pending_delete = None;
-                                cx.notify();
+                            cx.listener(move |this, _, window, cx| {
+                                this.cancel_delete(window, cx);
                             }),
                         ),
                 )

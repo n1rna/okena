@@ -51,6 +51,17 @@ shown verbatim.
   parent's card as one line (state dot, ticket key, name, state; its last
   status on hover) on a thin guide line, in the parent's project section. A
   fold row under the parent counts them and hides them.
+  While the grid shows the Agents overview, every card and sub-agent line
+  has a tick box: ticked means the session has a column in the overview. A row
+  above the list counts them ("In overview: 4 of 9") and ticks All or None.
+  The boxes read and write the window's hidden set, the same one a column's
+  hide button writes, so the choice is per window and survives a restart. They
+  are gone while one session is focused or a harness view covers the grid.
+- **File finder (`Cmd+P`)** — also lists the active space's agent sessions,
+  live then closed, most recently active first. Typing filters them by name,
+  ticket keys and titles, goal, last reported status and project names; a
+  match sits above the files with its state at the right, and picking it
+  focuses the session (`views/agent_jump.rs`). An empty query lists files only.
 - **Sidebar → AGENTS** — a flat, cross-project list of every pane in the
   active space that reports a status and belongs to no agent session (a
   `claude` started by hand in a project); sessions have their own cards in
@@ -87,6 +98,11 @@ shown verbatim.
   at all today.
 - **Remote** — `GET /v1/state` includes `terminal_agent_status` per project, and
   a status change bumps `state_version` so subscribed clients re-fetch.
+- **Web client** — the same Agents list (sessions per project, sub-agents,
+  closed agents, panes outside sessions) and session info panel, a status dot
+  on each pane header and tab, and a toast plus a count in the browser tab's
+  title when an agent starts waiting on you while the page is connected. No
+  desktop notification and no sound.
 
 Agent status is **runtime-only** — it is never written to `workspace.json` and
 does not survive a restart. (The *agent session* below is the part that is

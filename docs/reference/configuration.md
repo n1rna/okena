@@ -656,13 +656,18 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `ClearFocus` | `Cmd+0` / `Ctrl+0` | Clear focus |
 | `ShowCommandPalette` | `Cmd+Shift+P` / `Ctrl+Shift+P` | Open command palette |
 | `ShowAgentLauncher` | `Cmd+Shift+O` / `Ctrl+Shift+O` | Start an agent: pick a project and machine. Enter starts a bare agent (no opening prompt), Cmd/Ctrl+Enter opens the New agent dialog filled in, Alt+Enter picks a task to start work on there. The sidebar's + on the Agents tab opens it too. |
+| `RestartAgentSession` | `Cmd+Alt+R` / `Ctrl+Alt+R` | Get the focused session's agent going again: reopen a closed session, resume a stopped agent, restart a running one. An agent okena cannot resume starts from its brief instead, unless it is running. |
+| `StartAgentSessionFresh` | `Cmd+Alt+Shift+R` / `Ctrl+Alt+Shift+R` | Start the focused session's agent on a new conversation from its brief. Only for a stopped or closed session. |
+| `StopAgentSession` | `Cmd+Alt+S` / `Ctrl+Alt+S` | Stop the focused session's agent. Its pane and worktrees stay. |
+| `CloseAgentSession` | `Cmd+Alt+W` / `Ctrl+Alt+W` | Close the focused session, keeping its worktrees and branches |
+| `DeleteAgentSession` | `Cmd+Alt+Backspace` / `Ctrl+Alt+Shift+W` | Open the focused session's delete card. Enter confirms, Escape cancels. |
 | `ShowSettings` | `Cmd+,` / `Ctrl+,` | Open settings panel |
 | `OpenSettingsFile` | `Cmd+Alt+,` / `Ctrl+Alt+,` | Open settings JSON file |
 | `ShowKeybindings` | `Cmd+K Cmd+S` / `Ctrl+K Ctrl+S` | Show keybindings overlay |
 | `ShowWhatsNew` | *(none)* | Open What's New with the release notes of recent versions |
 | `ShowThemeSelector` | `Cmd+K Cmd+T` / `Ctrl+K Ctrl+T` | Open theme selector |
 | `ShowSessionManager` | `Cmd+K Cmd+W` / `Ctrl+K Ctrl+W` | Open session manager |
-| `ShowFileSearch` | `Cmd+P` / `Ctrl+P` | File search |
+| `ShowFileSearch` | `Cmd+P` / `Ctrl+P` | File search. A query that matches an agent session in the active space (its name, tickets, goal, last status or projects) lists the session above the files; Enter goes to it. Every word of the query must appear in the session, as typed rather than fuzzily. |
 | `ShowProjectSwitcher` | `Cmd+E` / `Ctrl+E` | Switch between projects |
 | `SplitVertical` | `Cmd+D` / `Ctrl+Shift+D` | Split terminal vertically |
 | `SplitHorizontal` | `Cmd+Shift+D` / `Ctrl+D` | Split terminal horizontally |

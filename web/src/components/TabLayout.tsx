@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { ApiLayoutNode, ApiProject } from "../api/types";
 import { postAction } from "../api/client";
 import { LayoutRenderer } from "./TerminalArea";
+import { LIFECYCLE_COLOR } from "./claudeStyles";
+import { snippet } from "../utils/format";
 
 function firstTerminalId(node: ApiLayoutNode): string | null {
   if (node.type === "terminal") return node.terminal_id;
@@ -58,20 +60,32 @@ export function TabLayout({
     <div className="flex flex-col h-full">
       <div className="terminal-header flex flex-shrink-0 border-b">
         {children.map((child, i) => {
-          const label = child.type === "terminal" && child.terminal_id
-            ? (project.terminal_names[child.terminal_id] ?? `Terminal ${i + 1}`)
-            : `Tab ${i + 1}`;
+          const terminalId = child.type === "terminal" ? child.terminal_id : null;
+          const isAgent = child.type === "terminal" && child.agent === true;
+          const label = terminalId
+            ? (project.terminal_names[terminalId] ?? (isAgent ? "Agent" : `Terminal ${i + 1}`))
+            : isAgent
+              ? "Agent · stopped"
+              : `Tab ${i + 1}`;
+          const status = terminalId ? project.terminal_agent_status?.[terminalId] : undefined;
           return (
             <button
               key={firstTerminalId(child) ?? `tab-${i}`}
               onClick={() => selectTab(i)}
-              className={`max-w-32 truncate border-r border-[var(--ok-border)] px-3 py-1.5 text-[11px] transition-colors
+              title={status ? `${status.lifecycle}${status.custom ? ` · ${snippet(status.custom)}` : ""}` : undefined}
+              className={`flex max-w-40 items-center gap-1.5 border-r border-[var(--ok-border)] px-3 py-1.5 text-[11px] transition-colors
                 ${i === clamped
                   ? "bg-[var(--ok-selection)] text-white"
                   : "text-[var(--ok-text-muted)] hover:bg-[var(--ok-hover)] hover:text-[var(--ok-text)]"
                 }`}
             >
-              {label}
+              {status && (
+                <span
+                  className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+                  style={{ backgroundColor: LIFECYCLE_COLOR[status.lifecycle] ?? LIFECYCLE_COLOR.unknown }}
+                />
+              )}
+              <span className="truncate">{label}</span>
             </button>
           );
         })}

@@ -51,6 +51,12 @@ export interface AppState {
   workspace: StateResponse | null;
   selectedProjectId: string | null;
   selectedTerminalId: string | null;
+  /**
+   * The one project shown alone in place of the overview's columns, if any.
+   * Opening an agent session focuses it; selecting another project, or "all",
+   * goes back to the columns.
+   */
+  focusedProjectId: string | null;
   sidebarOpen: boolean;
   wsStatus: WsStatus;
   /** terminalId → streamId mapping from WS subscribe */
@@ -64,6 +70,47 @@ export interface AppState {
    * status changes (no push is replayed on reconnect).
    */
   gitStatuses: Record<string, ApiGitStatus> | null;
+  /** Which list the sidebar shows. */
+  sidebarTab: SidebarTab;
+  /** Whether agent session columns show their info panel beside the terminals. */
+  sessionInfoOpen: boolean;
+  /** On a phone a session is one view at a time: its info, or its terminal. */
+  mobileSessionView: "info" | "terminal";
+  newAgentDialogOpen: boolean;
+  /** The session whose info panel is asking whether to delete it, if any. */
+  deleteSessionPrompt: string | null;
+  toasts: Toast[];
+}
+
+export type SidebarTab = "agents" | "projects";
+
+export interface Toast {
+  id: string;
+  level: string;
+  message: string;
+  detail?: string | null;
+  ttl_ms: number;
+  /** A session the toast is about: clicking it opens that session. */
+  projectId?: string;
+}
+
+const SIDEBAR_TAB_KEY = "okena_sidebar_tab";
+const SESSION_INFO_KEY = "okena_session_info_open";
+
+function readStored(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Private mode: the choice lasts for this page only.
+  }
 }
 
 /**
@@ -95,7 +142,18 @@ export type AppAction =
   | { type: "set_stream_mappings"; mappings: Record<string, number> }
   | { type: "clear_stream_mappings" }
   | { type: "open_claude_panel"; terminalId: string }
-  | { type: "close_claude_panel" };
+  | { type: "close_claude_panel" }
+  | { type: "set_sidebar_tab"; tab: SidebarTab }
+  | { type: "set_focused_project"; projectId: string | null }
+  /** Select an agent session and show it alone, with its info. */
+  | { type: "open_session"; projectId: string }
+  | { type: "set_session_info_open"; open: boolean }
+  | { type: "set_mobile_session_view"; view: "info" | "terminal" }
+  | { type: "set_new_agent_dialog"; open: boolean }
+  /** Ask in the session's info panel whether to delete it, or stop asking. */
+  | { type: "set_delete_session_prompt"; projectId: string | null }
+  | { type: "push_toast"; toast: Toast }
+  | { type: "dismiss_toast"; id: string };
 
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
@@ -116,7 +174,19 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           : null,
       };
     case "select_project":
-      return { ...state, selectedProjectId: action.projectId };
+      return {
+        ...state,
+        selectedProjectId: action.projectId,
+        // Picking another project leaves the focused one for the overview.
+        focusedProjectId:
+          state.focusedProjectId === action.projectId ? state.focusedProjectId : null,
+      };
+    case "set_focused_project":
+      return {
+        ...state,
+        focusedProjectId: action.projectId,
+        selectedProjectId: action.projectId ?? state.selectedProjectId,
+      };
     case "select_terminal":
       return { ...state, selectedTerminalId: action.terminalId };
     case "set_sidebar_open":
@@ -135,6 +205,41 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, claudePanelTerminalId: action.terminalId };
     case "close_claude_panel":
       return { ...state, claudePanelTerminalId: null };
+    case "set_sidebar_tab":
+      writeStored(SIDEBAR_TAB_KEY, action.tab);
+      return { ...state, sidebarTab: action.tab };
+    case "open_session":
+      return {
+        ...state,
+        selectedProjectId: action.projectId,
+        focusedProjectId: action.projectId,
+        selectedTerminalId: state.selectedProjectId === action.projectId ? state.selectedTerminalId : null,
+        mobileSessionView: "info",
+      };
+    case "set_session_info_open":
+      writeStored(SESSION_INFO_KEY, action.open ? "1" : "0");
+      return { ...state, sessionInfoOpen: action.open };
+    case "set_mobile_session_view":
+      return { ...state, mobileSessionView: action.view };
+    case "set_new_agent_dialog":
+      return { ...state, newAgentDialogOpen: action.open };
+    case "set_delete_session_prompt":
+      if (action.projectId == null) return { ...state, deleteSessionPrompt: null };
+      // The question is asked in the info panel, so the panel has to be showing.
+      return {
+        ...state,
+        deleteSessionPrompt: action.projectId,
+        sessionInfoOpen: true,
+        mobileSessionView: "info",
+      };
+    case "push_toast":
+      return {
+        ...state,
+        // A toast pushed again replaces itself instead of stacking.
+        toasts: [...state.toasts.filter((t) => t.id !== action.toast.id), action.toast].slice(-5),
+      };
+    case "dismiss_toast":
+      return { ...state, toasts: state.toasts.filter((t) => t.id !== action.id) };
   }
 }
 
@@ -142,11 +247,18 @@ export const initialState: AppState = {
   workspace: null,
   selectedProjectId: null,
   selectedTerminalId: null,
+  focusedProjectId: null,
   sidebarOpen: false,
   wsStatus: "disconnected",
   streamMappings: {},
   claudePanelTerminalId: null,
   gitStatuses: null,
+  sidebarTab: readStored(SIDEBAR_TAB_KEY) === "projects" ? "projects" : "agents",
+  sessionInfoOpen: readStored(SESSION_INFO_KEY) !== "0",
+  mobileSessionView: "info",
+  newAgentDialogOpen: false,
+  deleteSessionPrompt: null,
+  toasts: [],
 };
 
 // ── Context ─────────────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@ mod grid_layout;
 mod handlers;
 mod overview_bar;
 mod overview_filter;
+pub(crate) use overview_filter::state_label as overview_filter_state_label;
 mod harness_columns;
 mod pane_switcher;
 mod render;
@@ -312,6 +313,18 @@ impl WindowView {
             .map(|state| state.project_id)
             .or_else(|| fm.focused_project_id().map(String::from))?;
         self.project_columns.get(&project_id).cloned()
+    }
+
+    /// Run a session control on the focused project's column.
+    pub(crate) fn run_session_command(
+        &mut self,
+        command: crate::views::agent_session::SessionCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(col) = self.focused_project_column(cx) {
+            col.update(cx, |col, cx| col.run_session_command(command, window, cx));
+        }
     }
 
     pub fn new(
