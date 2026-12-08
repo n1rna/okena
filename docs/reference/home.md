@@ -17,7 +17,13 @@ come from `crates/okena-daemon-core/src/automations/my_prs.rs`.
   machine and in any space. The state is the daemon's, as in the Agents list.
 - **Machines**: per machine (this one, then each connected remote): whether
   its daemon answered, its agents by state with the working ones listed, and
-  its orchestrator when one runs.
+  its orchestrator when one runs. A **Web UI** button on each machine with a
+  connection opens that daemon's web client in the browser. It first asks the
+  daemon for a pairing code and puts it in the link (`#pair=<code>`), so the
+  page signs itself in. A daemon gives a code only to a caller on its own
+  machine: the local daemon, and a box reached through an SSH tunnel. Any
+  other machine's page opens on its pairing screen unless the browser is
+  already paired with it.
 - **In the background**, from each machine's `automations_status`: loops in
   flight (goal, phase, who they wait on), sessions a job started that are
   still open, firings held for an idle session, a job's last GitHub poll

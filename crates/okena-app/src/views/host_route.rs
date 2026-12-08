@@ -121,6 +121,37 @@ pub(crate) fn client_for_host(
     }
 }
 
+/// Where a machine's web client is served, and the endpoint to ask it for a
+/// pairing code. `None` for a machine with no connection here.
+pub(crate) fn web_ui_of(
+    connection_id: &str,
+    cx: &App,
+) -> Option<(String, okena_remote_server::local::DaemonEndpoint)> {
+    let manager = cx.try_global::<HostRoutes>()?.0.upgrade()?;
+    let manager = manager.read(cx);
+    let config = manager
+        .connections()
+        .into_iter()
+        .find(|(config, _, _)| config.id == connection_id)
+        .map(|(config, _, _)| config.clone())?;
+    let endpoint = okena_remote_server::local::DaemonEndpoint {
+        host: config.host.clone(),
+        port: config.port,
+        token: config.effective_auth_token()?,
+        local_endpoint: config.local_endpoint.clone(),
+    };
+    Some((config.base_url(), endpoint))
+}
+
+/// The address to open for a machine's web client: with a pairing code in
+/// the fragment when the machine gave one, so the page signs itself in.
+pub(crate) fn web_ui_link(base: &str, code: Option<&str>) -> String {
+    match code {
+        Some(code) => format!("{base}/#pair={code}"),
+        None => format!("{base}/"),
+    }
+}
+
 /// A client for the connection `connection_id`, with its current token.
 fn client_for(connection_id: &str, cx: &App) -> Result<RemoteActionClient, String> {
     let manager = cx
@@ -146,6 +177,15 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_web_link_carries_its_pairing_code_in_the_fragment() {
+        assert_eq!(
+            web_ui_link("http://127.0.0.1:19100", Some("ABCD-2345")),
+            "http://127.0.0.1:19100/#pair=ABCD-2345"
+        );
+        assert_eq!(web_ui_link("https://box:44100", None), "https://box:44100/");
     }
 
     #[test]

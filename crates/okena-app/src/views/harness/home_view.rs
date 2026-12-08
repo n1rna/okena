@@ -177,6 +177,32 @@ impl HarnessPane {
         .detach();
     }
 
+    /// Open a machine's web client in the browser.
+    ///
+    /// A pairing code is asked for first and put in the link, so the page
+    /// signs itself in. A daemon gives one only to a caller on its own
+    /// machine, which this is for the local daemon and for a box reached
+    /// through an SSH tunnel; any other machine's page opens on its pairing
+    /// screen, or straight in if this browser is already paired with it.
+    fn open_web_ui(&mut self, machine: String, cx: &mut Context<Self>) {
+        let Some((base, endpoint)) = host_route::web_ui_of(&machine, cx) else {
+            crate::views::panels::toast::ToastManager::error(
+                "This machine is not connected",
+                cx,
+            );
+            return;
+        };
+        cx.spawn(async move |_this, _cx| {
+            let code = crate::blocking::unblock(move || {
+                okena_remote_server::local::request_pair_code(&endpoint).ok()
+            })
+            .await;
+            let link = host_route::web_ui_link(&base, code.as_ref().map(|c| c.code.as_str()));
+            okena_core::process::open_url(&link);
+        })
+        .detach();
+    }
+
     /// Every live agent session, on every machine and in every space.
     fn home_agents(&self, cx: &App) -> Vec<AgentLine> {
         let ws = self.workspace.read(cx);
@@ -465,6 +491,39 @@ impl HarnessPane {
                 } else {
                     "icons/server.svg"
                 };
+                // Only a machine with a connection has an address to open.
+                let web_ui = host_route::web_ui_of(&id, cx).is_some().then(|| {
+                    let machine = id.clone();
+                    h_flex()
+                        .id(SharedString::from(format!("home-web-ui-{id}")))
+                        .debug_selector(|| format!("home-web-ui-{id}"))
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_secondary))
+                        .hover(|s| s.bg(rgb(t.bg_hover)).text_color(rgb(t.text_primary)))
+                        .child(
+                            svg()
+                                .path("icons/external-link.svg")
+                                .size(px(11.0))
+                                .text_color(rgb(t.text_secondary)),
+                        )
+                        .child("Web UI")
+                        .tooltip(|window, cx| {
+                            gpui_component::tooltip::Tooltip::new(
+                                "Open this machine's web client in the browser",
+                            )
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.open_web_ui(machine.clone(), cx);
+                        }))
+                });
                 v_flex()
                     .w_full()
                     .gap(px(4.0))
@@ -493,7 +552,8 @@ impl HarnessPane {
                                         working.len(),
                                         need
                                     )),
-                            ),
+                            )
+                            .children(web_ui),
                     )
                     .children(note.map(|n| {
                         div()
