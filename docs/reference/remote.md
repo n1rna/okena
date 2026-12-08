@@ -380,11 +380,12 @@ box then shows up as a remote connection in the sidebar, like any other.
 
 - **Desktop:** **Add machine over SSH…** under **Add Connection** in the
   sidebar's REMOTE section (also linked from the Connect dialog). It asks for a
-  destination and an optional name, then shows each step with its log.
-- **CLI:** `okena machine join <destination> [--name n] [--repo-url url]`
+  destination, an optional name and how to reach the box (**SSH tunnel** or
+  **Directly (tailnet)**), then shows each step with its log.
+- **CLI:** `okena machine join <destination> [--name n] [--repo-url url] [--direct]`
   prints each step's progress and exits 0 once paired. `okena machine ls` lists
   the machines and their tunnels; `okena machine rm <name>` forgets one.
-- **API:** `machine_join {destination, name?, repo_url?}` replies `{"job": id}`
+- **API:** `machine_join {destination, name?, repo_url?, reach?}` replies `{"job": id}`
   at once; `machine_join_status {job}` replies the steps (`pending`, `running`,
   `done`, `failed`), each with a one-line `summary` and its `log`, plus `error`,
   `connection_id` and, once done, `setup_brief`. `machine_list` and
@@ -401,11 +402,11 @@ seen for the first time is accepted and checked from then on).
 
 | Step | What happens |
 |---|---|
-| **Probe** | `uname -sm`, the distribution, whether `tmux`, `git`, `cc`, `cargo` and `curl`/`wget` are there, free disk on `$HOME`, `systemctl --user`, and whether `~/.okena/bin/okena-daemon` is installed and at which commit (`~/.okena/bin/okena.commit`). Only Linux is joined. |
-| **Install** | An install of the same commit as this okena is kept. Otherwise okena is built from source on the box: rustup into `~/.cargo` if cargo is missing, the repository fetched at this build's commit into `~/.okena/src/okena`, `cargo build --release` of `okena-daemon` and the `okena-cli` binary, both copied into `~/.okena/bin/` (`okena-cli` as `okena`). A missing system package (a C compiler, git, tmux, curl) stops the join with the command that installs it; okena runs that command itself only when you joined as root. The build needs about 6 GiB free and takes a while the first time. |
-| **Run** | Writes `~/.okena/run.sh`, which starts the daemon in the tmux session `okena-daemon` on a loopback port and logs to `~/.okena/daemon.log`, and does nothing while that session exists. The port is the first free one from 44100, kept in `~/.okena/port`. After a new install the session is restarted. When `systemctl --user` works, `~/.config/systemd/user/okena-daemon.service` is written too, not enabled: `systemctl --user enable --now okena-daemon` runs the daemon from there instead (stop the tmux session first). |
-| **Reach** | Saves the connection and opens the tunnel: `ssh -N -L 127.0.0.1:<local port>:127.0.0.1:<box port> -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes <destination>`. The connection's host is `127.0.0.1` and its port the tunnel's near end, chosen once and kept. |
-| **Pair** | Runs `~/.okena/bin/okena pair` on the box over SSH and exchanges the code for a token through the tunnel, as the Connect dialog does. The token is saved on the connection in `settings.json`, where every paired connection keeps its token. |
+| **Probe** | `uname -sm`, the distribution, whether `tmux`, `git`, `cc`, `cargo` and `curl`/`wget` are there, free disk on `$HOME`, `systemctl --user`, whether `~/.okena/bin/okena-daemon` is installed and at which commit (`~/.okena/bin/okena.commit`), whether `okena-daemon` and `okena` are on `PATH` elsewhere (installed by the system or an image, with `okena-daemon --version`), and whether a daemon already answers (`okena health --port`). Only Linux is joined. |
+| **Install** | An okena the system installed (on `PATH` outside `~/.okena/bin`, as `/usr/local/bin` in a cmd-twr devbox image) is used as it is: nothing is built, whatever its version. Otherwise an install of the same commit as this okena is kept. Otherwise okena is built from source on the box: rustup into `~/.cargo` if cargo is missing, the repository fetched at this build's commit into `~/.okena/src/okena`, `cargo build --release` of `okena-daemon` and the `okena-cli` binary, both copied into `~/.okena/bin/` (`okena-cli` as `okena`). A missing system package (a C compiler, git, tmux, curl) stops the join with the command that installs it; okena runs that command itself only when you joined as root. The build needs about 6 GiB free and takes a while the first time. |
+| **Run** | A daemon already running from the system's install is attached to: nothing is written or started, and its port is used. Otherwise writes `~/.okena/run.sh` (running the system's `okena-daemon` when there is one, else `~/.okena/bin/okena-daemon`), which starts the daemon in the tmux session `okena-daemon` on a loopback port and logs to `~/.okena/daemon.log`, and does nothing while that session exists. The port is the first free one from 44100, kept in `~/.okena/port`. After a new install the session is restarted. When `systemctl --user` works, `~/.config/systemd/user/okena-daemon.service` is written too, not enabled: `systemctl --user enable --now okena-daemon` runs the daemon from there instead (stop the tmux session first). |
+| **Reach** | Saves the connection. Reached directly, its host is the destination's host and its port the daemon's, and nothing more is done. Through a tunnel, it opens the tunnel: `ssh -N -L 127.0.0.1:<local port>:127.0.0.1:<box port> -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes <destination>`. The connection's host is `127.0.0.1` and its port the tunnel's near end, chosen once and kept. |
+| **Pair** | Runs `okena pair` on the box over SSH (the system's `okena`, else `~/.okena/bin/okena`) and exchanges the code for a token through the tunnel or directly, as the Connect dialog does. The token is saved on the connection in `settings.json`, where every paired connection keeps its token. |
 
 The repository built from is `repo_url`, else `settings.machines.repo_url`,
 else `https://github.com/n1rna/okena`. The commit is the one this okena was
@@ -424,9 +425,14 @@ stayed up for a minute; the desktop's own 60 s reconnect then finds it.
 error and the wait. A tunnel a killed daemon left behind is ended when the next
 one starts (pids in `<profile>/machines/tunnels.json`).
 
-A box already reachable, on a tailnet say, needs no tunnel: set the
-connection's `ssh.reach` to `"direct"` in `settings.json` and its `host`/`port`
-to the box's address. The box's daemon must then listen on that address.
+A box already reachable, on a tailnet say, needs no tunnel: join it with
+`reach: "direct"` (`--direct`, **Directly (tailnet)**). The connection's
+`host` is then the destination's host and its `port` the daemon's, so the
+destination must be a name the desktop can reach too, and the box's daemon
+must answer there. A cmd-twr devbox does: its tailscaled forwards tailnet
+traffic to loopback, and the tailnet lets its owner reach 40000-49999. Join one
+as `okena machine join root@devbox-<name>-code --direct` (Tailscale SSH as
+root); its image's okena daemon is attached to and nothing is built.
 
 A desktop picks up a machine joined from its own dialog at once; one joined
 with the CLI shows up when the desktop next starts.

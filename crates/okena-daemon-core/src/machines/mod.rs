@@ -92,6 +92,7 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
             destination,
             name,
             repo_url,
+            reach,
         } => {
             let destination = destination.trim().to_string();
             ssh::valid_destination(&destination)?;
@@ -124,6 +125,7 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
                     destination,
                     name,
                     repo_url,
+                    reach: reach.unwrap_or_default(),
                 },
                 job,
             ));
@@ -200,13 +202,18 @@ pub fn format_duration(d: Duration) -> String {
     }
 }
 
+/// The host of an `ssh` destination: `dev@box:22` is `box`.
+pub fn destination_host(destination: &str) -> &str {
+    let host = destination.rsplit('@').next().unwrap_or(destination);
+    host.split(':').next().unwrap_or(host)
+}
+
 /// The connection's name: `requested`, else the host of `destination`, made
 /// unique among `taken` names.
 pub fn connection_name(requested: Option<&str>, destination: &str, taken: &[&str]) -> String {
-    let base = requested.map(str::to_string).unwrap_or_else(|| {
-        let host = destination.rsplit('@').next().unwrap_or(destination);
-        host.split(':').next().unwrap_or(host).to_string()
-    });
+    let base = requested
+        .map(str::to_string)
+        .unwrap_or_else(|| destination_host(destination).to_string());
     let free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
     if free(&base) {
         return base;
@@ -220,6 +227,13 @@ pub fn connection_name(requested: Option<&str>, destination: &str, taken: &[&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_is_what_ssh_connects_to() {
+        assert_eq!(destination_host("root@devbox-ada-code"), "devbox-ada-code");
+        assert_eq!(destination_host("box:2222"), "box");
+        assert_eq!(destination_host("box"), "box");
+    }
 
     #[test]
     fn names_come_from_the_host_and_stay_unique() {
@@ -247,9 +261,16 @@ mod tests {
                 install::build_script(okena_core::machines::DEFAULT_REPO_URL, "abc1234"),
             ),
             ("build-tip", install::build_script("x", "")),
-            ("start", run::start_script(false, false)),
-            ("start-systemd", run::start_script(true, true)),
-            ("run.sh", run::run_sh(44100)),
+            ("start", run::start_script(false, false, install::OWN_BIN)),
+            (
+                "start-systemd",
+                run::start_script(true, true, install::OWN_BIN),
+            ),
+            (
+                "start-system",
+                run::start_script(false, true, "/usr/local/bin"),
+            ),
+            ("run.sh", run::run_sh(44100, install::OWN_BIN)),
         ];
         for (name, script) in scripts {
             let mut child = std::process::Command::new("sh")

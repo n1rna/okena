@@ -11,7 +11,7 @@ use crate::Cancel;
 use gpui::prelude::*;
 use gpui::*;
 use okena_core::api::ActionRequest;
-use okena_core::machines::{JoinState, JoinStepState, MachineJob};
+use okena_core::machines::{JoinState, JoinStepState, MachineJob, MachineReach};
 use okena_remote_client::RemoteConnectionManager;
 use okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
 use okena_ui::button::{button, button_primary};
@@ -19,6 +19,7 @@ use okena_ui::input::{input_container, labeled_input};
 use okena_ui::modal::{modal_backdrop, modal_content, modal_header};
 use okena_ui::simple_input::{SimpleInput, SimpleInputState};
 use okena_ui::theme::theme;
+use okena_ui::toggle::{Segment, segmented_control};
 use okena_ui::tokens::{ui_text_md, ui_text_ms, ui_text_sm};
 use std::time::Duration;
 
@@ -30,6 +31,9 @@ pub struct MachineJoinDialog {
     focus_handle: FocusHandle,
     destination_input: Entity<SimpleInputState>,
     name_input: Entity<SimpleInputState>,
+    /// Reach the daemon at the box's own address (a box on a tailnet), not
+    /// through an SSH tunnel.
+    direct: bool,
     initial_focus_done: bool,
     stage: Stage,
     /// Steps whose log is open. A running or failed step opens by itself.
@@ -71,6 +75,7 @@ impl MachineJoinDialog {
             focus_handle: cx.focus_handle(),
             destination_input,
             name_input,
+            direct: false,
             initial_focus_done: false,
             stage: Stage::Form { error: None },
             expanded: Default::default(),
@@ -108,6 +113,7 @@ impl MachineJoinDialog {
                 destination,
                 name: (!name.is_empty()).then_some(name),
                 repo_url: None,
+                reach: self.direct.then_some(MachineReach::Direct),
             },
             cx,
         );
@@ -315,13 +321,51 @@ impl Render for MachineJoinDialog {
                         ),
                     )
                     .child(
+                        labeled_input("Reach:", &t).child(segmented_control(
+                            "machine-join-reach",
+                            &[
+                                Segment {
+                                    id: "tunnel".into(),
+                                    label: "SSH tunnel",
+                                    selected: !self.direct,
+                                    disabled: false,
+                                    tooltip: None,
+                                },
+                                Segment {
+                                    id: "direct".into(),
+                                    label: "Directly (tailnet)",
+                                    selected: self.direct,
+                                    disabled: false,
+                                    tooltip: Some(
+                                        "The daemon at the box's own name, for a box on your \
+                                         tailnet such as a cmd-twr devbox"
+                                            .into(),
+                                    ),
+                                },
+                            ],
+                            &t,
+                            cx,
+                            {
+                                let this = cx.entity().downgrade();
+                                move |i, _, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.direct = i == 1;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        )),
+                    )
+                    .child(
                         div()
                             .text_size(ui_text_sm(cx))
                             .text_color(rgb(t.text_muted))
                             .child(
-                                "okena connects with your SSH keys, builds and runs its daemon \
-                                 on the box (a Linux machine), and keeps an SSH tunnel to it. \
-                                 The first build takes several minutes.",
+                                "okena connects with your SSH keys and runs its daemon on the \
+                                 box (a Linux machine): the one already running there when the \
+                                 box has okena installed (a cmd-twr devbox), else a build, which \
+                                 takes several minutes the first time. For a cmd-twr devbox, \
+                                 join root@devbox-<name>-code directly.",
                             ),
                     )
                     .children(error.map(|e| {

@@ -4,6 +4,10 @@
 //! repository at that commit, builds `okena-daemon` and the headless `okena`
 //! CLI in release mode, and installs both into `~/.okena/bin/` with the
 //! commit beside them (`okena.commit`), which the next probe reads.
+//!
+//! An install the system made (an image's `/usr/local/bin`, as on a cmd-twr
+//! devbox) wins over all of that: okena runs it, or attaches to the daemon
+//! it already runs, and builds nothing.
 
 use super::probe::{Probe, short};
 
@@ -11,18 +15,63 @@ use super::probe::{Probe, short};
 /// checkout and `target/`).
 pub const BUILD_FREE_KIB: u64 = 6 * 1024 * 1024;
 
-/// What the install step does.
+/// What the install and run steps do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
+    /// okena is installed by the system in `bin`, and its daemon already
+    /// answers on `port`: nothing to install or start.
+    Attach {
+        bin: String,
+        port: u16,
+        version: Option<String>,
+    },
+    /// okena is installed by the system in `bin` but not running: start it.
+    System {
+        bin: String,
+        version: Option<String>,
+    },
     /// The box already runs this commit.
     Reuse { commit: String },
     /// Build from source. `reason` says why the install there is not kept.
     Build { reason: String },
 }
 
-/// Keep the install, or build? `local` is the commit this daemon was built
-/// from; empty when unknown, which never matches.
+impl Plan {
+    /// The directory the box's `okena-daemon` and `okena` are in, as a
+    /// script writes it inside double quotes.
+    pub fn bin(&self) -> &str {
+        match self {
+            Plan::Attach { bin, .. } | Plan::System { bin, .. } => bin,
+            Plan::Reuse { .. } | Plan::Build { .. } => OWN_BIN,
+        }
+    }
+}
+
+/// Where okena installs what it builds, for a script.
+pub const OWN_BIN: &str = "$HOME/.okena/bin";
+
+/// Attach, start the system's install, keep okena's own, or build? `local`
+/// is the commit this daemon was built from; empty when unknown, which never
+/// matches.
 pub fn plan(probe: &Probe, local: &str) -> Plan {
+    if let Some(bin) = &probe.system_bin {
+        return match probe.running_port {
+            Some(port) => Plan::Attach {
+                bin: bin.clone(),
+                port,
+                version: probe.running_version.clone(),
+            },
+            None => Plan::System {
+                bin: bin.clone(),
+                version: probe.system_version.clone(),
+            },
+        };
+    }
+    own_plan(probe, local)
+}
+
+/// Keep okena's own install in `~/.okena/bin`, or build?
+fn own_plan(probe: &Probe, local: &str) -> Plan {
     if !probe.installed {
         return Plan::Build {
             reason: "okena is not installed there".into(),
@@ -270,6 +319,56 @@ mod tests {
             plan(&installed(Some(LOCAL)), ""),
             Plan::Build { .. }
         ));
+    }
+
+    fn system(running: Option<u16>) -> Probe {
+        Probe {
+            system_bin: Some("/usr/local/bin".into()),
+            system_version: Some("0.5.0".into()),
+            running_port: running,
+            running_version: running.map(|_| "0.5.0".into()),
+            ..Probe::default()
+        }
+    }
+
+    #[test]
+    fn a_running_daemon_from_the_system_is_attached_to() {
+        let plan = plan(&system(Some(44100)), LOCAL);
+        assert_eq!(
+            plan,
+            Plan::Attach {
+                bin: "/usr/local/bin".into(),
+                port: 44100,
+                version: Some("0.5.0".into())
+            }
+        );
+        assert_eq!(plan.bin(), "/usr/local/bin");
+    }
+
+    #[test]
+    fn a_system_install_not_running_is_started_not_rebuilt() {
+        // Even beside an own install of another commit.
+        let mut p = system(None);
+        p.installed = true;
+        p.installed_commit = Some("0123456aaaa".into());
+        assert_eq!(
+            plan(&p, LOCAL),
+            Plan::System {
+                bin: "/usr/local/bin".into(),
+                version: Some("0.5.0".into())
+            }
+        );
+    }
+
+    #[test]
+    fn a_running_daemon_of_its_own_install_is_still_upgraded() {
+        // okena's own install of another commit, running: rebuilt and
+        // restarted as before, not attached to.
+        let mut p = installed(Some("0123456aaaa"));
+        p.running_port = Some(44100);
+        let plan = plan(&p, LOCAL);
+        assert!(matches!(plan, Plan::Build { .. }));
+        assert_eq!(plan.bin(), OWN_BIN);
     }
 
     fn bare(distro: &str, root: bool) -> Probe {

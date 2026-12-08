@@ -637,6 +637,10 @@ pub enum MachineCmd {
         /// `settings.machines.repo_url`, else okena's own)
         #[arg(long)]
         repo_url: Option<String>,
+        /// Reach the daemon at the box's own host, without a tunnel: for a
+        /// box on a tailnet, such as a cmd-twr devbox (`root@devbox-<name>-code`)
+        #[arg(long)]
+        direct: bool,
         /// Print the final job as JSON instead of progress lines
         #[arg(long)]
         json: bool,

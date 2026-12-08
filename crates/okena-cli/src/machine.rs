@@ -25,12 +25,14 @@ pub fn cli_join(
     destination: &str,
     name: Option<String>,
     repo_url: Option<String>,
+    direct: bool,
     json: bool,
 ) -> i32 {
     let reply = match action(&ActionRequest::MachineJoin {
         destination: destination.to_string(),
         name,
         repo_url,
+        reach: direct.then_some(okena_core::machines::MachineReach::Direct),
     }) {
         Ok(r) => r,
         Err(e) => return fail(e),

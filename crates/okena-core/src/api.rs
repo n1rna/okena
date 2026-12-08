@@ -3185,7 +3185,11 @@ pub enum ActionRequest {
     /// keep an install of the same commit), run it, tunnel to it and pair.
     /// `destination` is what `ssh` takes (`user@host` or a config alias);
     /// `name` names the connection (default: the host); `repo_url` is the
-    /// repository built from (default: `settings.machines.repo_url`).
+    /// repository built from (default: `settings.machines.repo_url`);
+    /// `reach` is how the desktop reaches the daemon there (default: a
+    /// tunnel; `direct` for a box on a tailnet, at its host and the daemon's
+    /// port). An okena the system installed there (a cmd-twr devbox image)
+    /// is used, or its running daemon attached to, and nothing is built.
     /// Replies `{"job": id}` at once; follow it with `MachineJoinStatus`.
     /// See `docs/reference/remote.md` § Machines over SSH.
     MachineJoin {
@@ -3194,6 +3198,8 @@ pub enum ActionRequest {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reach: Option<crate::machines::MachineReach>,
     },
     /// A join's steps, their state and log lines
     /// ([`crate::machines::MachineJob`]).

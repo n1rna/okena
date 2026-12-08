@@ -30,6 +30,8 @@ pub struct Request {
     pub destination: String,
     pub name: Option<String>,
     pub repo_url: String,
+    /// How the desktop reaches the box's daemon once joined.
+    pub reach: MachineReach,
 }
 
 pub type Job = Arc<Mutex<MachineJob>>;
@@ -158,13 +160,24 @@ async fn steps(request: &Request, job: &Job) -> StepResult<()> {
     // 2. Install.
     let id = JoinStepId::Install;
     set(job, id, JoinStepState::Running, None);
-    let built = match install::plan(&probe, LOCAL_COMMIT) {
+    let plan = install::plan(&probe, LOCAL_COMMIT);
+    let built = match &plan {
+        Plan::Attach { bin, version, .. } | Plan::System { bin, version } => {
+            let version = version.as_deref().unwrap_or("of an unknown version");
+            set(
+                job,
+                id,
+                JoinStepState::Done,
+                Some(format!("kept the system's okena {version} in {bin}")),
+            );
+            false
+        }
         Plan::Reuse { commit } => {
             set(
                 job,
                 id,
                 JoinStepState::Done,
-                Some(format!("kept the install of {}", short(&commit))),
+                Some(format!("kept the install of {}", short(commit))),
             );
             false
         }
@@ -200,29 +213,40 @@ async fn steps(request: &Request, job: &Job) -> StepResult<()> {
         }
     };
 
-    // 3. Run.
+    // 3. Run: a daemon the system already runs is left as it is.
     let id = JoinStepId::Run;
     set(job, id, JoinStepState::Running, None);
-    let out = stream(
-        &destination,
-        run::start_script(built, probe.systemd_user),
-        RUN_TIMEOUT,
-        sink(job, id),
-    )
-    .await
-    .map_err(at(id))?;
-    let remote_port = run::parse_port(&out).ok_or_else(|| {
-        (
+    let remote_port = if let Plan::Attach { port, .. } = plan {
+        set(
+            job,
             id,
-            "the daemon started but did not say its port".to_string(),
+            JoinStepState::Done,
+            Some(format!("the daemon already runs on port {port} there")),
+        );
+        port
+    } else {
+        let out = stream(
+            &destination,
+            run::start_script(built, probe.systemd_user, plan.bin()),
+            RUN_TIMEOUT,
+            sink(job, id),
         )
-    })?;
-    set(
-        job,
-        id,
-        JoinStepState::Done,
-        Some(format!("daemon on 127.0.0.1:{remote_port} there")),
-    );
+        .await
+        .map_err(at(id))?;
+        let port = run::parse_port(&out).ok_or_else(|| {
+            (
+                id,
+                "the daemon started but did not say its port".to_string(),
+            )
+        })?;
+        set(
+            job,
+            id,
+            JoinStepState::Done,
+            Some(format!("daemon on 127.0.0.1:{port} there")),
+        );
+        port
+    };
 
     // 4. Reach: save the connection (no token yet) so the tunnel is kept,
     // and wait for it.
@@ -231,7 +255,8 @@ async fn steps(request: &Request, job: &Job) -> StepResult<()> {
     let config = blocking({
         let destination = destination.clone();
         let name = request.name.clone();
-        move || save_connection(&destination, name.as_deref(), remote_port)
+        let reach = request.reach;
+        move || save_connection(&destination, name.as_deref(), remote_port, reach)
     })
     .await
     .map_err(at(id))?;
@@ -295,7 +320,8 @@ async fn steps(request: &Request, job: &Job) -> StepResult<()> {
     blocking({
         let destination = destination.clone();
         let config = config.clone();
-        move || pair(&destination, &config)
+        let bin = plan.bin().to_string();
+        move || pair(&destination, &bin, &config)
     })
     .await
     .map_err(at(id))?;
@@ -339,50 +365,95 @@ fn save_connection(
     destination: &str,
     name: Option<&str>,
     remote_port: u16,
+    reach: MachineReach,
 ) -> Result<RemoteConnectionConfig, String> {
     let mut saved = None;
-    let local_port = super::tunnel::free_local_port()?;
+    // Direct: the box itself, by the host `ssh` was given. A tunnel: its
+    // near end on this machine.
+    let (host, port) = match reach {
+        MachineReach::Direct => (
+            super::destination_host(destination).to_string(),
+            remote_port,
+        ),
+        MachineReach::Tunnel => ("127.0.0.1".to_string(), super::tunnel::free_local_port()?),
+    };
     okena_workspace::settings::update_remote_connections(|conns| {
-        let existing = conns
-            .iter()
-            .position(|c| c.ssh.as_ref().is_some_and(|s| s.destination == destination));
-        let config = match existing {
-            Some(i) => {
-                let c = &mut conns[i];
-                if let Some(name) = name {
-                    c.name = name.to_string();
-                }
-                if let Some(ssh) = c.ssh.as_mut() {
-                    ssh.remote_port = remote_port;
-                }
-                c.clone()
-            }
-            None => {
-                let taken: Vec<&str> = conns.iter().map(|c| c.name.as_str()).collect();
-                let config = RemoteConnectionConfig {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    name: super::connection_name(name, destination, &taken),
-                    host: "127.0.0.1".into(),
-                    port: local_port,
-                    saved_token: None,
-                    token_obtained_at: None,
-                    tls: false,
-                    pinned_cert_sha256: None,
-                    local_endpoint: None,
-                    ssh: Some(SshMachine {
-                        destination: destination.to_string(),
-                        remote_port,
-                        reach: MachineReach::Tunnel,
-                    }),
-                };
-                conns.push(config.clone());
-                config
-            }
-        };
-        saved = Some(config);
+        saved = Some(upsert(
+            conns,
+            destination,
+            name,
+            SshMachine {
+                destination: destination.to_string(),
+                remote_port,
+                reach,
+            },
+            &host,
+            port,
+        ));
     })
     .map_err(|e| format!("could not save the connection: {e}"))?;
     saved.ok_or_else(|| "could not save the connection".into())
+}
+
+/// The connection for the machine `ssh` describes, updated in `conns` or
+/// added to it. `host:port` is where it is reached.
+///
+/// The connection joined from `ssh.destination` before is kept, with its id
+/// and name; so is, when reached directly, one added by hand for the same
+/// `host:port` (a devbox paired before it was joined), which becomes the
+/// machine. A tunnel kept keeps its local port.
+fn upsert(
+    conns: &mut Vec<RemoteConnectionConfig>,
+    destination: &str,
+    name: Option<&str>,
+    ssh: SshMachine,
+    host: &str,
+    port: u16,
+) -> RemoteConnectionConfig {
+    let direct = ssh.reach == MachineReach::Direct;
+    let existing = conns
+        .iter()
+        .position(|c| c.ssh.as_ref().is_some_and(|s| s.destination == destination))
+        .or_else(|| {
+            conns.iter().position(|c| {
+                direct && c.ssh.is_none() && c.host.eq_ignore_ascii_case(host) && c.port == port
+            })
+        });
+    match existing {
+        Some(i) => {
+            let c = &mut conns[i];
+            if let Some(name) = name {
+                c.name = name.to_string();
+            }
+            let tunnel_kept = c
+                .ssh
+                .as_ref()
+                .is_some_and(|s| s.reach == MachineReach::Tunnel && !direct);
+            if !tunnel_kept {
+                c.host = host.to_string();
+                c.port = port;
+            }
+            c.ssh = Some(ssh);
+            c.clone()
+        }
+        None => {
+            let taken: Vec<&str> = conns.iter().map(|c| c.name.as_str()).collect();
+            let config = RemoteConnectionConfig {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: super::connection_name(name, destination, &taken),
+                host: host.to_string(),
+                port,
+                saved_token: None,
+                token_obtained_at: None,
+                tls: false,
+                pinned_cert_sha256: None,
+                local_endpoint: None,
+                ssh: Some(ssh),
+            };
+            conns.push(config.clone());
+            config
+        }
+    }
 }
 
 /// The version the daemon behind `config` reports.
@@ -405,12 +476,13 @@ fn health(config: &RemoteConnectionConfig) -> Result<String, String> {
         .to_string())
 }
 
-/// Get a pairing code from the box's `okena` CLI, exchange it for a token
-/// the way the pair dialog does, and save the token on the connection.
-fn pair(destination: &str, config: &RemoteConnectionConfig) -> Result<(), String> {
+/// Get a pairing code from the box's `okena` CLI (in `bin`), exchange it
+/// for a token the way the pair dialog does, and save the token on the
+/// connection.
+fn pair(destination: &str, bin: &str, config: &RemoteConnectionConfig) -> Result<(), String> {
     let out = ssh::run_quiet(
         destination,
-        "\"$HOME/.okena/bin/okena\" pair 2>/dev/null\n",
+        &format!("\"{bin}/okena\" pair 2>/dev/null\n"),
         PAIR_TIMEOUT,
     )?;
     let code = out
@@ -489,5 +561,104 @@ impl Probe {
         } else {
             &self.distro_name
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine(destination: &str, reach: MachineReach) -> SshMachine {
+        SshMachine {
+            destination: destination.into(),
+            remote_port: 44100,
+            reach,
+        }
+    }
+
+    fn by_hand(name: &str, host: &str, port: u16) -> RemoteConnectionConfig {
+        RemoteConnectionConfig {
+            id: format!("{name}-id"),
+            name: name.into(),
+            host: host.into(),
+            port,
+            saved_token: Some("t".into()),
+            token_obtained_at: Some(1),
+            tls: false,
+            pinned_cert_sha256: None,
+            local_endpoint: None,
+            ssh: None,
+        }
+    }
+
+    #[test]
+    fn a_direct_join_adopts_the_devbox_paired_by_hand() {
+        let mut conns = vec![by_hand("devbox-ada", "devbox-ada-code", 44100)];
+        let c = upsert(
+            &mut conns,
+            "root@devbox-ada-code",
+            None,
+            machine("root@devbox-ada-code", MachineReach::Direct),
+            "devbox-ada-code",
+            44100,
+        );
+        assert_eq!(conns.len(), 1);
+        assert_eq!(
+            (c.id.as_str(), c.name.as_str()),
+            ("devbox-ada-id", "devbox-ada")
+        );
+        assert_eq!(c.ssh.unwrap().destination, "root@devbox-ada-code");
+    }
+
+    #[test]
+    fn a_tunnel_join_leaves_connections_added_by_hand_alone() {
+        let mut conns = vec![by_hand("devbox-ada", "devbox-ada-code", 44100)];
+        let c = upsert(
+            &mut conns,
+            "root@devbox-ada-code",
+            None,
+            machine("root@devbox-ada-code", MachineReach::Tunnel),
+            "127.0.0.1",
+            50001,
+        );
+        assert_eq!(conns.len(), 2);
+        assert_eq!(c.name, "devbox-ada-code");
+        assert_eq!((c.host.as_str(), c.port), ("127.0.0.1", 50001));
+    }
+
+    #[test]
+    fn joining_again_keeps_a_tunnel_port_and_moves_to_direct() {
+        let mut conns = Vec::new();
+        upsert(
+            &mut conns,
+            "dev@box",
+            None,
+            machine("dev@box", MachineReach::Tunnel),
+            "127.0.0.1",
+            50001,
+        );
+        let again = upsert(
+            &mut conns,
+            "dev@box",
+            None,
+            machine("dev@box", MachineReach::Tunnel),
+            "127.0.0.1",
+            50002,
+        );
+        assert_eq!(again.port, 50001);
+        let direct = upsert(
+            &mut conns,
+            "dev@box",
+            Some("lab"),
+            machine("dev@box", MachineReach::Direct),
+            "box",
+            44100,
+        );
+        assert_eq!(conns.len(), 1);
+        assert_eq!(
+            (direct.host.as_str(), direct.port, direct.name.as_str()),
+            ("box", 44100, "lab")
+        );
+        assert_eq!(direct.ssh.unwrap().reach, MachineReach::Direct);
     }
 }
