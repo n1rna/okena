@@ -51,6 +51,12 @@ shown verbatim.
   parent's card as one line (state dot, ticket key, name, state; its last
   status on hover) on a thin guide line, in the parent's project section. A
   fold row under the parent counts them and hides them.
+  While the grid shows the Agents overview, every card and sub-agent line
+  has a tick box: ticked means the session has a column in the overview. A row
+  above the list counts them ("In overview: 4 of 9") and ticks All or None.
+  The boxes read and write the window's hidden set, the same one a column's
+  hide button writes, so the choice is per window and survives a restart. They
+  are gone while one session is focused or a harness view covers the grid.
 - **Sidebar → AGENTS** — a flat, cross-project list of every pane in the
   active space that reports a status and belongs to no agent session (a
   `claude` started by hand in a project); sessions have their own cards in
