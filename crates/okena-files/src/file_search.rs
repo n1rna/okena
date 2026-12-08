@@ -46,6 +46,74 @@ struct FileSearchMemory {
 
 impl Global for FileSearchMemory {}
 
+/// How a [`JumpTarget`]'s tag is coloured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JumpTone {
+    #[default]
+    Normal,
+    /// It is waiting on the user.
+    Attention,
+    /// History: closed, or nothing running.
+    Muted,
+}
+
+/// Somewhere the dialog can take you that is not a file of this project: an
+/// agent session. The host supplies them and acts on the one picked; the
+/// dialog only filters and lists them, above the files.
+#[derive(Clone, Debug, Default)]
+pub struct JumpTarget {
+    /// Handed back in [`FileSearchDialogEvent::JumpSelected`].
+    pub id: String,
+    pub title: String,
+    /// The second line: what it is about and where it works.
+    pub detail: String,
+    /// A short word at the right edge, such as the agent's state.
+    pub tag: String,
+    pub tone: JumpTone,
+    /// Everything a query is matched against, beyond the title and detail.
+    pub keywords: String,
+}
+
+impl JumpTarget {
+    /// How well `words` (lowercase) match, or `None` when one of them is
+    /// nowhere in the target. Plain substrings, not fuzzy: a target sits
+    /// above every file, so it must not turn up for a query that merely
+    /// shares its letters. A title match ranks above one in the rest.
+    fn score(&self, words: &[&str]) -> Option<u32> {
+        let title = self.title.to_lowercase();
+        let rest = format!("{} {} {}", self.detail, self.keywords, self.tag).to_lowercase();
+        let mut score = 0;
+        for word in words {
+            if title.contains(word) {
+                score += 2;
+            } else if rest.contains(word) {
+                score += 1;
+            } else {
+                return None;
+            }
+        }
+        Some(score)
+    }
+}
+
+/// The targets matching `query`, best first, as indices into `targets`.
+/// Nothing for an empty query: the dialog opens as a file list.
+fn filter_jumps(targets: &[JumpTarget], query: &str) -> Vec<usize> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(usize, u32)> = targets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, target)| target.score(&words).map(|score| (i, score)))
+        .collect();
+    // Stable: equal scores keep the host's order.
+    scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    scored.into_iter().map(|(i, _)| i).collect()
+}
+
 /// File search dialog for finding files in a project
 pub struct FileSearchDialog {
     focus_handle: FocusHandle,
@@ -54,6 +122,10 @@ pub struct FileSearchDialog {
     fs: std::sync::Arc<dyn crate::project_fs::ProjectFs>,
     files: Vec<FileEntry>,
     filtered_files: Vec<(usize, Vec<usize>)>,
+    /// Non-file destinations and the ones matching the query. Listed above
+    /// the files, so `selected_index` counts them first.
+    jump_targets: Vec<JumpTarget>,
+    filtered_jumps: Vec<usize>,
     selected_index: usize,
     project_name: String,
     config: ListOverlayConfig,
@@ -127,7 +199,7 @@ impl FileSearchDialog {
                     Ok(files) => {
                         this.files = files;
                         this.filter_files(cx);
-                        if restored_index < this.filtered_files.len() {
+                        if restored_index < this.row_count() {
                             this.selected_index = restored_index;
                         }
                     }
@@ -145,6 +217,8 @@ impl FileSearchDialog {
             fs,
             files: Vec::new(),
             filtered_files: vec![],
+            jump_targets: Vec::new(),
+            filtered_jumps: Vec::new(),
             selected_index: 0,
             project_name,
             config,
@@ -154,6 +228,25 @@ impl FileSearchDialog {
             loading: true,
             error_message: None,
         }
+    }
+
+    /// Offer `targets` beside the files: a query that matches one lists it
+    /// above the files, and picking it emits
+    /// [`FileSearchDialogEvent::JumpSelected`].
+    pub fn with_jump_targets(mut self, targets: Vec<JumpTarget>, cx: &mut Context<Self>) -> Self {
+        if !targets.is_empty() {
+            self.search_input.update(cx, |input, _| {
+                input.set_placeholder("Type to search files and agents...");
+            });
+        }
+        self.jump_targets = targets;
+        self.filter_files(cx);
+        self
+    }
+
+    /// Rows in the list: matching targets, then matching files.
+    fn row_count(&self) -> usize {
+        self.filtered_jumps.len() + self.filtered_files.len()
     }
 
     /// Scan files in the project directory using the `ignore` crate.
@@ -229,7 +322,15 @@ impl FileSearchDialog {
 
     /// Open the currently selected file.
     fn open_selected(&self, cx: &mut Context<Self>) {
-        if let Some(&(file_index, _)) = self.filtered_files.get(self.selected_index) {
+        if let Some(&jump) = self.filtered_jumps.get(self.selected_index) {
+            self.save_memory(cx);
+            cx.emit(FileSearchDialogEvent::JumpSelected(
+                self.jump_targets[jump].id.clone(),
+            ));
+            return;
+        }
+        let file_row = self.selected_index - self.filtered_jumps.len();
+        if let Some(&(file_index, _)) = self.filtered_files.get(file_row) {
             let file = &self.files[file_index];
             self.save_memory(cx);
             cx.emit(FileSearchDialogEvent::FileSelected(
@@ -243,9 +344,10 @@ impl FileSearchDialog {
     }
 
     fn select_next(&mut self) -> bool {
+        let rows = self.row_count();
         crate::list_overlay::select_next(
             &mut self.selected_index,
-            self.filtered_files.len(),
+            rows,
             &self.scroll_handle,
         )
     }
@@ -253,6 +355,7 @@ impl FileSearchDialog {
     /// Filter files based on the search query using fuzzy matching with scoring.
     fn filter_files(&mut self, cx: &Context<Self>) {
         let query = self.search_input.read(cx).value().to_lowercase();
+        self.filtered_jumps = filter_jumps(&self.jump_targets, &query);
 
         if query.is_empty() {
             self.filtered_files = (0..self.files.len()).map(|i| (i, vec![])).collect();
@@ -365,6 +468,76 @@ impl FileSearchDialog {
             .collect();
 
         StyledText::new(text.to_string()).with_highlights(highlights)
+    }
+
+    /// Render a jump target's row: the same two lines as a file's, so the
+    /// list stays uniform.
+    fn render_jump_row(&self, row: usize, target: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let target = &self.jump_targets[target];
+        let tag_color = match target.tone {
+            JumpTone::Normal => t.text_secondary,
+            JumpTone::Attention => t.warning,
+            JumpTone::Muted => t.text_muted,
+        };
+        selectable_list_item(
+            ElementId::Name(format!("jump-{row}").into()),
+            row == self.selected_index,
+            &t,
+        )
+        .w_full()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _window, cx| {
+                this.selected_index = row;
+                this.open_selected(cx);
+            }),
+        )
+        .gap(px(8.0))
+        .child(
+            svg()
+                .path("icons/bot.svg")
+                .flex_shrink_0()
+                .size(px(14.0))
+                .text_color(rgb(t.border_active)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_size(ui_text(13.0, cx))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_primary))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(target.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_muted))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(if target.detail.is_empty() {
+                            "\u{00A0}".to_string()
+                        } else {
+                            target.detail.clone()
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(tag_color))
+                .child(format!("agent · {}", target.tag)),
+        )
+        .into_any_element()
     }
 
     /// Render a single file row.
@@ -503,6 +676,8 @@ impl FileSearchDialog {
 pub enum FileSearchDialogEvent {
     /// Dialog was closed without selection.
     Close,
+    /// A [`JumpTarget`] was picked. Carries its id.
+    JumpSelected(String),
     /// A file was selected. Carries the project-relative path so callers don't
     /// need to know about absolute path semantics (which differ between local
     /// and remote projects).
@@ -574,17 +749,19 @@ impl Render for FileSearchDialog {
                         cx,
                     ))
                     .child(self.render_filter_bar(cx))
-                    .child(if self.loading {
+                    .child(if self.row_count() == 0 && self.loading {
                         div()
                             .flex_1()
                             .child(empty_state("Loading files…", &t, cx))
                             .into_any_element()
-                    } else if let Some(error) = &self.error_message {
+                    } else if let Some(error) =
+                        self.error_message.as_ref().filter(|_| self.row_count() == 0)
+                    {
                         div()
                             .flex_1()
                             .child(empty_state(error, &t, cx))
                             .into_any_element()
-                    } else if self.filtered_files.is_empty() {
+                    } else if self.row_count() == 0 {
                         div()
                             .flex_1()
                             .child(empty_state(
@@ -599,13 +776,20 @@ impl Render for FileSearchDialog {
                             .into_any_element()
                     } else {
                         let filtered = self.filtered_files.clone();
+                        let jumps = self.filtered_jumps.clone();
+                        let rows = self.row_count();
                         let view = cx.entity().clone();
-                        uniform_list("file-list", filtered.len(), move |range, _window, cx| {
+                        uniform_list("file-list", rows, move |range, _window, cx| {
                             view.update(cx, |this, cx| {
                                 range
-                                    .map(|i| {
-                                        let (file_index, positions) = &filtered[i];
-                                        this.render_file_row(i, *file_index, positions, cx)
+                                    .map(|i| match jumps.get(i) {
+                                        Some(&target) => this.render_jump_row(i, target, cx),
+                                        None => {
+                                            let (file_index, positions) =
+                                                &filtered[i - jumps.len()];
+                                            this.render_file_row(i, *file_index, positions, cx)
+                                                .into_any_element()
+                                        }
                                     })
                                     .collect()
                             })
@@ -634,7 +818,15 @@ impl Render for FileSearchDialog {
                                 div()
                                     .text_size(ui_text_sm(cx))
                                     .text_color(rgb(t.text_muted))
-                                    .child(format!("{} files", self.files.len())),
+                                    .child(if self.jump_targets.is_empty() {
+                                        format!("{} files", self.files.len())
+                                    } else {
+                                        format!(
+                                            "{} files · {} agents",
+                                            self.files.len(),
+                                            self.jump_targets.len()
+                                        )
+                                    }),
                             ),
                     )
                     // Filter popover backdrop + overlay (at modal level, like settings dropdowns)
@@ -679,5 +871,59 @@ impl Render for FileSearchDialog {
 impl Focusable for FileSearchDialog {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::{JumpTarget, filter_jumps};
+
+    fn target(id: &str, title: &str, detail: &str, keywords: &str) -> JumpTarget {
+        JumpTarget {
+            id: id.into(),
+            title: title.into(),
+            detail: detail.into(),
+            keywords: keywords.into(),
+            ..Default::default()
+        }
+    }
+
+    fn ids(targets: &[JumpTarget], query: &str) -> Vec<String> {
+        filter_jumps(targets, query)
+            .into_iter()
+            .map(|i| targets[i].id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_query_lists_no_targets() {
+        let targets = [target("a", "Fix login", "", "")];
+        assert!(ids(&targets, "").is_empty());
+        assert!(ids(&targets, "   ").is_empty());
+    }
+
+    #[test]
+    fn title_description_and_project_are_all_searched() {
+        let targets = [
+            target("a", "Fix login", "tokens expire too early", "okena"),
+            target("b", "Web agents", "port the sidebar", "nance web"),
+        ];
+        assert_eq!(ids(&targets, "LOGIN"), ["a"]);
+        assert_eq!(ids(&targets, "sidebar"), ["b"]);
+        assert_eq!(ids(&targets, "okena"), ["a"]);
+        // Every word has to be somewhere; they need not be together.
+        assert_eq!(ids(&targets, "web nance"), ["b"]);
+        assert!(ids(&targets, "web okena").is_empty());
+    }
+
+    #[test]
+    fn letters_in_order_are_not_a_match_and_titles_rank_first() {
+        let targets = [
+            target("a", "Billing", "mentions the web client", ""),
+            target("b", "Web client", "", ""),
+        ];
+        // "wbc" would fuzzy-match "Web client"; a target must contain it.
+        assert!(ids(&targets, "wbc").is_empty());
+        assert_eq!(ids(&targets, "web"), ["b", "a"]);
     }
 }

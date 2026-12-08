@@ -2340,8 +2340,11 @@ impl OverlayManager {
     pub fn show_file_search(&mut self, context: ProjectInspectorContext, cx: &mut Context<Self>) {
         let context_for_viewer = context.clone();
         let settings = crate::settings::settings(cx).file_finder.clone();
+        // The finder also lists the agent sessions, so a query can land on one.
+        let agents = crate::views::agent_jump::agent_jump_targets(self.workspace.read(cx));
         let dialog = cx.new(|cx| {
             FileSearchDialog::new(context.file_scope.project_fs, settings.show_ignored, cx)
+                .with_jump_targets(agents, cx)
         });
 
         cx.subscribe(
@@ -2354,6 +2357,13 @@ impl OverlayManager {
                     let relative_path = relative_path.clone();
                     this.close_modal_from(emitter.entity_id(), cx);
                     this.show_file_viewer(context_for_viewer.clone(), relative_path, cx);
+                }
+                FileSearchDialogEvent::JumpSelected(project_id) => {
+                    let project_id = project_id.clone();
+                    this.close_modal_from(emitter.entity_id(), cx);
+                    // A harness view over the grid would hide where this went.
+                    okena_workspace::harness_state::set_active_harness(this.window_id, None, cx);
+                    cx.emit(OverlayManagerEvent::FocusProject(project_id));
                 }
                 FileSearchDialogEvent::FiltersChanged { show_ignored } => {
                     let show_ignored = *show_ignored;

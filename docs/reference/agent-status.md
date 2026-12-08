@@ -57,6 +57,11 @@ shown verbatim.
   The boxes read and write the window's hidden set, the same one a column's
   hide button writes, so the choice is per window and survives a restart. They
   are gone while one session is focused or a harness view covers the grid.
+- **File finder (`Cmd+P`)** — also lists the active space's agent sessions,
+  live then closed, most recently active first. Typing filters them by name,
+  ticket keys and titles, goal, last reported status and project names; a
+  match sits above the files with its state at the right, and picking it
+  focuses the session (`views/agent_jump.rs`). An empty query lists files only.
 - **Sidebar → AGENTS** — a flat, cross-project list of every pane in the
   active space that reports a status and belongs to no agent session (a
   `claude` started by hand in a project); sessions have their own cards in

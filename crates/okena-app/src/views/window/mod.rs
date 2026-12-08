@@ -3,6 +3,7 @@ mod grid_layout;
 mod handlers;
 mod overview_bar;
 mod overview_filter;
+pub(crate) use overview_filter::state_label as overview_filter_state_label;
 mod harness_columns;
 mod pane_switcher;
 mod render;
