@@ -31,6 +31,17 @@ pub fn canonical(p: &Path) -> PathBuf {
     }
 }
 
+/// `base` joined with a `/`-separated relative path one component at a time.
+///
+/// A configured `root: docs/knowledge` joined whole comes out as
+/// `C:\repo\docs/knowledge` on Windows; a path built that way never equals the
+/// same folder built any other way, and it shows mixed separators.
+pub fn join_relative(base: &Path, rel: &str) -> PathBuf {
+    rel.split(|c| c == '/' || std::path::is_separator(c))
+        .filter(|part| !part.is_empty() && *part != ".")
+        .fold(base.to_path_buf(), |path, part| path.join(part))
+}
+
 fn strip_verbatim(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\")

@@ -79,7 +79,7 @@ pub fn project_root(
     if escapes {
         return Err(outside());
     }
-    let dir = repo.join(rel);
+    let dir = okena_core::fs::join_relative(repo, rel);
     if !dir.is_dir() {
         return Ok(None);
     }

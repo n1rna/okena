@@ -159,8 +159,14 @@ fn find_manifests(base: &Path, root: &Path, depth: usize, found: &mut Vec<String
             continue;
         }
         if path.join(crate::manifest::MANIFEST_FILE).is_file() {
+            // `/` on every platform: the folder is typed back in, and inside a
+            // repository it is a repository path.
             if let Ok(relative) = path.strip_prefix(base) {
-                found.push(relative.to_string_lossy().into_owned());
+                let parts: Vec<_> = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect();
+                found.push(parts.join("/"));
             }
         } else {
             find_manifests(base, &path, depth + 1, found);
