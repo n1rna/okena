@@ -576,11 +576,36 @@ async fn fetch_state(
     Ok((state, body.len()))
 }
 
+/// Largest WebSocket message accepted from a daemon. tungstenite's default of
+/// 16 MiB turns one oversized push into an endless reconnect loop: the message
+/// is sent again on every connect and refused again. The limit matches the
+/// state's, since a push is at most a slice of it.
+const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    config.max_message_size = Some(MAX_WS_MESSAGE_BYTES);
+    config.max_frame_size = Some(MAX_WS_MESSAGE_BYTES);
+    config
+}
+
 /// Largest decompressed state accepted: well above a workspace of hundreds of
 /// projects, low enough that a corrupt or hostile body cannot exhaust memory.
 const MAX_STATE_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 fn parse_state_body(body: &[u8], gzipped: bool, max_json: u64) -> Result<StateResponse, String> {
+    let mut state = decode_state_body(body, gzipped, max_json)?;
+    // The daemon sends a repository's open-PR list on one project only.
+    okena_core::api::resolve_repo_pull_requests(
+        state
+            .projects
+            .iter_mut()
+            .filter_map(|p| Some((p.id.as_str(), p.git_status.as_mut()?))),
+    );
+    Ok(state)
+}
+
+fn decode_state_body(body: &[u8], gzipped: bool, max_json: u64) -> Result<StateResponse, String> {
     if gzipped {
         let mut json = Vec::new();
         let decoder = flate2::read::GzDecoder::new(body);
@@ -874,7 +899,12 @@ async fn dial_tcp_ws(
         observed.clone(),
     );
     let (ws, _response) =
-        tokio_tungstenite::client_async_tls_with_config(config.ws_url(), stream, None, connector)
+        tokio_tungstenite::client_async_tls_with_config(
+            config.ws_url(),
+            stream,
+            Some(ws_config()),
+            connector,
+        )
             .await
             .map_err(|e| SessionError::Transient(format!("WebSocket connect failed: {e}")))?;
     Ok((ws, peer))
@@ -1827,8 +1857,12 @@ impl<H: ConnectionHandler> RemoteClient<H> {
                     let stream = tokio::net::UnixStream::connect(path).await.map_err(|e| {
                         SessionError::Transient(format!("Unix socket connect failed: {}", e))
                     })?;
-                    tokio_tungstenite::client_async("ws://okena.local/v1/stream", stream)
-                        .await
+                    tokio_tungstenite::client_async_with_config(
+                        "ws://okena.local/v1/stream",
+                        stream,
+                        Some(ws_config()),
+                    )
+                    .await
                         .map_err(|e| {
                             SessionError::Transient(format!("WebSocket connect failed: {}", e))
                         })
@@ -2517,12 +2551,15 @@ impl<H: ConnectionHandler> RemoteClient<H> {
                                 }
                                 "git_status_changed" => {
                                     if let Some(projects) = value.get("projects")
-                                        && let Ok(statuses) = serde_json::from_value::<
+                                        && let Ok(mut statuses) = serde_json::from_value::<
                                             HashMap<String, okena_core::api::ApiGitStatus>,
                                         >(
                                             projects.clone()
                                         )
                                     {
+                                        okena_core::api::resolve_repo_pull_requests(
+                                            statuses.iter_mut().map(|(id, s)| (id.as_str(), s)),
+                                        );
                                         let _ = event_tx_clone
                                             .send(ConnectionEvent::GitStatusChanged {
                                                 connection_id: config_id.clone(),
