@@ -5,12 +5,14 @@
 //! terminals.
 
 use super::model::{compact_links, pr_caption};
-use super::{ProjectInfo, ProjectInfoKind, ProjectInfoPanel};
+use super::{PrChecks, ProjectInfo, ProjectInfoKind, ProjectInfoPanel};
 use crate::theme::theme;
 use crate::ui::tokens::ui_text_ms;
 use crate::views::agent_session::AgentSessionInfo;
 use crate::views::components::WorktreeSummary;
-use crate::views::components::asset_row::{ci_checks_chip, readiness_chips};
+use crate::views::components::asset_row::{
+    ChecksOnDemand, checks_left_out, ci_checks_chip_with, readiness_chips,
+};
 use crate::views::components::worktree_card::{chip, ci_chip_style, pr_chip_style};
 use gpui::prelude::*;
 use gpui::*;
@@ -412,16 +414,39 @@ impl ProjectInfoPanel {
     /// card's chips, with who opened it and where it merges. The title line
     /// opens it on GitHub; the chips below keep their own clicks, so the CI
     /// chip still opens its checks.
-    fn render_pull_request(&self, pr: &RepoPullRequest, cx: &App) -> AnyElement {
+    fn render_pull_request(&self, pr: &RepoPullRequest, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let (color, label) = pr_chip_style(pr.pr.number, &pr.pr.state, &t);
         let mut chips = vec![chip(label, color, cx)];
         chips.extend(readiness_chips(&pr.pr, cx));
-        if let Some(summary) = pr.ci.clone() {
-            chips.push(ci_checks_chip(
+        if let Some(mut summary) = pr.ci.clone() {
+            // The list brings counts; the checks are read when the chip
+            // opens. A daemon that predates that sends them with the list.
+            let number = pr.pr.number;
+            let (checks, on_open) = if checks_left_out(&summary) {
+                let checks = match self.pr_checks.get(&number) {
+                    Some(PrChecks::Loaded(loaded)) => {
+                        summary.checks = loaded.clone();
+                        ChecksOnDemand::Held
+                    }
+                    Some(PrChecks::Failed) => ChecksOnDemand::Failed,
+                    Some(PrChecks::Loading) | None => ChecksOnDemand::Loading,
+                };
+                let panel = cx.entity().downgrade();
+                let on_open: std::rc::Rc<dyn Fn(&mut Window, &mut App)> =
+                    std::rc::Rc::new(move |_window, cx| {
+                        let _ = panel.update(cx, |panel, cx| panel.read_pr_checks(number, cx));
+                    });
+                (checks, Some(on_open))
+            } else {
+                (ChecksOnDemand::Held, None)
+            };
+            chips.push(ci_checks_chip_with(
                 SharedString::from(format!("project-info-pr-ci-{}", pr.pr.url)),
                 summary,
                 Some(pr.pr.clone()),
+                checks,
+                on_open,
                 cx,
             ));
         }

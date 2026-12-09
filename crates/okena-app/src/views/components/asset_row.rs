@@ -235,6 +235,36 @@ pub fn ci_checks_chip(
     pr: Option<PrInfo>,
     cx: &App,
 ) -> AnyElement {
+    ci_checks_chip_with(id, summary, pr, ChecksOnDemand::Held, None, cx)
+}
+
+/// Where the checks a [`ci_checks_chip_with`] lists stand, for a rollup that
+/// arrived as counts only and reads its checks when opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChecksOnDemand {
+    /// `summary.checks` is what there is to show.
+    Held,
+    /// Asked for, not answered yet.
+    Loading,
+    /// The read failed; opening the chip again retries.
+    Failed,
+}
+
+/// Whether a CI rollup came without its checks: it counts some and lists none.
+pub fn checks_left_out(summary: &okena_core::api::CiCheckSummary) -> bool {
+    summary.checks.is_empty() && summary.total > 0
+}
+
+/// [`ci_checks_chip`] for a rollup whose checks may still be on their way:
+/// `on_open` runs each time the list opens, to read them.
+pub fn ci_checks_chip_with(
+    id: SharedString,
+    summary: okena_core::api::CiCheckSummary,
+    pr: Option<PrInfo>,
+    checks: ChecksOnDemand,
+    on_open: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     let (color, label) = ci_chip_style(
         &summary.status,
@@ -243,7 +273,7 @@ pub fn ci_checks_chip(
         summary.pending,
         &t,
     );
-    Popover::new(id)
+    let mut popover = Popover::new(id)
         .trigger(CiTrigger {
             label,
             color,
@@ -251,13 +281,35 @@ pub fn ci_checks_chip(
         })
         .content(move |_, _window, cx| {
             let t = theme(cx);
-            v_flex()
+            let frame = v_flex()
                 .w(px(360.0))
                 .max_h(px(420.0))
-                .child(render_ci_checks_header(&summary, pr.as_ref(), &t, cx))
-                .child(render_ci_checks_list(&summary, &t, cx))
-        })
-        .into_any_element()
+                .child(render_ci_checks_header(&summary, pr.as_ref(), &t, cx));
+            let note = match checks {
+                ChecksOnDemand::Held => None,
+                ChecksOnDemand::Loading => Some("Loading checks…"),
+                ChecksOnDemand::Failed => Some("Could not load the checks."),
+            };
+            match note {
+                Some(note) => frame.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(12.0))
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_muted))
+                        .child(note),
+                ),
+                None => frame.child(render_ci_checks_list(&summary, &t, cx)),
+            }
+        });
+    if let Some(on_open) = on_open {
+        popover = popover.on_open_change(move |open, window, cx| {
+            if *open {
+                on_open(window, cx);
+            }
+        });
+    }
+    popover.into_any_element()
 }
 
 /// A stable id fragment for one row, for element ids and the CI popover.

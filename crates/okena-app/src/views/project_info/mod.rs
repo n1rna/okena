@@ -27,6 +27,7 @@ use okena_core::library::LibraryOrigins;
 use okena_core::project_map::{ProjectLinks, ProjectMapReport};
 use okena_terminal::TerminalsRegistry;
 use okena_ui::chip_search::{ChipGroup, ChipItem, ChipSearch, ChipSearchEvent};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// How often an open panel re-reads its project's map. A scan writes the
@@ -77,7 +78,17 @@ pub struct ProjectInfoPanel {
     /// The Library's origins: which stores the project follows, and which
     /// origin a picked file opens in.
     origins: Option<LibraryOrigins>,
+    /// The checks of listed pull requests, by number: read when a PR's CI
+    /// chip opens, since the list itself brings only counts.
+    pr_checks: HashMap<u32, PrChecks>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// One listed pull request's checks, as far as they have been read.
+pub(super) enum PrChecks {
+    Loading,
+    Loaded(Vec<okena_core::api::CiCheck>),
+    Failed,
 }
 
 impl ProjectInfoPanel {
@@ -131,6 +142,7 @@ impl ProjectInfoPanel {
             context_items: Vec::new(),
             context_reading: false,
             origins: None,
+            pr_checks: HashMap::new(),
             _subscriptions: subscriptions,
         };
         panel.refresh_map(cx);
@@ -385,6 +397,55 @@ impl ProjectInfoPanel {
         self.request_broker.update(cx, |broker, cx| {
             broker.push_workbench_request(request, cx);
         });
+    }
+
+    /// Read one listed pull request's checks from the daemon: its CI chip
+    /// just opened. Checks already shown stay up while the read runs, so a
+    /// second look refreshes them without a flash of "Loading".
+    pub(super) fn read_pr_checks(&mut self, number: u32, cx: &mut Context<Self>) {
+        match self.pr_checks.get(&number) {
+            Some(PrChecks::Loading) => return,
+            Some(PrChecks::Loaded(_)) => {}
+            Some(PrChecks::Failed) | None => {
+                self.pr_checks.insert(number, PrChecks::Loading);
+                cx.notify();
+            }
+        }
+        let client = self.client.clone();
+        let project_id = self.daemon_project_id();
+        cx.spawn(async move |this, cx| {
+            let result = crate::blocking::unblock(move || {
+                client
+                    .post_action(ActionRequest::GitPrChecks { project_id, number })
+                    .and_then(|value| {
+                        serde_json::from_value::<Option<okena_core::api::CiCheckSummary>>(
+                            value.unwrap_or_default(),
+                        )
+                        .map_err(|e| e.to_string())
+                    })
+            })
+            .await;
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let read = match result {
+                        Ok(summary) => {
+                            PrChecks::Loaded(summary.map(|s| s.checks).unwrap_or_default())
+                        }
+                        Err(e) => {
+                            log::warn!("[project-info] could not read the checks of #{number}: {e}");
+                            // Checks read earlier are better than none.
+                            if matches!(this.pr_checks.get(&number), Some(PrChecks::Loaded(_))) {
+                                return;
+                            }
+                            PrChecks::Failed
+                        }
+                    };
+                    this.pr_checks.insert(number, read);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     /// Read the project's map from the daemon, which reads the checkout — so a
