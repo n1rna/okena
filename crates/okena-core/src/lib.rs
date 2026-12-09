@@ -40,6 +40,7 @@ pub mod selection;
 pub mod send_payload;
 pub mod session_assets;
 pub mod setup;
+pub mod setup_file;
 pub mod shell;
 pub mod soft_close;
 pub mod spaces;
