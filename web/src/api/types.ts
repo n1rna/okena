@@ -110,6 +110,8 @@ export interface ApiProject {
   /** A closed session whose working directory is gone: it cannot be reopened. */
   cwd_missing?: boolean;
   is_creating?: boolean;
+  /** The last progress line of the clone or checkout that is creating it, e.g. `Receiving objects: 42%`. */
+  creating_progress?: string | null;
   is_closing?: boolean;
 }
 
@@ -678,7 +680,58 @@ export type ActionRequest =
   | { action: "loop_set"; project_id: string; goal: string | null }
   | { action: "orchestrator_open" }
   | { action: "list_actions" }
-  | { action: "invoke_action"; action_name: string; window?: string | null };
+  | { action: "invoke_action"; action_name: string; window?: string | null }
+  // Setup (docs/reference/devbox.md § Setup checklist)
+  | { action: "machine_setup_status" }
+  | { action: "task_connections" }
+  | { action: "task_connection_add"; kind: string; name: string }
+  /** `provider` is a connection id. Replies `{status, task_count}`. */
+  | { action: "tasks_connect_api_key"; provider: string; api_key: string; organization_url?: string }
+  /** An empty `value` removes the secret. Replies which secrets are set, never their values. */
+  | { action: "automations_set_secret"; name: "slack_bot_token"; value: string }
+  | { action: "automations_integrations" };
+
+// ── Setup checklist (okena-core setup.rs) ──────────────────────────────────
+
+// serde(rename_all = "snake_case")
+export type SetupState = "done" | "todo" | "error" | "optional";
+
+/** `github`, `git_identity`, `agent`, `projects`, `tasks`, `slack`, `automations`, `cmd_twr`. */
+export interface SetupRow {
+  id: string;
+  title: string;
+  state: SetupState;
+  /** One line of what was found. Never a secret's value. */
+  detail?: string;
+  /** The one thing to do next; empty when the row is done. */
+  hint?: string;
+}
+
+/** The reply of `machine_setup_status`: the rows in checklist order. */
+export interface SetupStatus {
+  rows: SetupRow[];
+}
+
+/** One saved task-tracker login (okena-core connections.rs). `task_connections` replies a list. */
+export interface ApiTaskConnection {
+  id: string;
+  /** A provider id such as `linear`. */
+  kind: string;
+  name: string;
+}
+
+export interface ApiIntegrationCheck {
+  ok: boolean;
+  detail: string;
+}
+
+/** The reply of `automations_integrations`. */
+export interface ApiAutomationsIntegrations {
+  github: ApiIntegrationCheck;
+  linear: ApiIntegrationCheck;
+  slack: ApiIntegrationCheck;
+  secrets: Record<string, boolean>;
+}
 
 // ── Claude remote (okena-core claude_remote.rs) ────────────────────────────
 
