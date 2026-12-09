@@ -251,6 +251,7 @@ pub fn build_state_response(
         state_version,
         supports_start_page: true,
         supports_command_tabs: true,
+        supports_git_status_deltas: true,
         projects,
         focused_project_id,
         fullscreen_terminal: fullscreen,

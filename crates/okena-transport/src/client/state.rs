@@ -174,6 +174,7 @@ mod tests {
             state_version: 1,
             supports_start_page: false,
             supports_command_tabs: false,
+            supports_git_status_deltas: false,
             projects,
             focused_project_id: None,
             fullscreen_terminal: None,

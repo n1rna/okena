@@ -67,6 +67,11 @@ pub struct StateResponse {
     /// Whether this daemon supports running a command in a new tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_command_tabs: bool,
+    /// Whether this daemon sends git status as deltas to a stream that asks
+    /// with `set_git_status_deltas`, and answers `git_pr_checks`. A client
+    /// asks only when this is set, so an older daemon never sees the message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_git_status_deltas: bool,
     pub projects: Vec<ApiProject>,
     pub focused_project_id: Option<String>,
     pub fullscreen_terminal: Option<ApiFullscreen>,
@@ -474,7 +479,10 @@ pub struct RepoPullRequest {
     /// daemon that does not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_repo: Option<String>,
-    /// CI rollup of its head commit, with each check.
+    /// CI rollup of its head commit. A client that asked for git status
+    /// deltas gets the counts and status only (`checks` empty) and reads the
+    /// checks with [`ActionRequest::GitPrChecks`] when it shows them; any
+    /// other client gets each check here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<CiCheckSummary>,
 }
@@ -488,7 +496,7 @@ pub struct ApiWorktreeEntry {
     pub is_main: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiGitStatus {
     pub branch: Option<String>,
     pub lines_added: usize,
@@ -586,6 +594,72 @@ pub fn resolve_repo_pull_requests<'a>(statuses: impl IntoIterator<Item = (&'a st
         {
             status.repo_pull_requests = lists.get(&from).cloned();
         }
+    }
+}
+
+/// Drop each check from the CI rollups of every repository pull request list,
+/// keeping the counts and status: what a client that reads checks on demand
+/// ([`ActionRequest::GitPrChecks`]) is sent. A project's own `ci_checks`
+/// keeps its checks.
+pub fn strip_repo_pr_check_details<'a>(statuses: impl IntoIterator<Item = &'a mut ApiGitStatus>) {
+    for status in statuses {
+        for pr in status.repo_pull_requests.iter_mut().flatten() {
+            if let Some(ci) = pr.ci.as_mut() {
+                ci.checks = Vec::new();
+            }
+        }
+    }
+}
+
+/// What changed between the git statuses a client was last sent and the
+/// current ones, both as they go over the wire (after
+/// [`share_repo_pull_requests`]): the projects whose status differs or is new,
+/// and the ids that are gone.
+///
+/// A project that points at another's pull request list
+/// (`repo_pull_requests_from`) is compared by that pointer, so a list that
+/// changes re-sends its carrier alone, and a list that moves to another
+/// carrier re-sends every project whose pointer moved with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitStatusDelta {
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub changed: std::collections::HashMap<String, ApiGitStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+impl GitStatusDelta {
+    pub fn between(
+        sent: &std::collections::HashMap<String, ApiGitStatus>,
+        current: &std::collections::HashMap<String, ApiGitStatus>,
+    ) -> Self {
+        let changed = current
+            .iter()
+            .filter(|(id, status)| sent.get(*id) != Some(status))
+            .map(|(id, status)| (id.clone(), status.clone()))
+            .collect();
+        let mut removed: Vec<String> = sent
+            .keys()
+            .filter(|id| !current.contains_key(*id))
+            .cloned()
+            .collect();
+        removed.sort();
+        Self { changed, removed }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.removed.is_empty()
+    }
+
+    /// Apply to the statuses as they came over the wire, pointers unresolved:
+    /// [`resolve_repo_pull_requests`] is run on a copy afterwards, so a later
+    /// delta that changes only a carrier still reaches the projects pointing
+    /// at it.
+    pub fn apply_to(self, statuses: &mut std::collections::HashMap<String, ApiGitStatus>) {
+        for id in &self.removed {
+            statuses.remove(id);
+        }
+        statuses.extend(self.changed);
     }
 }
 
@@ -1531,6 +1605,15 @@ pub enum ActionRequest {
     },
     GitStatus {
         project_id: String,
+    },
+    /// The checks of one open pull request in the project's repository: what
+    /// a repository list's CI rollup leaves out for a client that asked for
+    /// git status deltas. Replies a `CiCheckSummary`, or `null` for a pull
+    /// request without checks. Answered from the poller's last list when it
+    /// holds the pull request, else fetched.
+    GitPrChecks {
+        project_id: String,
+        number: u32,
     },
     GitDiffSummary {
         project_id: String,
@@ -3507,6 +3590,150 @@ mod tests {
         );
     }
 
+    fn shared(statuses: &[(&str, ApiGitStatus)]) -> std::collections::HashMap<String, ApiGitStatus> {
+        let mut statuses: std::collections::HashMap<String, ApiGitStatus> = statuses
+            .iter()
+            .map(|(id, status)| (id.to_string(), status.clone()))
+            .collect();
+        share_repo_pull_requests(&mut statuses);
+        statuses
+    }
+
+    fn resolved(
+        mut statuses: std::collections::HashMap<String, ApiGitStatus>,
+    ) -> std::collections::HashMap<String, ApiGitStatus> {
+        resolve_repo_pull_requests(statuses.iter_mut().map(|(id, s)| (id.as_str(), s)));
+        statuses
+    }
+
+    #[test]
+    fn a_delta_holds_the_changed_and_the_removed_and_nothing_else() {
+        let sent = shared(&[
+            ("a", status_with_prs(&[1])),
+            ("b", status_with_prs(&[1])),
+            ("c", ApiGitStatus::default()),
+            ("d", ApiGitStatus::default()),
+        ]);
+        assert!(GitStatusDelta::between(&sent, &sent).is_empty(), "unchanged");
+
+        let mut c = ApiGitStatus::default();
+        c.lines_added = 4;
+        let current = shared(&[
+            ("a", status_with_prs(&[1])),
+            ("b", status_with_prs(&[1])),
+            ("c", c),
+            ("e", ApiGitStatus::default()),
+        ]);
+        let delta = GitStatusDelta::between(&sent, &current);
+        let mut changed: Vec<&str> = delta.changed.keys().map(String::as_str).collect();
+        changed.sort();
+        assert_eq!(changed, ["c", "e"], "the changed one and the new one");
+        assert_eq!(delta.removed, ["d"]);
+
+        // Through JSON, onto what the client holds.
+        let json = serde_json::to_string(&delta).unwrap();
+        let mut held = sent.clone();
+        serde_json::from_str::<GitStatusDelta>(&json).unwrap().apply_to(&mut held);
+        assert_eq!(held, current);
+        // An empty delta reads back from an empty object.
+        assert!(serde_json::from_str::<GitStatusDelta>("{}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_delta_follows_a_list_to_its_new_carrier() {
+        let sent = shared(&[
+            ("a", status_with_prs(&[1])),
+            ("b", status_with_prs(&[1])),
+            ("c", status_with_prs(&[1])),
+        ]);
+
+        // The list changes: the carrier alone is re-sent.
+        let current = shared(&[
+            ("a", status_with_prs(&[1, 2])),
+            ("b", status_with_prs(&[1, 2])),
+            ("c", status_with_prs(&[1, 2])),
+        ]);
+        let delta = GitStatusDelta::between(&sent, &current);
+        assert_eq!(delta.changed.keys().collect::<Vec<_>>(), ["a"]);
+        let mut held = sent.clone();
+        delta.apply_to(&mut held);
+        assert_eq!(resolved(held.clone())["c"].repo_pull_requests, status_with_prs(&[1, 2]).repo_pull_requests);
+
+        // The carrier goes: the next one carries, the rest are re-pointed.
+        let current = shared(&[
+            ("b", status_with_prs(&[1, 2])),
+            ("c", status_with_prs(&[1, 2])),
+        ]);
+        let delta = GitStatusDelta::between(&held, &current);
+        let mut changed: Vec<&str> = delta.changed.keys().map(String::as_str).collect();
+        changed.sort();
+        assert_eq!(changed, ["b", "c"]);
+        assert_eq!(delta.removed, ["a"]);
+        delta.apply_to(&mut held);
+        let view = resolved(held);
+        assert_eq!(view["b"].repo_pull_requests, status_with_prs(&[1, 2]).repo_pull_requests);
+        assert_eq!(view["c"].repo_pull_requests, status_with_prs(&[1, 2]).repo_pull_requests);
+
+        // The carrier stops showing the list (another branch's repository,
+        // say): the pointers move even though their projects did not change.
+        let sent = shared(&[("a", status_with_prs(&[1])), ("b", status_with_prs(&[1]))]);
+        let current = shared(&[("a", ApiGitStatus::default()), ("b", status_with_prs(&[1]))]);
+        let delta = GitStatusDelta::between(&sent, &current);
+        assert_eq!(delta.changed.len(), 2, "the old carrier and the new one");
+    }
+
+    #[test]
+    fn listed_prs_lose_their_checks_and_keep_their_counts() {
+        let check = CiCheck {
+            name: "test".into(),
+            workflow: None,
+            status: CiStatus::Success,
+            is_skipped: false,
+            link: None,
+            description: None,
+            elapsed_ms: 5,
+        };
+        let summary = CiCheckSummary {
+            status: CiStatus::Success,
+            passed: 1,
+            failed: 0,
+            pending: 0,
+            total: 1,
+            checks: vec![check],
+        };
+        let mut status = status_with_prs(&[1]);
+        status.ci_checks = Some(summary.clone());
+        status.repo_pull_requests.as_mut().unwrap()[0].ci = Some(summary.clone());
+
+        strip_repo_pr_check_details([&mut status]);
+        let listed = status.repo_pull_requests.as_ref().unwrap()[0].ci.as_ref().unwrap();
+        assert!(listed.checks.is_empty());
+        assert_eq!((listed.passed, listed.total, &listed.status), (1, 1, &CiStatus::Success));
+        assert_eq!(status.ci_checks, Some(summary), "a project's own checks are whole");
+    }
+
+    #[test]
+    fn a_state_from_a_daemon_without_deltas_says_so_by_saying_nothing() {
+        let state: StateResponse = serde_json::from_value(serde_json::json!({
+            "state_version": 1, "projects": [],
+            "focused_project_id": null, "fullscreen_terminal": null,
+        }))
+        .unwrap();
+        assert!(!state.supports_git_status_deltas);
+    }
+
+    #[test]
+    fn git_pr_checks_is_asked_by_project_and_number() {
+        let action: ActionRequest = serde_json::from_value(serde_json::json!({
+            "action": "git_pr_checks", "project_id": "p1", "number": 12,
+        }))
+        .unwrap();
+        assert!(matches!(
+            action,
+            ActionRequest::GitPrChecks { ref project_id, number: 12 } if project_id == "p1"
+        ));
+    }
+
     #[test]
     fn a_pointer_at_a_missing_project_leaves_no_list() {
         let mut status = ApiGitStatus::default();
@@ -3636,6 +3863,7 @@ mod tests {
             state_version: 42,
             supports_start_page: false,
             supports_command_tabs: false,
+            supports_git_status_deltas: false,
             projects: vec![ApiProject {
                 space_id: crate::spaces::default_space_id(),
                 id: "p1".into(),

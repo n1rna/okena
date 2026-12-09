@@ -3487,6 +3487,7 @@ mod workspace_tests {
                 state_version: 1,
                 supports_start_page: false,
                 supports_command_tabs: false,
+                supports_git_status_deltas: false,
                 projects: vec![ApiProject {
                     space_id: okena_core::spaces::default_space_id(),
                     task_ref: None,
@@ -5366,6 +5367,7 @@ mod gpui_tests {
                 state_version: 1,
                 supports_start_page: false,
                 supports_command_tabs: false,
+                supports_git_status_deltas: false,
                 projects: projects
                     .iter()
                     .map(|(id, layout)| ApiProject {
