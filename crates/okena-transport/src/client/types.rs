@@ -44,6 +44,9 @@ pub enum WsClientMessage {
     SetWindows { windows: Vec<ApiWindow> },
     /// Whether the server should push `system_stats_changed` to this client.
     SetSystemStats { enabled: bool },
+    /// Ask the server for git status as deltas; its answer is a whole map to
+    /// build on. Sent by the session itself.
+    SetGitStatusDeltas,
     /// Application-level keepalive (`{"type":"ping"}`); the server answers
     /// `pong`. Sent by the session itself to detect dead connections.
     Ping,
