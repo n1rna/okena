@@ -99,7 +99,8 @@ impl Config {
         self.token.is_some()
     }
 
-    #[cfg(test)]
+    /// Only the Unix-only secret sync test uses it.
+    #[cfg(all(test, unix))]
     pub(crate) fn without_token(mut config: Self) -> Self {
         config.token = None;
         config
