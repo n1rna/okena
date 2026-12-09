@@ -104,6 +104,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: MachineCmd,
     },
+    /// Setting up the daemon's machine: what is done and what is left
+    Setup {
+        #[command(subcommand)]
+        cmd: SetupCmd,
+    },
     /// The AI proxy's Claude account pool
     Ai {
         #[command(subcommand)]
@@ -668,6 +673,22 @@ pub enum MachineCmd {
     Rm {
         /// Its name or connection id
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SetupCmd {
+    /// The setup checklist of the daemon's machine: GitHub, git identity,
+    /// the agent CLI, projects, the task tracker, Slack, automations, and a
+    /// cmd-twr config to import when the box has one
+    ///
+    /// One tab-separated line per row: id, state (`done`, `todo`, `error`
+    /// or `optional`), what was found, and the one thing to do next. Exits 0
+    /// when no row is `todo` or `error`, else 1.
+    Status {
+        /// Output the daemon's reply as JSON instead
+        #[arg(long)]
+        json: bool,
     },
 }
 

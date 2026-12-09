@@ -20,6 +20,9 @@ use the `setup-okena` skill instead; `okena skill install` installs both.
 - `okena term ls [project]` — terminals as `id<TAB>name<TAB>project`.
 - `okena usage` — Claude Code / Codex rate-limit usage on the daemon's machine
   (`provider<TAB>status<TAB>window<TAB>percent<TAB>reset_epoch`; `--json` for raw).
+- `okena setup status` — what is set up on the daemon's machine and what is left
+  (`id<TAB>done|todo|error|optional<TAB>detail<TAB>hint`; `--json`); exits 1 while a
+  row is `todo` or `error`.
 - `okena ai accounts` — AI proxy pool logins without credentials
   (`id<TAB>label<TAB>email<TAB>login_epoch<TAB>refresh_epoch<TAB>ok|expiring|rejected`; `--json`).
 
