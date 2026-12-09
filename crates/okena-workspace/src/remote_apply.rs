@@ -146,6 +146,7 @@ pub fn apply_remote_snapshot(
             if conn_id == okena_transport::LOCAL_DAEMON_CONNECTION_ID {
                 local_active_space = Some(state.active_space.clone());
             }
+            remote_sync.set_status_board(conn_id, state.status_board.clone());
             // Build the server folder lookup
             let server_folder_map: HashMap<&str, &okena_core::api::ApiFolder> =
                 state.folders.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -490,6 +491,7 @@ pub fn apply_remote_snapshot(
         });
     }
 
+    remote_sync.retain_status_boards(&active_conn_ids);
     for project_id in
         remote_sync.prune_project_state(&active_conn_ids, &synced_conn_ids, &expected_remote_ids)
     {
@@ -824,6 +826,7 @@ mod tests {
             claude_pr_links: Default::default(),
             live_terminal_ids: Vec::new(),
             terminal_attention: Default::default(),
+            status_board: None,
         }
     }
 
@@ -947,6 +950,68 @@ mod tests {
         };
         apply_remote_snapshot(&mut data, &mut rs, &[snap], WindowId::Main, DEFAULT_SPACE_ID);
         assert!(data.projects[0].status.is_none());
+    }
+
+    #[test]
+    fn each_daemons_status_board_is_kept_by_connection() {
+        let mut data = empty_data();
+        let mut rs = RemoteSyncState::new();
+        let board = |name: &str| okena_core::api::ApiStatusBoard {
+            enabled: true,
+            columns: vec![okena_core::types::BoardColumn::new("x", name)],
+            no_status_color: FolderColor::Default,
+            no_status_at: 1,
+        };
+        let snap = |id: &str, board: Option<okena_core::api::ApiStatusBoard>| {
+            let mut state = state_with(vec![api_project("a", None)], vec!["a".into()], vec![]);
+            state.status_board = board;
+            RemoteSnapshot {
+                config: config(id),
+                state: Some(state),
+            }
+        };
+
+        apply_remote_snapshot(
+            &mut data,
+            &mut rs,
+            &[snap("c1", Some(board("QA"))), snap("c2", None)],
+            WindowId::Main,
+            DEFAULT_SPACE_ID,
+        );
+        assert_eq!(rs.status_board("c1"), Some(&board("QA")));
+        assert!(
+            rs.status_board("c2").is_none(),
+            "an older daemon sends none"
+        );
+
+        // A connection that is configured but not connected keeps its last
+        // board; a newer snapshot replaces it.
+        apply_remote_snapshot(
+            &mut data,
+            &mut rs,
+            &[
+                RemoteSnapshot {
+                    config: config("c1"),
+                    state: None,
+                },
+                snap("c2", Some(board("Deployed"))),
+            ],
+            WindowId::Main,
+            DEFAULT_SPACE_ID,
+        );
+        assert_eq!(rs.status_board("c1"), Some(&board("QA")));
+        assert_eq!(rs.status_board("c2"), Some(&board("Deployed")));
+
+        // A connection that is gone takes its board with it.
+        apply_remote_snapshot(
+            &mut data,
+            &mut rs,
+            &[snap("c2", None)],
+            WindowId::Main,
+            DEFAULT_SPACE_ID,
+        );
+        assert!(rs.status_board("c1").is_none());
+        assert!(rs.status_board("c2").is_none());
     }
 
     #[test]
