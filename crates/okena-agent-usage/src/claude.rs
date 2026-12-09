@@ -128,6 +128,52 @@ fn extract_credentials(json_str: &str, now_ms: u64) -> Result<ClaudeCredentials,
 /// file first, then (macOS) the per-config-dir Keychain services. The error
 /// is a user-facing reason and never contains secret material.
 pub fn read_credentials(claude_dir: &Path) -> Result<ClaudeCredentials, String> {
+    read(claude_dir, true).map_err(|problem| problem.reason)
+}
+
+/// Whether `claude` is signed in for a config directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaudeLogin {
+    /// Credentials with a token that has not expired.
+    SignedIn { plan: Option<String> },
+    /// Credentials whose access token ran out. `claude` renews it the next
+    /// time it runs, so the login is still there.
+    Expired,
+    /// No credentials; the reason is for a person and holds no secret.
+    Missing(String),
+}
+
+/// Whether `claude` is signed in for `claude_dir`, without using the token.
+/// `keychain` off reads only the credentials file (macOS otherwise asks the
+/// Keychain too, which a test on a fixture directory must not).
+pub fn login(claude_dir: &Path, keychain: bool) -> ClaudeLogin {
+    match read(claude_dir, keychain) {
+        Ok(credentials) => ClaudeLogin::SignedIn {
+            plan: credentials.plan,
+        },
+        Err(problem) if problem.expired => ClaudeLogin::Expired,
+        Err(problem) => ClaudeLogin::Missing(problem.reason),
+    }
+}
+
+/// Why no usable credentials were read.
+struct ReadProblem {
+    /// Credentials were found, with an expired token.
+    expired: bool,
+    reason: String,
+}
+
+impl ReadProblem {
+    fn missing(reason: String) -> Self {
+        Self {
+            expired: false,
+            reason,
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn read(claude_dir: &Path, keychain: bool) -> Result<ClaudeCredentials, ReadProblem> {
     let now = now_ms();
     let mut expired = false;
 
@@ -149,7 +195,12 @@ pub fn read_credentials(claude_dir: &Path) -> Result<ClaudeCredentials, String> 
             .or_else(|_| std::env::var("LOGNAME"))
             .ok()
             .filter(|user| !user.is_empty());
-        for service in keychain_service_names(claude_dir) {
+        let services = if keychain {
+            keychain_service_names(claude_dir)
+        } else {
+            Vec::new()
+        };
+        for service in services {
             let mut command = okena_core::process::command("security");
             command.args(["find-generic-password", "-s", &service]);
             if let Some(user) = &user {
@@ -200,19 +251,22 @@ pub fn read_credentials(claude_dir: &Path) -> Result<ClaudeCredentials, String> 
     }
 
     if expired {
-        return Err("Claude token expired; run `claude` to sign in again".into());
+        return Err(ReadProblem {
+            expired: true,
+            reason: "Claude token expired; run `claude` to sign in again".into(),
+        });
     }
     #[cfg(target_os = "macos")]
     if let Some(failure) = keychain_failure {
-        return Err(format!(
+        return Err(ReadProblem::missing(format!(
             "No Claude credentials in {}; {failure}",
             claude_dir.display()
-        ));
+        )));
     }
-    Err(format!(
+    Err(ReadProblem::missing(format!(
         "No Claude credentials found for {}; sign in with `claude`",
         claude_dir.display()
-    ))
+    )))
 }
 
 /// Fetch and parse usage for the Claude account configured in `claude_dir`.
@@ -694,6 +748,30 @@ mod tests {
         assert_eq!(credentials.access_token, "test-token-abc");
         assert_eq!(credentials.plan.as_deref(), Some("max"));
         assert!(!format!("{credentials:?}").contains("test-token-abc"));
+    }
+
+    #[test]
+    fn login_tells_signed_in_expired_and_missing_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(login(dir.path(), false), ClaudeLogin::Missing(_)));
+
+        let file = dir.path().join(".credentials.json");
+        let expired = serde_json::json!({
+            "claudeAiOauth": { "accessToken": "test-token-abc", "expiresAt": 1 }
+        });
+        std::fs::write(&file, expired.to_string()).unwrap();
+        assert_eq!(login(dir.path(), false), ClaudeLogin::Expired);
+
+        let fresh = serde_json::json!({
+            "claudeAiOauth": { "accessToken": "test-token-abc", "subscriptionType": "max" }
+        });
+        std::fs::write(&file, fresh.to_string()).unwrap();
+        assert_eq!(
+            login(dir.path(), false),
+            ClaudeLogin::SignedIn {
+                plan: Some("max".into())
+            }
+        );
     }
 
     #[test]

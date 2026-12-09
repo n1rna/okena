@@ -30,8 +30,17 @@ pub fn secrets() -> Secrets {
 
 /// Whether a post would have anywhere to go.
 pub fn configured(config: &SlackConfig) -> bool {
+    has_target(config) && has_token()
+}
+
+/// Whether `config` names a channel or someone to DM.
+pub fn has_target(config: &SlackConfig) -> bool {
     !(config.channel.trim().is_empty() && config.dm_user.trim().is_empty())
-        && !secrets().slack_bot_token.trim().is_empty()
+}
+
+/// Whether the bot token secret is set.
+pub fn has_token() -> bool {
+    !secrets().slack_bot_token.trim().is_empty()
 }
 
 /// Post `text` (Slack mrkdwn) where `config` says. Best effort: the error is

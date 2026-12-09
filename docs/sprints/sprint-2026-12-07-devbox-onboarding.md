@@ -220,3 +220,29 @@ Success looks like this:
   `running_version=0.5.0`: an attach. The full join against devbox-nima is not
   witnessed yet (it waits for the devbox to run the image with okena in
   `/usr/local/bin`, and for the person's go-ahead).
+- 2026-12-09, WU3 (daemon and CLI half; the web page is a later unit).
+  `MachineSetupStatus` rows carry `title` and `hint` beside the planned
+  `{id, state, detail}`, and a fourth state, `optional`, for what okena works
+  without (tasks, Slack, automations). Rows: `github`, `git_identity`, `agent`,
+  `projects`, `tasks`, `slack`, `automations`, and `cmd_twr` only on a box with
+  a cmd-twr config. CLI: `okena setup status [--json]`, exit 1 while a row is
+  `todo` or `error`. Now in `docs/reference/devbox.md` § Setup checklist.
+- 2026-12-09, WU3. The Claude row counts an expired access token as logged in
+  (`okena_agent_usage::claude::login`): `claude` renews it when it next runs,
+  and the usage poller's "expired is missing" would turn the row to `todo` a
+  few hours after every login.
+- 2026-12-09, WU3. Found by running it on a new profile: the profile starts
+  with a project at the home directory and with `automations.enabled` and the
+  loops on, so both rows read `done` on an empty box. The `projects` row does
+  not count the home directory, and `automations` is `done` only with a job,
+  the intake or auto-approve.
+- 2026-12-09, WU3. The `cmd_twr` row stays `todo` until okena has a project
+  and a signed-in task connection, so `okena setup status` keeps exiting 1 for
+  someone who moves from cmd-twr without a task tracker. WU5's import should
+  settle what clears it (a marker that the import ran).
+- 2026-12-09, WU3. `GetSettings` did still return `saved_token`s (the ⚠ above).
+  Replies to `GetSettings` and `SetSettings` now send them as `null`, and a
+  patch's `remote_connections` is dropped, so sending redacted settings back
+  cannot clear the held tokens. No client read a token from there: the desktop
+  keeps its own connections (`replace_from_daemon`, `shared_settings_value`)
+  and `save_settings` never wrote the list from a patch.

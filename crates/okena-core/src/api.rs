@@ -3214,6 +3214,12 @@ pub enum ActionRequest {
     MachineRemove {
         name: String,
     },
+    /// What is set up on this machine and what is left: GitHub, git
+    /// identity, the agent CLI, projects, the task tracker, Slack,
+    /// automations, and a cmd-twr config to import when there is one.
+    /// Replies a [`crate::setup::SetupStatus`]: `{rows: [{id, title, state,
+    /// detail, hint}]}`. See `docs/reference/devbox.md` § Setup checklist.
+    MachineSetupStatus,
 }
 
 impl ActionRequest {

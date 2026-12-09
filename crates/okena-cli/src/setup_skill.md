@@ -39,10 +39,22 @@ On the laptop, ask for the box's SSH destination. A cmd-twr devbox is
 `root@devbox-<name>-code` over Tailscale SSH. The desktop's CLI on macOS is
 `/Applications/Okena.app/Contents/MacOS/okena` when `okena` is not on `PATH`.
 
-Then read the box: `uname -sm`, `okena-daemon --version`, `okena health --port`,
+Then read the box: `uname -sm`, `okena-daemon --version`, `okena health --port`
+and which directory is the persistent disk (`/data` on a cmd-twr devbox, else
+`$HOME`). Once the daemon answers, start from its checklist:
+
+```bash
+okena setup status
+```
+
+One line per row, `id<TAB>state<TAB>detail<TAB>hint`: `github`, `git_identity`,
+`agent`, `projects`, `tasks`, `slack`, `automations`, and `cmd_twr` on a box
+that has a cmd-twr config. `done` needs nothing; `todo` and `error` are yours
+to clear, and the hint names the next step; `optional` is for the interview to
+decide. It exits 0 when no row is `todo` or `error`. Where the daemon does not
+run yet (step 2 comes first) or is too old to know the command, check by hand:
 `gh auth status`, `git config --global user.name`, whether `claude` (or the
-agent CLI they use) is installed and logged in, which directory is the
-persistent disk (`/data` on a cmd-twr devbox, else `$HOME`), and whether
+agent CLI they use) is installed and logged in, and whether
 `/data/.config/cmd-twr` exists. Tell the person what you found in a short list.
 
 ## 2. The daemon runs on the box
@@ -211,6 +223,10 @@ enabled = false`, crons). Leave everything they did not ask to move.
 2. Create one worktree and see the hook's result in it.
 3. `okena automations status` shows every job with a next run and no config
    problem.
+4. `okena setup status` exits 0. A row still `todo` or `error` is not done:
+   clear it, or hand it to the person with its hint when it needs them (a
+   login, a key). You are finished when it exits 0. The `cmd_twr` row stays
+   `todo` until okena has a project and a signed-in task connection.
 
 Finish with three short lists: what is set up, what the person still has to do
 themselves (logins, keys, a label), and what you left alone and why.
