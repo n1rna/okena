@@ -1766,7 +1766,7 @@ mod tests {
         assert!(
             step(&plan, "repositories.handbook")
                 .detail
-                .ends_with("repos/handbook")
+                .ends_with(&*Path::new("repos").join("handbook").to_string_lossy())
         );
         assert!(machine.calls().is_empty());
         assert!(!machine.home().join("repos").exists());

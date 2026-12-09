@@ -629,7 +629,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         // Canonical, so a key built from it is the key discovery builds.
-        dir.canonicalize().unwrap()
+        okena_core::fs::canonical(&dir)
     }
 
     fn write(path: &Path, content: &str) {

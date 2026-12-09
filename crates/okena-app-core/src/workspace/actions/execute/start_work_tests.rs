@@ -225,7 +225,7 @@ impl Fixture {
     fn new(repos: &[&str]) -> Self {
         let dir = tempfile::tempdir().expect("a temp dir");
         // Canonical, as git reports paths: macOS's temp dir is a symlink.
-        let root = dir.path().canonicalize().expect("canonical root").join("p");
+        let root = okena_core::fs::canonical(dir.path()).join("p");
         std::fs::create_dir_all(&root).expect("create root");
 
         let mut projects = vec![project("plain", &root)];

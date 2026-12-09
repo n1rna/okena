@@ -107,7 +107,7 @@ mod tests {
     /// A repo `app` on `main` with one commit, inside a temp dir.
     fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().canonicalize().expect("canonical").join("app");
+        let root = okena_core::fs::canonical(tmp.path()).join("app");
         std::fs::create_dir_all(&root).expect("mkdir");
         git(&root, &["init", "-q", "-b", "main"]);
         std::fs::write(root.join("f"), "x").expect("write");
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn a_push_from_an_agents_own_worktree_is_recorded_against_the_main_checkout() {
         let (tmp, root) = repo();
-        let wt = tmp.path().canonicalize().unwrap().join("app-wt");
+        let wt = okena_core::fs::canonical(tmp.path()).join("app-wt");
         git(
             &root,
             &["worktree", "add", "-q", "-b", "feat/x", wt.to_str().unwrap()],

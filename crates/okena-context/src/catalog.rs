@@ -298,7 +298,7 @@ pub(crate) mod tests {
 
     pub fn world() -> World {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = okena_core::fs::canonical(dir.path());
         let shop = base.join("shop");
         let billing = base.join("billing");
         let store = base.join("acme");
@@ -399,7 +399,7 @@ pub(crate) mod tests {
     #[test]
     fn a_freeform_folder_is_a_root_of_documents_owned_by_its_key() {
         let w = world();
-        let base = w.dir.path().canonicalize().unwrap();
+        let base = okena_core::fs::canonical(w.dir.path());
         let notes = w
             .catalog
             .roots
@@ -486,7 +486,7 @@ pub(crate) mod tests {
     #[test]
     fn scope_admits_only_files_under_chosen_roots() {
         let w = world();
-        let base = w.dir.path().canonicalize().unwrap();
+        let base = okena_core::fs::canonical(w.dir.path());
         let in_store = base.join("acme/docs/principles.md");
         let shop = ["p-shop".to_string()];
         assert!(w.catalog.in_scope(&shop, &in_store).is_some());
@@ -511,7 +511,7 @@ pub(crate) mod tests {
     #[test]
     fn a_repository_that_is_a_spec_root_exposes_only_its_specs() {
         let w = world();
-        let base = w.dir.path().canonicalize().unwrap();
+        let base = okena_core::fs::canonical(w.dir.path());
         let billing = ["p-billing".to_string()];
         // billing's OpenSpec root is the repository itself.
         let spec = base.join("billing/openspec/specs/auth/spec.md");

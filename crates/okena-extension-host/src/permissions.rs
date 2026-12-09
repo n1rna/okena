@@ -243,7 +243,13 @@ mod tests {
             Err(Denied::Refused(_))
         ), "an empty config field grants nothing");
         assert!(g.path(&format!("{repo}/x"), &json!({ "repo": repo })).is_ok());
-        assert_eq!(expand_pattern("{config.repo}/sub", &json!({ "repo": "/r" })), Some(PathBuf::from("/r/sub")));
+        // A root that is absolute on this platform: `/r` has no drive on Windows.
+        let root = dir.path().join("r");
+        let root = root.to_string_lossy();
+        assert_eq!(
+            expand_pattern("{config.repo}/sub", &json!({ "repo": root })),
+            Some(PathBuf::from(format!("{root}/sub")))
+        );
         assert_eq!(expand_pattern("relative", &json!({})), None);
     }
 }

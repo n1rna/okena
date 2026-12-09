@@ -396,6 +396,10 @@ mod tests {
     #[test]
     fn a_push_or_pr_create_is_placed_where_it_ran() {
         let cwd = "/work/session";
+        // A relative `cd` joins the platform's way, as the shell's own would.
+        let under = |rel: &str| std::path::Path::new(cwd).join(rel).to_string_lossy().into_owned();
+        let session_repo = under("repo");
+        let other = under("../other");
         for (command, expected) in [
             ("git push -u origin feat/x", Some("/work/session")),
             ("gh pr create --fill", Some("/work/session")),
@@ -404,8 +408,8 @@ mod tests {
                 "cd /work/okena-wt/feat-x && git push",
                 Some("/work/okena-wt/feat-x"),
             ),
-            ("cd repo && git add -A && git commit -m 'x; y' && git push", Some("/work/session/repo")),
-            ("git -C ../other push origin HEAD", Some("/work/session/../other")),
+            ("cd repo && git add -A && git commit -m 'x; y' && git push", Some(session_repo.as_str())),
+            ("git -C ../other push origin HEAD", Some(other.as_str())),
             ("GIT_TRACE=1 git -c core.x=1 push", Some("/work/session")),
             ("cd \"/work/with space\"; gh pr create", Some("/work/with space")),
         ] {

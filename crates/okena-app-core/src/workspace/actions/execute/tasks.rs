@@ -4439,7 +4439,7 @@ mod delete_workspace_tests {
 
     fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = okena_core::fs::canonical(dir.path());
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         git_ok(&repo, &["init", "-q", "-b", "main"]);
