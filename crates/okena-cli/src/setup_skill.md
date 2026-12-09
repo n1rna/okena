@@ -171,9 +171,13 @@ repositories already under the persistent disk, the teams their tracker shows).
    before an agent can work in it: dependencies, env files copied from the main
    checkout, ports? Which dev servers should okena run as services? Read the
    repository's README and `CLAUDE.md` first, and propose an answer.
-8. **Moving from cmd-twr** (only when `/data/.config/cmd-twr` exists). Which of
-   its automations do they want okena to take over? Whatever okena takes over
-   must be switched off there, or both will act on the same ticket or PR.
+8. **Moving from cmd-twr** (only when `/data/.config/cmd-twr` exists). Run
+   `okena import cmd-twr --dry-run` and show the plan grouped by state: what
+   will be added (projects, worktrees, conversations as closed sessions),
+   which keys will be stored (the plan names where each comes from, never
+   its value), which automations okena takes over, and what is `skipped` and
+   why. Ask whether to import it. Whatever okena takes over must later be
+   switched off there, or both will act on the same ticket or PR.
 
 Read back what you are going to do as one short list and get a yes before
 step 5.
@@ -309,10 +313,15 @@ Try it on a scratch worktree
 (`okena worktree add <project> <branch> --new-branch --wait`) and look at the
 result before leaving it.
 
-**cmd-twr.** For each automation okena now owns: back up
-`/data/.config/cmd-twr` first, then switch the cmd-twr one off in its
-Settings (auto-approve, Linear intake) and its project file (`[loops]
-enabled = false`, crons). Leave everything they did not ask to move.
+**cmd-twr.** On a yes to the import, run `okena import cmd-twr` (without
+`--disable-source`) and go through every line that is not `done`: a
+`failed` or `blocked` step is yours to clear, a `skipped` one is the
+person's to know about. Each imported conversation is a closed session:
+tell them to stop it in cmd-twr, then reopen it in okena. Then ask
+separately, and only then, whether to switch cmd-twr's automations off; on
+a yes run `okena import cmd-twr --disable-source`, which backs up
+`/data/.config/cmd-twr` first and switches off only what okena took over.
+Read them each step's undo line. Never edit cmd-twr's files by hand.
 
 ## 6. Prove it and hand over
 
@@ -324,8 +333,8 @@ enabled = false`, crons). Leave everything they did not ask to move.
    problem.
 4. `okena setup status` exits 0. A row still `todo` or `error` is not done:
    clear it, or hand it to the person with its hint when it needs them (a
-   login, a key). You are finished when it exits 0. The `cmd_twr` row stays
-   `todo` until okena has a project and a signed-in task connection.
+   login, a key). You are finished when it exits 0. The `cmd_twr` row is `done` once
+   `okena import cmd-twr` was applied with no step `failed` or `blocked`.
 
 Finish with three short lists: what is set up, what the person still has to do
 themselves (logins, keys, a label), and what you left alone and why.

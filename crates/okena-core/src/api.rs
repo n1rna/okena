@@ -3280,6 +3280,27 @@ pub enum ActionRequest {
         repo_project_id: String,
         branch: String,
     },
+    /// Take over a conversation an agent CLI had outside okena, as a closed
+    /// agent session in `root` (the directory the conversation was held in).
+    /// Nothing is started: `AgentReopen` resumes the conversation by its id,
+    /// once whatever ran it before has stopped. `task` links the session, and
+    /// a worktree among `project_ids` that has no task yet, to a task.
+    /// Refused for an agent okena cannot resume by id (anything but Claude
+    /// Code). Replies `{project_id, existing}`; `existing` when a session
+    /// already holds that conversation.
+    AgentAdoptSession {
+        name: String,
+        root: String,
+        /// The conversation's id, as the agent CLI names it (a UUID).
+        conversation: String,
+        #[serde(default)]
+        project_ids: Vec<String>,
+        /// Agent to resume with. `None` uses `settings.harness.agent_command`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<crate::tasks::TaskRef>,
+    },
 
     // ── Theme (app-scoped; handled at the remote bridge) ──────────────
     /// List built-in + custom themes, flagging the active one.
@@ -3384,6 +3405,23 @@ pub enum ActionRequest {
     /// personal replaced by a placeholder. Replies the
     /// [`crate::setup_file::SetupFile`].
     MachineSetupExport,
+    /// Bring another tool's setup on this machine into okena. `source` is
+    /// `cmd-twr`, the only one there is: its projects, worktrees, in-flight
+    /// agent conversations, credentials and automations. With `dry_run` it
+    /// only says what would happen and writes nothing. `disable_source` also
+    /// switches off, in the source, each automation whose okena counterpart
+    /// ended `done`, after backing its config up; without it those steps stay
+    /// `todo` and both tools act on the same tickets and pull requests.
+    /// Replies a [`crate::setup_file::SetupPlan`], like `MachineSetupApply`.
+    /// No reply, step or log line carries a credential's value. See
+    /// `docs/reference/devbox.md` § Import from cmd-twr.
+    MachineImport {
+        source: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        disable_source: bool,
+    },
 
     // ── Worktree setup (handled by the daemon) ──────────────────────────
     /// What a new worktree of this project's repository is set up with.

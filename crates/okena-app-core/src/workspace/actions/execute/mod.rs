@@ -9,6 +9,7 @@
 // unreachable for well-formed types, and callers cannot recover anyway.
 #![allow(clippy::expect_used)]
 
+mod adopt;
 mod briefs;
 mod context;
 mod doc_refine;
@@ -1348,9 +1349,32 @@ pub fn execute_action(
         | ActionRequest::MachineRemove { .. }
         | ActionRequest::MachineSetupStatus
         | ActionRequest::MachineSetupApply { .. }
-        | ActionRequest::MachineSetupExport => {
+        | ActionRequest::MachineSetupExport
+        | ActionRequest::MachineImport { .. } => {
             ActionResult::Err("machines are handled by the daemon".to_string())
         }
+        ActionRequest::AgentAdoptSession {
+            name,
+            root,
+            conversation,
+            project_ids,
+            agent_command,
+            task,
+        } => adopt::adopt(
+            ws,
+            window_id,
+            focus_manager,
+            adopt::Adoption {
+                name,
+                root,
+                conversation,
+                project_ids,
+                agent_command,
+                task,
+            },
+            settings,
+            cx,
+        ),
         ActionRequest::GetWorktreeSetup { .. }
         | ActionRequest::SetWorktreeSetup { .. }
         | ActionRequest::WorktreeSetupSyncSecrets { .. } => {

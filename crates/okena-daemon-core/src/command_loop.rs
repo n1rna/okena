@@ -3185,7 +3185,8 @@ pub async fn daemon_command_loop(
                 | ActionRequest::MachineRemove { .. }
                 | ActionRequest::MachineSetupStatus
                 | ActionRequest::MachineSetupApply { .. }
-                | ActionRequest::MachineSetupExport),
+                | ActionRequest::MachineSetupExport
+                | ActionRequest::MachineImport { .. }),
             ) => {
                 runtime.spawn(async move {
                     let result = crate::machines::handle(action).await;

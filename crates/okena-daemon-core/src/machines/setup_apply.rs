@@ -1230,27 +1230,37 @@ struct Daemon {
     until: Instant,
 }
 
+/// Send the daemon one of its own actions and wait for the answer. Blocking:
+/// call it from the blocking pool, never from the command loop.
+pub(super) fn act(
+    ctx: &super::Context,
+    runtime: &tokio::runtime::Handle,
+    action: ActionRequest,
+) -> Result<Option<Value>, String> {
+    let bridge = ctx.bridge.clone();
+    runtime.block_on(async move {
+        let (reply, answer) = oneshot::channel();
+        bridge
+            .send(BridgeMessage {
+                command: RemoteCommand::Action(action),
+                reply: Some(reply),
+            })
+            .await
+            .map_err(|_| "the daemon is shutting down".to_string())?;
+        match answer
+            .await
+            .map_err(|_| "no answer from the daemon".to_string())?
+        {
+            CommandResult::Ok(value) => Ok(value),
+            CommandResult::Err(e) => Err(e),
+            other => Err(format!("unexpected answer: {other:?}")),
+        }
+    })
+}
+
 impl Daemon {
     fn act(&self, action: ActionRequest) -> Result<Option<Value>, String> {
-        let bridge = self.ctx.bridge.clone();
-        self.runtime.block_on(async move {
-            let (reply, answer) = oneshot::channel();
-            bridge
-                .send(BridgeMessage {
-                    command: RemoteCommand::Action(action),
-                    reply: Some(reply),
-                })
-                .await
-                .map_err(|_| "the daemon is shutting down".to_string())?;
-            match answer
-                .await
-                .map_err(|_| "no answer from the daemon".to_string())?
-            {
-                CommandResult::Ok(value) => Ok(value),
-                CommandResult::Err(e) => Err(e),
-                other => Err(format!("unexpected answer: {other:?}")),
-            }
-        })
+        act(self.ctx, &self.runtime, action)
     }
 
     /// Wait until the project's clone ended: it is a project, or it is gone.

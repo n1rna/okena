@@ -38,6 +38,9 @@ pub enum Method {
     Post,
     /// Partial update. Azure DevOps takes work item edits as a JSON Patch.
     Patch,
+    /// cmd-twr's local API takes its settings switches as a `PUT`
+    /// (`okena import cmd-twr --disable-source`).
+    Put,
 }
 
 impl Method {
@@ -46,6 +49,7 @@ impl Method {
             Method::Get => "GET",
             Method::Post => "POST",
             Method::Patch => "PATCH",
+            Method::Put => "PUT",
         }
     }
 }
@@ -107,6 +111,10 @@ impl HttpRequest {
 
     pub fn patch(url: impl Into<String>) -> Self {
         Self::new(Method::Patch, url)
+    }
+
+    pub fn put(url: impl Into<String>) -> Self {
+        Self::new(Method::Put, url)
     }
 
     pub fn method(&self) -> Method {
@@ -227,6 +235,7 @@ impl HttpRequest {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
             Method::Patch => reqwest::Method::PATCH,
+            Method::Put => reqwest::Method::PUT,
         };
         let mut builder = client.request(method, &self.url);
         for (name, value) in &self.headers {

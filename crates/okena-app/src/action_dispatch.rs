@@ -2048,6 +2048,8 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::MachineSetupStatus
         | ActionRequest::MachineSetupApply { .. }
         | ActionRequest::MachineSetupExport
+        | ActionRequest::MachineImport { .. }
+        | ActionRequest::AgentAdoptSession { .. }
         | ActionRequest::GetWorktreeSetup { .. }
         | ActionRequest::SetWorktreeSetup { .. }
         | ActionRequest::WorktreeSetupSyncSecrets { .. }) => a,

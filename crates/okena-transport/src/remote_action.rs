@@ -99,6 +99,12 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::MachineSetupApply { .. } | ActionRequest::MachineSetupExport => {
             ActionClientKind::LongMutation
         }
+        // An import applies a setup file, then adds worktrees, checks a
+        // Linear key and calls cmd-twr's local API.
+        ActionRequest::MachineImport { .. } => ActionClientKind::LongMutation,
+        // Adopting a conversation creates a project, which runs the user's
+        // project-creation hooks.
+        ActionRequest::AgentAdoptSession { .. } => ActionClientKind::LongMutation,
         // Drafting in the Library — a spec change, a knowledge entry — creates
         // a project, which runs the user's project-creation hooks, and
         // launches an agent. Hooks are arbitrary shell with no bound, so the
