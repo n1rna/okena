@@ -89,6 +89,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::MachineJoin { .. } | ActionRequest::MachineRemove { .. } => {
             ActionClientKind::LongMutation
         }
+        // The setup checklist waits on `gh auth status`, which asks GitHub.
+        ActionRequest::MachineSetupStatus => ActionClientKind::LongMutation,
         // Drafting in the Library — a spec change, a knowledge entry — creates
         // a project, which runs the user's project-creation hooks, and
         // launches an agent. Hooks are arbitrary shell with no bound, so the

@@ -20,7 +20,7 @@ mod jobs;
 mod loops;
 pub mod my_prs;
 mod orchestrator;
-mod slack;
+pub(crate) mod slack;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};

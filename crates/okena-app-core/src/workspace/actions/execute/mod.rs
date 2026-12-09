@@ -1342,7 +1342,8 @@ pub fn execute_action(
         ActionRequest::MachineJoin { .. }
         | ActionRequest::MachineJoinStatus { .. }
         | ActionRequest::MachineList
-        | ActionRequest::MachineRemove { .. } => {
+        | ActionRequest::MachineRemove { .. }
+        | ActionRequest::MachineSetupStatus => {
             ActionResult::Err("machines are handled by the daemon".to_string())
         }
         ActionRequest::AgentHandoverAttach {

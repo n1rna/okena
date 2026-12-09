@@ -89,7 +89,7 @@ fn linear(configured: &str) -> Value {
 }
 
 fn slack_check() -> Value {
-    if slack::secrets().slack_bot_token.trim().is_empty() {
+    if !slack::has_token() {
         return json!({ "ok": false, "detail": "no bot token" });
     }
     match slack::auth_test() {

@@ -8,11 +8,15 @@
 //!
 //! Every step runs the system `ssh` on the blocking pool with a timeout.
 //! Answers the `Machine*` actions; set up by [`init`] in `daemon.rs`.
+//!
+//! [`setup`] is about this machine, not another: the checklist of what is
+//! set up on it (`MachineSetupStatus`).
 
 pub mod install;
 mod join;
 pub mod probe;
 pub mod run;
+pub mod setup;
 pub mod ssh;
 pub mod tunnel;
 
@@ -170,6 +174,7 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
             reconcile().await;
             Ok(serde_json::json!({ "removed": name }))
         }
+        ActionRequest::MachineSetupStatus => setup::handle(&ctx.workspace, &ctx.settings).await,
         _ => Err("not a machine action".into()),
     }
 }

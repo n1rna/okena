@@ -3136,13 +3136,15 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
-            // A join runs `ssh` for minutes; the rest read settings and the
-            // tunnels. All off the loop.
+            // A join runs `ssh` for minutes, the setup checklist runs `gh`
+            // and `git`; the rest read settings and the tunnels. All off the
+            // loop.
             RemoteCommand::Action(
                 action @ (ActionRequest::MachineJoin { .. }
                 | ActionRequest::MachineJoinStatus { .. }
                 | ActionRequest::MachineList
-                | ActionRequest::MachineRemove { .. }),
+                | ActionRequest::MachineRemove { .. }
+                | ActionRequest::MachineSetupStatus),
             ) => {
                 runtime.spawn(async move {
                     let result = crate::machines::handle(action).await;
