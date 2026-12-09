@@ -63,6 +63,10 @@ sysinfo = "0.33"
 dirs = "5.0"
 # `worktree.auto_track_ignore` patterns.
 globset = "0.4"
+# cmd-twr's config files, read by `machines/import_cmd_twr.rs`; a switch in
+# one is turned off with `toml_edit`, which keeps the file's comments.
+toml = "1.0"
+toml_edit = "0.25"
 
 # `geteuid` for the ownership check on the Claude remote preload directories.
 [target.'cfg(unix)'.dependencies]

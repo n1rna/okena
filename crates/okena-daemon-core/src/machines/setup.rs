@@ -103,6 +103,8 @@ pub struct Facts {
     pub automations: Automations,
     /// Set when some project's effective worktree setup names secret files.
     pub secret_files: Option<SecretFiles>,
+    /// What `okena import cmd-twr` last did, from the profile's marker.
+    pub cmd_twr_import: Option<super::import_cmd_twr::Marker>,
 }
 
 /// Whether the secret files projects name can be fetched here.
@@ -187,6 +189,8 @@ impl Facts {
                 loops: automations.loops.enabled,
             },
             secret_files: None,
+            cmd_twr_import: okena_core::profiles::try_current()
+                .and_then(|profile| super::import_cmd_twr::Marker::read(&profile.root)),
         }
     }
 }
@@ -598,6 +602,42 @@ fn cmd_twr(facts: &Facts, env: &Env) -> Option<SetupRow> {
         1 => "1 project file".to_string(),
         n => format!("{n} project files"),
     };
+    let found = format!("{files} in {}", env.cmd_twr_dir.display());
+    match &facts.cmd_twr_import {
+        // An import that left nothing failed or blocked settles the row,
+        // whatever else the machine has or lacks.
+        Some(marker) if marker.complete() => {
+            let still_on = match marker.still_on {
+                0 => String::new(),
+                1 => "; 1 cmd-twr automation is still on beside okena's (okena import cmd-twr --disable-source)".to_string(),
+                n => format!(
+                    "; {n} cmd-twr automations are still on beside okena's (okena import cmd-twr --disable-source)"
+                ),
+            };
+            return Some(row(
+                "cmd_twr",
+                SetupState::Done,
+                format!("imported {}{still_on}", marker.imported_at),
+                "",
+            ));
+        }
+        Some(marker) if !marker.imported_at.is_empty() => {
+            let left = match marker.unfinished {
+                1 => "1 step".to_string(),
+                n => format!("{n} steps"),
+            };
+            return Some(row(
+                "cmd_twr",
+                SetupState::Todo,
+                format!(
+                    "{found}; the import of {} left {left} failed or blocked",
+                    marker.imported_at
+                ),
+                "okena import cmd-twr",
+            ));
+        }
+        _ => {}
+    }
     // With projects and a task tracker here already, the move has been made
     // some other way; the import is then an offer, not a step.
     let state = if facts.projects > 0 && tasks_signed_in(facts) {
@@ -605,12 +645,7 @@ fn cmd_twr(facts: &Facts, env: &Env) -> Option<SetupRow> {
     } else {
         SetupState::Todo
     };
-    Some(row(
-        "cmd_twr",
-        state,
-        format!("{files} in {}", env.cmd_twr_dir.display()),
-        IMPORT_HINT,
-    ))
+    Some(row("cmd_twr", state, found, IMPORT_HINT))
 }
 
 /// Runs the real programs, found on `PATH` or where they are usually
@@ -1211,6 +1246,50 @@ mod tests {
             cmd_twr(&half, &env).map(|r| r.state),
             Some(SetupState::Todo)
         );
+    }
+
+    #[test]
+    fn cmd_twr_is_done_once_an_import_completed() {
+        use crate::machines::import_cmd_twr::Marker;
+        let fixture = Fixture::new();
+        fixture.cmd_twr(&["web.toml"]);
+        let env = fixture.env(FakeRunner::default());
+        // No project, no task tracker: only the marker settles the row.
+        let with = |marker: Marker| {
+            cmd_twr(
+                &Facts {
+                    cmd_twr_import: Some(marker),
+                    ..Facts::default()
+                },
+                &env,
+            )
+            .expect("row")
+        };
+        let done = with(Marker {
+            imported_at: "20261209-141500".into(),
+            ..Marker::default()
+        });
+        assert_eq!(done.state, SetupState::Done);
+        assert_eq!(done.detail, "imported 20261209-141500");
+        assert_eq!(done.hint, "");
+
+        let beside = with(Marker {
+            imported_at: "20261209-141500".into(),
+            still_on: 3,
+            ..Marker::default()
+        });
+        assert_eq!(beside.state, SetupState::Done);
+        assert!(beside.detail.contains("3 cmd-twr automations are still on"));
+        assert!(beside.detail.contains("--disable-source"));
+
+        let unfinished = with(Marker {
+            imported_at: "20261209-141500".into(),
+            unfinished: 2,
+            ..Marker::default()
+        });
+        assert_eq!(unfinished.state, SetupState::Todo);
+        assert!(unfinished.detail.contains("left 2 steps failed or blocked"));
+        assert_eq!(unfinished.hint, "okena import cmd-twr");
     }
 
     #[test]

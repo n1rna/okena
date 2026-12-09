@@ -12,8 +12,10 @@
 //! [`setup`] is about this machine, not another: the checklist of what is
 //! set up on it (`MachineSetupStatus`). So is [`setup_apply`]: it plans and
 //! applies a setup file here, and writes this machine's own
-//! (`MachineSetupApply`, `MachineSetupExport`).
+//! (`MachineSetupApply`, `MachineSetupExport`). [`import_cmd_twr`] brings a
+//! cmd-twr installation on this machine into okena (`MachineImport`).
 
+pub mod import_cmd_twr;
 pub mod install;
 mod join;
 pub mod probe;
@@ -51,6 +53,8 @@ struct Context {
     bridge: okena_remote_server::bridge::BridgeSender,
     /// Held while a setup file is applied: one at a time.
     applying: tokio::sync::Mutex<()>,
+    /// Held while an import is applied: one at a time.
+    importing: tokio::sync::Mutex<()>,
 }
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
@@ -70,6 +74,7 @@ pub fn init(
             tunnels: tunnel::Tunnels::default(),
             bridge,
             applying: tokio::sync::Mutex::new(()),
+            importing: tokio::sync::Mutex::new(()),
         })
         .is_ok();
     if !first {
@@ -192,6 +197,11 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
             setup_apply::handle_apply(file, dry_run).await
         }
         ActionRequest::MachineSetupExport => setup_apply::handle_export().await,
+        ActionRequest::MachineImport {
+            source,
+            dry_run,
+            disable_source,
+        } => import_cmd_twr::handle(source, dry_run, disable_source).await,
         _ => Err("not a machine action".into()),
     }
 }
