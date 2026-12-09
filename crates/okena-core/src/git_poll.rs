@@ -9,6 +9,9 @@ pub const POLL_CYCLE_SECS: u64 = 5;
 pub const PR_POLL_EVERY_N_CYCLES: u64 = 12;
 /// CI cadence for a project whose own checks are still running (~15s).
 pub const CI_PENDING_POLL_EVERY_N_CYCLES: u64 = 3;
+/// How long a repository's open-PR list answers for its checkouts' own PR and
+/// checks (~150s): two refreshes may fail before they ask for themselves again.
+pub const REPO_LIST_FRESH_FOR_N_CYCLES: u64 = 30;
 /// CI cadence for a project whose checks have settled (~60s).
 pub const CI_SETTLED_POLL_EVERY_N_CYCLES: u64 = 12;
 /// A settled result is revalidated on the wire this often (~10min) even when
@@ -202,6 +205,21 @@ impl GithubPollSchedule {
         entry.urgent = false;
     }
 
+    /// This project's PR and checks were read off its repository's list, so no
+    /// request of its own is owed: a pending force is met, and nothing is
+    /// cached that only a request of its own could have learned. Both stay due
+    /// from the next cadence tick on, so the project is asked the moment the
+    /// list stops answering for it — its PR merged, or the list went stale.
+    pub fn covered_by_list(&mut self, id: &str, cycle: u64) {
+        let entry = self.entry(id);
+        entry.urgent = false;
+        entry.pr_urgent = false;
+        entry.next_pr_cycle = cycle;
+        entry.next_ci_cycle = cycle;
+        entry.settled_ci_sha = None;
+        entry.ci_revalidate_cycle = 0;
+    }
+
     /// GitHub refused because the API rate limit is exhausted. Parks every
     /// project's `gh` traffic, doubling the wait per consecutive refusal.
     pub fn note_rate_limited(&mut self, cycle: u64) {
@@ -339,6 +357,25 @@ pub fn git_poll_trigger_for_action(action: &ActionRequest) -> Option<GitPollTrig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_its_list_covers_owes_nothing_and_is_due_once_it_stops() {
+        let mut schedule = GithubPollSchedule::default();
+        schedule.force("p1");
+        schedule.record_ci("p1", 3, false, Some("abc".to_string()));
+        schedule.force_pr("p1");
+
+        schedule.covered_by_list("p1", 20);
+        assert!(!schedule.has_urgent(), "the force is met");
+        assert!(!schedule.pr_due("p1", 20, false), "nothing between ticks");
+        assert!(schedule.pr_due("p1", 20, true));
+        assert!(schedule.ci_due("p1", 20, true));
+        assert_eq!(
+            schedule.ci_skip_sha("p1", 21),
+            None,
+            "a commit only its own request settled is not trusted afterwards"
+        );
+    }
 
     #[test]
     fn head_change_only_wakes_local_git_poll() {
