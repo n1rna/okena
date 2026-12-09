@@ -1,0 +1,6 @@
+# Text is stored and checked out with LF everywhere. Windows runners and many
+# Windows installs set core.autocrlf=true, which turned the brief and skill
+# templates okena embeds with include_str! into CRLF in Windows builds.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
