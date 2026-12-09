@@ -583,10 +583,11 @@ async fn fetch_state(
 const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-    let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-    config.max_message_size = Some(MAX_WS_MESSAGE_BYTES);
-    config.max_frame_size = Some(MAX_WS_MESSAGE_BYTES);
-    config
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+        max_message_size: Some(MAX_WS_MESSAGE_BYTES),
+        max_frame_size: Some(MAX_WS_MESSAGE_BYTES),
+        ..Default::default()
+    }
 }
 
 /// Largest decompressed state accepted: well above a workspace of hundreds of

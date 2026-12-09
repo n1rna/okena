@@ -3450,21 +3450,22 @@ impl ApiLayoutNode {
 #[cfg(test)]
 mod tests {
     fn status_with_prs(numbers: &[u32]) -> ApiGitStatus {
-        let mut status = ApiGitStatus::default();
-        status.repo_pull_requests = Some(
-            numbers
-                .iter()
-                .map(|n| {
-                    serde_json::from_value(serde_json::json!({
-                        "pr": {"number": n, "url": format!("https://github.com/o/r/pull/{n}"), "state": "Open"},
-                        "title": "t",
-                        "head": "b"
-                    }))
-                    .unwrap()
-                })
-                .collect(),
-        );
-        status
+        ApiGitStatus {
+            repo_pull_requests: Some(
+                numbers
+                    .iter()
+                    .map(|n| {
+                        serde_json::from_value(serde_json::json!({
+                            "pr": {"number": n, "url": format!("https://github.com/o/r/pull/{n}"), "state": "Open"},
+                            "title": "t",
+                            "head": "b"
+                        }))
+                        .unwrap()
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -3503,8 +3504,10 @@ mod tests {
 
     #[test]
     fn a_pointer_at_a_missing_project_leaves_no_list() {
-        let mut status = ApiGitStatus::default();
-        status.repo_pull_requests_from = Some("gone".into());
+        let status = ApiGitStatus {
+            repo_pull_requests_from: Some("gone".into()),
+            ..Default::default()
+        };
         let mut statuses = [("p".to_string(), status)];
         resolve_repo_pull_requests(statuses.iter_mut().map(|(id, s)| (id.as_str(), s)));
         assert!(statuses[0].1.repo_pull_requests.is_none());
