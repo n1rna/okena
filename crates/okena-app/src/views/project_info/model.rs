@@ -648,6 +648,7 @@ mod tests {
             title: "Someone's change".into(),
             author: author.map(Into::into),
             head: head.into(),
+            head_repo: None,
             ci: None,
         }
     }

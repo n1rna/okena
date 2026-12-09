@@ -50,7 +50,7 @@ pub use branch::{
 };
 pub use ci::{
     CiFetch, PrFetch, RepoPrsFetch, fetch_ci_checks, fetch_open_pull_requests, fetch_pr_by_branch,
-    fetch_pr_by_number, fetch_pr_by_number_with_head, fetch_pr_info,
+    fetch_pr_by_number, fetch_pr_by_number_with_head, fetch_pr_checks_by_number, fetch_pr_info,
 };
 pub use clone::{
     CloneProgress, clone_dir_name, clone_repository, finish_clone_repository, is_complete_checkout,
@@ -58,8 +58,8 @@ pub use clone::{
 };
 pub use gh::{resolved_gh_path, set_gh_path};
 pub use github::{
-    GithubRepo, github_repo, github_repo_key, has_github_remote, normalize_github_host,
-    set_enterprise_hosts,
+    GithubRepo, GithubRepoKeys, github_origin_key, github_repo, github_repo_key, github_repo_keys,
+    has_github_remote, normalize_github_host, set_enterprise_hosts,
 };
 pub use paths::{
     compute_target_paths, get_repo_common_dir, get_repo_root, normalize_path, path_identity,

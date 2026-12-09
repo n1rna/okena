@@ -468,6 +468,12 @@ pub struct RepoPullRequest {
     pub author: Option<String>,
     /// Branch it was opened from.
     pub head: String,
+    /// Repository that branch lives in, as `owner/name`. A fork's branch can
+    /// share a name with a local one, so the branch alone does not say whose
+    /// pull request this is. `None` when the repository is gone, or from a
+    /// daemon that does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_repo: Option<String>,
     /// CI rollup of its head commit, with each check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<CiCheckSummary>,
@@ -3943,6 +3949,7 @@ mod tests {
                 title: "Someone else's change".into(),
                 author: Some("someone".into()),
                 head: "feat/other".into(),
+                head_repo: None,
                 ci: None,
             }]),
             repo_pull_requests_from: None,

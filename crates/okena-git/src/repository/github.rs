@@ -369,6 +369,30 @@ fn repo_key(repo: &GithubRepo) -> String {
     key.to_ascii_lowercase()
 }
 
+/// What [`github_repo_key`] and [`github_origin_key`] answer, read together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GithubRepoKeys {
+    /// [`github_repo_key`].
+    pub base: Option<String>,
+    /// [`github_origin_key`].
+    pub origin: Option<String>,
+}
+
+/// Both keys of the checkout at `path`.
+pub fn github_repo_keys(path: &Path) -> GithubRepoKeys {
+    GithubRepoKeys {
+        base: github_repo_key(path),
+        origin: github_origin_key(path),
+    }
+}
+
+/// `owner/name`, lowercased, of the repository behind `origin`: where this
+/// checkout's branches are pushed, and so the head repository of its own pull
+/// requests. No host: a pull request's head is on the host of its base.
+pub fn github_origin_key(path: &Path) -> Option<String> {
+    origin_repo(path).map(|repo| format!("{}/{}", repo.owner, repo.name).to_ascii_lowercase())
+}
+
 /// The GitHub repository behind `origin`, where this checkout's own branches
 /// are pushed. A PR whose head lives anywhere else — a fork's branch that
 /// happens to share a name — is not this checkout's.

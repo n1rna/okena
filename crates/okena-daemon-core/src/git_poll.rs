@@ -42,6 +42,18 @@
 //! keyed by repository, so a repo open as a project and as its worktrees is
 //! asked once, and each result replaces the list on every one of them.
 //!
+//! That list carries each open PR's head branch, head repository, readiness
+//! and checks: everything a checkout's own PR and CI requests would ask. So a
+//! checkout whose branch has an open PR in a fresh list of its repository
+//! (fetched within `REPO_LIST_FRESH_FOR_N_CYCLES`) has both read off the list
+//! and makes no request of its own. A checkout asks for itself only where the
+//! list cannot answer: its branch has no open PR there (a merged or closed one
+//! still has to be found), the PR's head lives in another repository than its
+//! `origin`, the repository has no list, or the list is stale. While a stale
+//! list is being fetched its checkouts wait for the answer rather than ask
+//! alongside it. While a shown or linked checkout's checks are pending, its
+//! repository's list is refreshed on the pending CI cadence.
+//!
 //! A PR's mergeability and review threads ride on the PR request itself, which
 //! runs on the settled PR cadence whatever the commit, so they cost nothing
 //! extra and a conflict or a resolved thread shows within a cadence. The checks
@@ -59,9 +71,10 @@
 //! a cadence apart, and a PR link an agent registers that nothing here knows
 //! costs one lookup by number. Merged and closed tracked PRs are kept on their
 //! session, never polled again, for as long as it exists. Each repository's list costs one
-//! request per page of 25 open PRs per PR cadence, plus one for any PR with
-//! more than 100 checks. All of it shares the fan-out's concurrency limit and
-//! rate-limit gate.
+//! request per page of 25 open PRs per PR cadence (per pending CI cadence
+//! while a shown or linked checkout of it has checks running), plus one for
+//! any PR with more than 100 checks. All of it shares the fan-out's
+//! concurrency limit and rate-limit gate.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -70,7 +83,10 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use okena_core::api::ApiGitStatus;
-use okena_core::git_poll::{GitPollTrigger, GithubPollSchedule};
+use okena_core::git_poll::{
+    CI_PENDING_POLL_EVERY_N_CYCLES, GitPollTrigger, GithubPollSchedule,
+    REPO_LIST_FRESH_FOR_N_CYCLES,
+};
 use okena_core::harness::TrackedPullRequest;
 use okena_core::process::{Lane, with_lane};
 use okena_core::session_assets::{normalize_url, same_url};
@@ -1586,18 +1602,31 @@ fn repo_pr_targets(
 }
 
 /// This cycle's repository list slots: on the settled PR cadence, whether or
-/// not anything shows the repository, and never twice at once.
+/// not anything shows the repository, and never twice at once. A repository
+/// in `pending_repos` — a shown or linked checkout reads pending checks off
+/// its list — comes round on the pending CI cadence instead, as that
+/// checkout's own checks request used to.
 fn select_repo_pr_polls(
     targets: &[(String, String)],
     schedule: &GithubPollSchedule,
     cycle: u64,
     cadence_due: bool,
     in_flight: &HashSet<String>,
+    pending_repos: &HashSet<String>,
 ) -> Vec<ProjectPoll> {
     targets
         .iter()
         .filter(|(key, _)| !in_flight.contains(key))
-        .filter(|(key, _)| schedule.pr_due(key, cycle, cadence_due))
+        .filter(|(key, _)| {
+            let pending = key
+                .strip_prefix(REPO_PRS_KEY_PREFIX)
+                .is_some_and(|repo| pending_repos.contains(repo));
+            if pending {
+                schedule.pr_due_every(key, cycle, cadence_due, CI_PENDING_POLL_EVERY_N_CYCLES)
+            } else {
+                schedule.pr_due(key, cycle, cadence_due)
+            }
+        })
         .map(|(key, path)| ProjectPoll {
             id: key.clone(),
             path: path.clone(),
@@ -1624,8 +1653,205 @@ fn repo_list_for(
     repo_prs.get(repo).cloned().flatten()
 }
 
+/// What the poller holds about repository lists, as one cycle reads it.
+struct RepoLists<'a> {
+    /// Each project's base repository key; `None`: it has none.
+    repo_keys: &'a HashMap<String, Option<String>>,
+    /// Each project's `origin`, as `owner/name`: where its branches are pushed.
+    origin_keys: &'a HashMap<String, Option<String>>,
+    /// Each repository's list; `None`: it has none to give.
+    repo_prs: &'a HashMap<String, Option<Vec<git::RepoPullRequest>>>,
+    /// The cycle each repository's list was last answered at.
+    fetched: &'a HashMap<String, u64>,
+    cycle: u64,
+}
+
+/// What a project's repository list says about the branch it is on.
+#[derive(Debug, PartialEq)]
+enum ListAnswer<'a> {
+    /// The branch's open PR, opened from this checkout's `origin`.
+    OpenPr(&'a git::RepoPullRequest),
+    /// A fresh list without such a PR, or a repository with no list: the
+    /// project asks for itself, as it always did.
+    NoAnswer,
+    /// A list never fetched, or fetched too long ago to trust.
+    Stale,
+}
+
+impl<'a> RepoLists<'a> {
+    fn answer(&self, id: &str, branch: Option<&str>) -> ListAnswer<'a> {
+        let Some(repo) = self.repo_keys.get(id).and_then(Option::as_ref) else {
+            return ListAnswer::NoAnswer;
+        };
+        let fresh = self
+            .fetched
+            .get(repo)
+            .is_some_and(|at| self.cycle.saturating_sub(*at) <= REPO_LIST_FRESH_FOR_N_CYCLES);
+        if !fresh {
+            return ListAnswer::Stale;
+        }
+        let Some(list) = self.repo_prs.get(repo).and_then(Option::as_ref) else {
+            return ListAnswer::NoAnswer;
+        };
+        let (Some(branch), Some(origin)) =
+            (branch, self.origin_keys.get(id).and_then(Option::as_ref))
+        else {
+            return ListAnswer::NoAnswer;
+        };
+        // A branch name is not an identity: a fork's PR from a branch of the
+        // same name is someone else's. The list is newest first, as the
+        // per-project lookup orders its own.
+        list.iter()
+            .find(|pr| {
+                pr.head == branch
+                    && pr
+                        .head_repo
+                        .as_deref()
+                        .is_some_and(|head| head.eq_ignore_ascii_case(origin))
+            })
+            .map_or(ListAnswer::NoAnswer, ListAnswer::OpenPr)
+    }
+}
+
+/// Which projects stand where against their repository's list this cycle.
+#[derive(Debug, Default)]
+struct ListStanding {
+    /// PR and checks read off the list: no request of their own.
+    covered: HashSet<String>,
+    /// Their stale list is being fetched: they wait for it unless forced.
+    held: HashSet<String>,
+    /// Their list just answered without covering them: they ask now, not at
+    /// the next cadence tick.
+    released: HashSet<String>,
+}
+
+/// Read every project's PR and checks off its repository's list where the
+/// list answers, into the caches a request of its own would have filled, and
+/// say which projects that covered.
+fn read_off_lists(
+    statuses: &HashMap<String, GitStatus>,
+    lists: &RepoLists<'_>,
+    schedule: &mut GithubPollSchedule,
+    pr_infos: &mut HashMap<String, Option<git::PrInfo>>,
+    ci_checks: &mut HashMap<String, Option<git::CiCheckSummary>>,
+) -> HashSet<String> {
+    let mut covered = HashSet::new();
+    for (id, status) in statuses {
+        if let ListAnswer::OpenPr(entry) = lists.answer(id, status.branch.as_deref()) {
+            pr_infos.insert(id.clone(), Some(entry.pr.clone()));
+            ci_checks.insert(id.clone(), entry.ci.clone());
+            schedule.covered_by_list(id, lists.cycle);
+            covered.insert(id.clone());
+        }
+    }
+    covered
+}
+
+/// Projects whose list is stale while it is on its way: `awaited` holds the
+/// repositories with a list request selected this cycle or still running.
+fn held_for_lists(
+    statuses: &HashMap<String, GitStatus>,
+    lists: &RepoLists<'_>,
+    awaited: &HashSet<String>,
+) -> HashSet<String> {
+    statuses
+        .iter()
+        .filter(|(id, _)| {
+            lists
+                .repo_keys
+                .get(*id)
+                .and_then(Option::as_ref)
+                .is_some_and(|repo| awaited.contains(repo))
+        })
+        .filter(|(id, status)| lists.answer(id, status.branch.as_deref()) == ListAnswer::Stale)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Repositories whose list a shown or linked checkout reads pending checks
+/// off: their list takes over the pending CI cadence of that checkout.
+fn repos_with_pending_checks(
+    covered: &HashSet<String>,
+    visible_ids: &HashSet<String>,
+    linked_ids: &HashSet<String>,
+    ci_checks: &HashMap<String, Option<git::CiCheckSummary>>,
+    repo_keys: &HashMap<String, Option<String>>,
+) -> HashSet<String> {
+    covered
+        .iter()
+        .filter(|id| visible_ids.contains(*id) || linked_ids.contains(*id))
+        .filter(|id| {
+            ci_checks
+                .get(*id)
+                .and_then(Option::as_ref)
+                .is_some_and(|summary| summary.status.is_pending())
+        })
+        .filter_map(|id| repo_keys.get(id)?.clone())
+        .collect()
+}
+
+/// [`select_github_polls`], minus what the repository lists answer.
+///
+/// A covered project is never asked. A held one waits for its list unless
+/// something forced it. A released one is selected as on a cadence tick even
+/// between ticks and while another pass runs: it was due, and only waited.
+#[allow(clippy::too_many_arguments)]
+fn select_project_polls(
+    projects: &[(String, String)],
+    visible_ids: &HashSet<String>,
+    linked_ids: &HashSet<String>,
+    schedule: &GithubPollSchedule,
+    pr_infos: &HashMap<String, Option<git::PrInfo>>,
+    cycle: u64,
+    cadence_due: bool,
+    in_flight: &HashSet<String>,
+    urgent_only: bool,
+    standing: &ListStanding,
+) -> Vec<ProjectPoll> {
+    let mut polls = select_github_polls(
+        projects,
+        visible_ids,
+        linked_ids,
+        schedule,
+        pr_infos,
+        cycle,
+        cadence_due,
+        in_flight,
+        urgent_only,
+    );
+    if !standing.released.is_empty() {
+        let selected: HashSet<&str> = polls.iter().map(|poll| poll.id.as_str()).collect();
+        let released: Vec<(String, String)> = projects
+            .iter()
+            .filter(|(id, _)| standing.released.contains(id) && !selected.contains(id.as_str()))
+            .cloned()
+            .collect();
+        polls.extend(select_github_polls(
+            &released,
+            visible_ids,
+            linked_ids,
+            schedule,
+            pr_infos,
+            cycle,
+            true,
+            in_flight,
+            false,
+        ));
+    }
+    let forced = |id: &str| schedule.is_urgent(id) || schedule.is_pr_urgent(id);
+    polls.retain(|poll| {
+        !standing.covered.contains(&poll.id)
+            && (forced(&poll.id) || !standing.held.contains(&poll.id))
+    });
+    polls
+}
+
 /// Apply a repository's open-PR list: the same rate-limit gate and cadence as
-/// a checkout's PR, then the list onto every project in that repository.
+/// a checkout's PR, then the list onto every project in that repository, and
+/// each checkout's own PR and checks where the list has them.
+///
+/// Returns the repository's projects the answer left uncovered, whatever the
+/// answer was: any that waited for it ask for themselves now.
 ///
 /// The list replaces the one before it whole, so a PR merged or closed since
 /// is gone and one opened since is there. No answer keeps the list shown: a
@@ -1637,34 +1863,52 @@ fn apply_repo_prs_result(
     cycle: u64,
     schedule: &mut GithubPollSchedule,
     repo_keys: &HashMap<String, Option<String>>,
+    origin_keys: &HashMap<String, Option<String>>,
     repo_prs: &mut HashMap<String, Option<Vec<git::RepoPullRequest>>>,
+    repo_prs_fetched: &mut HashMap<String, u64>,
+    pr_infos: &mut HashMap<String, Option<git::PrInfo>>,
+    ci_checks: &mut HashMap<String, Option<git::CiCheckSummary>>,
     last: &mut HashMap<String, GitStatus>,
     git_status_tx: &watch::Sender<HashMap<String, ApiGitStatus>>,
-) {
+) -> HashSet<String> {
     let Some(repo) = key.strip_prefix(REPO_PRS_KEY_PREFIX) else {
-        return;
+        return HashSet::new();
     };
-    let list = match fetch {
-        RepoPrsFetch::RateLimited => {
-            note_rate_limited(schedule, cycle);
-            return;
-        }
-        RepoPrsFetch::Failed => return,
+    match fetch {
+        RepoPrsFetch::RateLimited => note_rate_limited(schedule, cycle),
+        RepoPrsFetch::Failed => {}
         RepoPrsFetch::Fetched(list) => {
             // With no client to ask with, no request went out.
             if list.is_some() {
                 schedule.note_request_succeeded();
             }
             schedule.record_pr(key, cycle);
-            list
+            repo_prs.insert(repo.to_string(), list);
+            repo_prs_fetched.insert(repo.to_string(), cycle);
         }
+    }
+    let lists = RepoLists {
+        repo_keys,
+        origin_keys,
+        repo_prs,
+        fetched: repo_prs_fetched,
+        cycle,
     };
-    repo_prs.insert(repo.to_string(), list);
+    let covered = read_off_lists(last, &lists, schedule, pr_infos, ci_checks);
     let mut enriched = last.clone();
     for (id, status) in &mut enriched {
         status.repo_pull_requests = repo_list_for(id, repo_keys, repo_prs);
+        if covered.contains(id) {
+            status.pr_info = pr_infos.get(id).cloned().flatten();
+            status.ci_checks = ci_checks.get(id).cloned().flatten();
+        }
     }
     publish(last, &enriched, git_status_tx);
+    last.keys()
+        .filter(|id| repo_keys.get(*id).and_then(Option::as_deref) == Some(repo))
+        .filter(|id| !covered.contains(*id))
+        .cloned()
+        .collect()
 }
 
 /// Run the daemon git-status poll loop until the server is gone: every `watch`
@@ -1743,6 +1987,12 @@ pub async fn run_git_poll(
     // repository's open PRs, by that key.
     let mut repo_keys: HashMap<String, Option<String>> = HashMap::new();
     let mut repo_prs: HashMap<String, Option<Vec<git::RepoPullRequest>>> = HashMap::new();
+    // What reading a project's own PR and checks off those lists needs: where
+    // each project pushes its branches, and the cycle each list answered at.
+    let mut origin_keys: HashMap<String, Option<String>> = HashMap::new();
+    let mut repo_prs_fetched: HashMap<String, u64> = HashMap::new();
+    // Projects whose list just answered without covering them.
+    let mut released_ids: HashSet<String> = HashSet::new();
     let mut walk_schedule = LocalWalkSchedule::default();
     let mut output_fingerprints = OutputFingerprints::default();
     let (github_result_tx, mut github_result_rx) = mpsc::unbounded_channel();
@@ -1869,8 +2119,10 @@ pub async fn run_git_poll(
         head_generations.retain(|id, _| active_ids.contains(id));
         known_streaming_ids.retain(|id| active_ids.contains(id));
         repo_keys.retain(|id, _| active_ids.contains(id));
+        origin_keys.retain(|id, _| active_ids.contains(id));
         let live_repos: HashSet<String> = repo_keys.values().flatten().cloned().collect();
         repo_prs.retain(|repo, _| live_repos.contains(repo));
+        repo_prs_fetched.retain(|repo, _| live_repos.contains(repo));
         // Tracked PRs, branch lookups and repository lists have no project of
         // their own; their keys keep their slot, and with it their cadence.
         let scheduled_ids: HashSet<String> = active_ids
@@ -1947,7 +2199,7 @@ pub async fn run_git_poll(
                     let path = Path::new(&path);
                     let status = git::refresh_git_status(path);
                     let repo = (resolve_repo && status.is_some())
-                        .then(|| git::repository::github_repo_key(path));
+                        .then(|| git::repository::github_repo_keys(path));
                     (status, repo)
                 })
             })
@@ -1956,7 +2208,8 @@ pub async fn run_git_poll(
                 Ok((Some(mut status), repo)) => {
                     walk_schedule.note_walked(&id, cycle);
                     if let Some(repo) = repo {
-                        repo_keys.insert(id.clone(), repo);
+                        repo_keys.insert(id.clone(), repo.base);
+                        origin_keys.insert(id.clone(), repo.origin);
                     }
                     // Inject whatever PR/CI we already have cached so a still-fresh
                     // badge doesn't blank between GitHub cadence cycles.
@@ -1968,6 +2221,7 @@ pub async fn run_git_poll(
                 Ok((None, _)) => {
                     walk_schedule.note_walked(&id, cycle);
                     repo_keys.remove(&id);
+                    origin_keys.remove(&id);
                     attempted.insert(id, None);
                 }
                 Err(error) => {
@@ -1997,6 +2251,30 @@ pub async fn run_git_poll(
             }
         }
 
+        // A checkout whose branch has an open PR in a fresh list of its
+        // repository reads its PR and checks off that list: here, so a branch
+        // just switched to shows them at once, and with no request.
+        let lists = RepoLists {
+            repo_keys: &repo_keys,
+            origin_keys: &origin_keys,
+            repo_prs: &repo_prs,
+            fetched: &repo_prs_fetched,
+            cycle,
+        };
+        let covered = read_off_lists(
+            &new_statuses,
+            &lists,
+            &mut schedule,
+            &mut pr_infos,
+            &mut ci_checks,
+        );
+        for id in &covered {
+            if let Some(status) = new_statuses.get_mut(id) {
+                status.pr_info = pr_infos.get(id).cloned().flatten();
+                status.ci_checks = ci_checks.get(id).cloned().flatten();
+            }
+        }
+
         // ── 3. Publish the basic status map on change — BEFORE the slow GitHub calls
         // git status comes from gix (fast, in-process); PR/CI come from the GitHub
         // API (network, and can stall). Publishing here means a stuck request can
@@ -2013,7 +2291,38 @@ pub async fn run_git_poll(
             // branch switch shouldn't have to wait out the pass in progress
             // and then the next cadence tick on top of it.
             let urgent_only = !github_in_flight.is_empty();
-            let mut polls = select_github_polls(
+            let repo_polls = if urgent_only {
+                Vec::new()
+            } else {
+                select_repo_pr_polls(
+                    &repo_pr_targets(&projects, &repo_keys),
+                    &schedule,
+                    cycle,
+                    cadence_due,
+                    &github_in_flight,
+                    &repos_with_pending_checks(
+                        &covered,
+                        &visible_ids,
+                        &linked_ids,
+                        &ci_checks,
+                        &repo_keys,
+                    ),
+                )
+            };
+            // Lists on their way, from this cycle or an earlier one.
+            let awaited: HashSet<String> = repo_polls
+                .iter()
+                .map(|poll| poll.id.as_str())
+                .chain(github_in_flight.iter().map(String::as_str))
+                .filter_map(|key| key.strip_prefix(REPO_PRS_KEY_PREFIX))
+                .map(str::to_string)
+                .collect();
+            let standing = ListStanding {
+                held: held_for_lists(&new_statuses, &lists, &awaited),
+                covered,
+                released: std::mem::take(&mut released_ids),
+            };
+            let mut polls = select_project_polls(
                 &projects,
                 &visible_ids,
                 &linked_ids,
@@ -2023,17 +2332,12 @@ pub async fn run_git_poll(
                 cadence_due,
                 &github_in_flight,
                 urgent_only,
+                &standing,
             );
+            polls.extend(repo_polls);
             if !urgent_only {
                 polls.extend(select_tracked_pr_polls(
                     &tracked_prs,
-                    &schedule,
-                    cycle,
-                    cadence_due,
-                    &github_in_flight,
-                ));
-                polls.extend(select_repo_pr_polls(
-                    &repo_pr_targets(&projects, &repo_keys),
                     &schedule,
                     cycle,
                     cadence_due,
@@ -2111,6 +2415,9 @@ pub async fn run_git_poll(
             }
         }
 
+        // A release is good for one round: what it did not send out comes
+        // round on the cadence.
+        released_ids.clear();
         trigger_acc.clear();
         if cadence_due {
             cycle = cycle.wrapping_add(1);
@@ -2190,16 +2497,30 @@ pub async fn run_git_poll(
                                 &workspace_tick,
                             )
                         }
-                        GithubPassMessage::RepoPrs { key, fetch } => apply_repo_prs_result(
-                            &key,
-                            fetch,
-                            cycle,
-                            &mut schedule,
-                            &repo_keys,
-                            &mut repo_prs,
-                            &mut last,
-                            &git_status_tx,
-                        ),
+                        GithubPassMessage::RepoPrs { key, fetch } => {
+                            let uncovered = apply_repo_prs_result(
+                                &key,
+                                fetch,
+                                cycle,
+                                &mut schedule,
+                                &repo_keys,
+                                &origin_keys,
+                                &mut repo_prs,
+                                &mut repo_prs_fetched,
+                                &mut pr_infos,
+                                &mut ci_checks,
+                                &mut last,
+                                &git_status_tx,
+                            );
+                            // The list is no longer on its way, so nothing
+                            // holds its projects back: let the ones it does
+                            // not cover ask for themselves now.
+                            github_in_flight.remove(&key);
+                            if !uncovered.is_empty() {
+                                released_ids.extend(uncovered);
+                                break;
+                            }
+                        }
                         GithubPassMessage::Finished(ids) => {
                             for id in &ids {
                                 github_in_flight.remove(id);
@@ -3089,6 +3410,7 @@ mod tests {
             title: format!("PR {number}"),
             author: Some("someone".to_string()),
             head: format!("feat/{number}"),
+            head_repo: Some("o/r".to_string()),
             ci: None,
         }
     }
@@ -3131,28 +3453,28 @@ mod tests {
         let none = HashSet::new();
 
         assert!(
-            select_repo_pr_polls(&targets, &schedule, 0, true, &none).is_empty(),
+            select_repo_pr_polls(&targets, &schedule, 0, true, &none, &none).is_empty(),
             "not at startup"
         );
-        let polls = select_repo_pr_polls(&targets, &schedule, 1, true, &none);
+        let polls = select_repo_pr_polls(&targets, &schedule, 1, true, &none, &none);
         assert_eq!(polls.len(), 2);
         assert!(polls.iter().all(|p| p.repo_prs && p.want_pr && !p.want_ci));
 
         for poll in &polls {
             schedule.pr_dispatched(&poll.id, 1);
         }
-        assert!(select_repo_pr_polls(&targets, &schedule, 12, true, &none).is_empty());
+        assert!(select_repo_pr_polls(&targets, &schedule, 12, true, &none, &none).is_empty());
         assert_eq!(
-            select_repo_pr_polls(&targets, &schedule, 13, true, &none).len(),
+            select_repo_pr_polls(&targets, &schedule, 13, true, &none, &none).len(),
             2,
             "due again one PR cadence later"
         );
         assert!(
-            select_repo_pr_polls(&targets, &schedule, 13, false, &none).is_empty(),
+            select_repo_pr_polls(&targets, &schedule, 13, false, &none, &none).is_empty(),
             "nothing between cadence ticks"
         );
         let running = HashSet::from(["repo-prs:o/r".to_string()]);
-        let polls = select_repo_pr_polls(&targets, &schedule, 13, true, &running);
+        let polls = select_repo_pr_polls(&targets, &schedule, 13, true, &running, &none);
         assert_eq!(polls.len(), 1, "never twice at once");
         assert_eq!(polls[0].id, "repo-prs:o/s");
     }
@@ -3160,6 +3482,10 @@ mod tests {
     struct RepoHarness {
         schedule: GithubPollSchedule,
         repo_prs: HashMap<String, Option<Vec<git::RepoPullRequest>>>,
+        repo_prs_fetched: HashMap<String, u64>,
+        origin_keys: HashMap<String, Option<String>>,
+        pr_infos: HashMap<String, Option<git::PrInfo>>,
+        ci_checks: HashMap<String, Option<git::CiCheckSummary>>,
         last: HashMap<String, GitStatus>,
         git_status_tx: watch::Sender<HashMap<String, ApiGitStatus>>,
     }
@@ -3170,6 +3496,11 @@ mod tests {
             Self {
                 schedule: GithubPollSchedule::default(),
                 repo_prs: HashMap::new(),
+                repo_prs_fetched: HashMap::new(),
+                // Every checkout pushes to the repository it opens PRs in.
+                origin_keys: repo_key_map(),
+                pr_infos: HashMap::new(),
+                ci_checks: HashMap::new(),
                 last: repo_projects()
                     .into_iter()
                     .map(|(id, _)| (id, GitStatus::default()))
@@ -3178,17 +3509,84 @@ mod tests {
             }
         }
 
-        fn apply(&mut self, fetch: RepoPrsFetch, cycle: u64) {
+        fn apply(&mut self, fetch: RepoPrsFetch, cycle: u64) -> HashSet<String> {
             apply_repo_prs_result(
                 "repo-prs:o/r",
                 fetch,
                 cycle,
                 &mut self.schedule,
                 &repo_key_map(),
+                &self.origin_keys,
                 &mut self.repo_prs,
+                &mut self.repo_prs_fetched,
+                &mut self.pr_infos,
+                &mut self.ci_checks,
                 &mut self.last,
                 &self.git_status_tx,
-            );
+            )
+        }
+
+        /// Put project `id` on `branch`.
+        fn on_branch(&mut self, id: &str, branch: &str) {
+            self.last
+                .get_mut(id)
+                .expect("a harness project")
+                .branch = Some(branch.to_string());
+        }
+
+        fn lists(&self, cycle: u64) -> RepoLists<'_> {
+            RepoLists {
+                repo_keys: REPO_KEYS.get_or_init(repo_key_map),
+                origin_keys: &self.origin_keys,
+                repo_prs: &self.repo_prs,
+                fetched: &self.repo_prs_fetched,
+                cycle,
+            }
+        }
+
+        /// The per-project requests a cadence tick at `cycle` sends, as
+        /// `(id, want_pr, want_ci)`, with every project shown.
+        fn requests(&mut self, cycle: u64, awaited: &[&str]) -> Vec<(String, bool, bool)> {
+            let covered = {
+                let lists = RepoLists {
+                    repo_keys: REPO_KEYS.get_or_init(repo_key_map),
+                    origin_keys: &self.origin_keys,
+                    repo_prs: &self.repo_prs,
+                    fetched: &self.repo_prs_fetched,
+                    cycle,
+                };
+                read_off_lists(
+                    &self.last,
+                    &lists,
+                    &mut self.schedule,
+                    &mut self.pr_infos,
+                    &mut self.ci_checks,
+                )
+            };
+            let awaited: HashSet<String> = awaited.iter().map(|r| r.to_string()).collect();
+            let standing = ListStanding {
+                held: held_for_lists(&self.last, &self.lists(cycle), &awaited),
+                covered,
+                released: HashSet::new(),
+            };
+            let visible: HashSet<String> = self.last.keys().cloned().collect();
+            let mut polls: Vec<(String, bool, bool)> = select_project_polls(
+                &repo_projects(),
+                &visible,
+                &HashSet::new(),
+                &self.schedule,
+                &self.pr_infos,
+                cycle,
+                true,
+                &HashSet::new(),
+                false,
+                &standing,
+            )
+            .into_iter()
+            .map(|poll| (poll.id, poll.want_pr, poll.want_ci))
+            .collect();
+            polls.sort();
+            polls
         }
 
         /// The numbers project `id` shows a client, `None` for no list: what
@@ -3267,6 +3665,333 @@ mod tests {
         harness.apply(RepoPrsFetch::Fetched(None), 30);
         assert_eq!(harness.published("repo"), None);
         assert_eq!(harness.published("worktree"), None);
+    }
+
+    static REPO_KEYS: std::sync::OnceLock<HashMap<String, Option<String>>> =
+        std::sync::OnceLock::new();
+
+    fn pending_checks() -> git::CiCheckSummary {
+        git::CiCheckSummary {
+            status: git::CiStatus::Pending,
+            passed: 1,
+            failed: 0,
+            pending: 1,
+            total: 2,
+            checks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_project_with_an_open_pr_in_a_fresh_list_asks_nothing_for_itself() {
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/2");
+        harness.on_branch("repo", "main");
+        let mut listed = repo_pr(2);
+        listed.ci = Some(pending_checks());
+
+        // Before any list: every shown project asks for its PR and checks.
+        assert_eq!(
+            harness.requests(1, &[]),
+            [
+                ("local".to_string(), true, true),
+                ("other".to_string(), true, true),
+                ("repo".to_string(), true, true),
+                ("worktree".to_string(), true, true),
+            ]
+        );
+
+        let uncovered = harness.apply(RepoPrsFetch::Fetched(Some(vec![repo_pr(1), listed])), 1);
+        assert_eq!(
+            uncovered,
+            HashSet::from(["repo".to_string()]),
+            "the list has no PR for main"
+        );
+        assert_eq!(
+            harness.pr_infos["worktree"].as_ref().map(|pr| pr.number),
+            Some(2),
+            "its PR is the list's entry"
+        );
+        assert_eq!(harness.ci_checks["worktree"], Some(pending_checks()));
+        let published = harness.git_status_tx.borrow().clone();
+        assert_eq!(
+            published["worktree"].pr_info.as_ref().map(|pr| pr.number),
+            Some(2),
+            "and is published with the list"
+        );
+        assert!(published["worktree"].ci_checks.is_some());
+
+        // From then on only the others ask: `repo` is on a branch with no open
+        // PR, where a merged or closed one still has to be found.
+        for cycle in [2, 13, 25] {
+            let requests = harness.requests(cycle, &[]);
+            assert!(
+                requests.iter().all(|(id, _, _)| id != "worktree"),
+                "no request for a covered project at cycle {cycle}: {requests:?}"
+            );
+            assert!(requests.contains(&("repo".to_string(), true, true)));
+            harness.apply(RepoPrsFetch::Fetched(Some(vec![repo_pr(2)])), cycle);
+        }
+    }
+
+    #[test]
+    fn a_forks_pr_from_a_branch_of_the_same_name_is_not_this_checkouts() {
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/2");
+        let mut fork = repo_pr(2);
+        fork.head_repo = Some("someone/r".to_string());
+        let mut gone = repo_pr(3);
+        gone.head = "feat/2".to_string();
+        gone.head_repo = None;
+
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![fork, gone])), 1);
+        assert!(
+            !harness.pr_infos.contains_key("worktree"),
+            "neither a fork's PR nor one whose head repository is gone"
+        );
+        assert!(
+            harness
+                .requests(2, &[])
+                .contains(&("worktree".to_string(), true, true)),
+            "so the checkout still asks for itself"
+        );
+
+        // Owner and name compare the way GitHub folds them.
+        let mut own = repo_pr(4);
+        own.head = "feat/2".to_string();
+        own.head_repo = Some("O/R".to_string());
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![own])), 13);
+        assert_eq!(
+            harness.pr_infos["worktree"].as_ref().map(|pr| pr.number),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn a_checkout_that_pushes_elsewhere_matches_only_prs_from_there() {
+        // A fork whose PRs are opened in the upstream repository `o/r`.
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/2");
+        harness
+            .origin_keys
+            .insert("worktree".to_string(), Some("me/r".to_string()));
+        let mut mine = repo_pr(7);
+        mine.head = "feat/2".to_string();
+        mine.head_repo = Some("me/r".to_string());
+
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![repo_pr(2), mine])), 1);
+        assert_eq!(
+            harness.pr_infos["worktree"].as_ref().map(|pr| pr.number),
+            Some(7),
+            "not #2, which o/r itself opened from a branch of that name"
+        );
+    }
+
+    #[test]
+    fn a_pr_that_left_the_list_is_looked_up_again_and_keeps_showing_meanwhile() {
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/2");
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![repo_pr(2)])), 1);
+        assert!(harness.requests(5, &[]).iter().all(|(id, _, _)| id != "worktree"));
+
+        // Merged: gone from the open list.
+        let uncovered = harness.apply(RepoPrsFetch::Fetched(Some(Vec::new())), 13);
+        assert!(uncovered.contains("worktree"), "released to ask at once");
+        assert_eq!(
+            harness.pr_infos["worktree"].as_ref().map(|pr| pr.number),
+            Some(2),
+            "the badge does not blank before the lookup answers"
+        );
+        assert!(
+            harness
+                .requests(13, &[])
+                .contains(&("worktree".to_string(), true, true)),
+            "the merged PR is found by the checkout's own lookup"
+        );
+    }
+
+    #[test]
+    fn a_stale_list_hands_its_projects_back_to_their_own_requests() {
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/2");
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![repo_pr(2)])), 1);
+
+        let fresh_until = 1 + REPO_LIST_FRESH_FOR_N_CYCLES;
+        harness.apply(RepoPrsFetch::Failed, 13);
+        assert!(
+            harness
+                .requests(fresh_until, &[])
+                .iter()
+                .all(|(id, _, _)| id != "worktree"),
+            "a failed refresh or two does not send every checkout back out"
+        );
+
+        let stale = fresh_until + 1;
+        assert!(
+            harness
+                .requests(stale, &["o/r"])
+                .iter()
+                .all(|(id, _, _)| id != "worktree" && id != "repo"),
+            "while the list is on its way they wait for it"
+        );
+        assert!(
+            harness
+                .requests(stale, &["o/r"])
+                .contains(&("other".to_string(), true, true)),
+            "another repository's projects wait for nothing"
+        );
+        assert!(
+            harness
+                .requests(stale, &[])
+                .contains(&("worktree".to_string(), true, true)),
+            "with no list coming they ask for themselves"
+        );
+
+        // A forced project never waits: its branch just changed.
+        harness.schedule.force("worktree");
+        assert!(
+            harness
+                .requests(stale, &["o/r"])
+                .contains(&("worktree".to_string(), true, true))
+        );
+    }
+
+    #[test]
+    fn a_repository_with_no_list_leaves_its_projects_asking() {
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/2");
+        // No token: the list answers that there is none to give.
+        let uncovered = harness.apply(RepoPrsFetch::Fetched(None), 1);
+        assert!(uncovered.contains("worktree"));
+        assert!(
+            harness
+                .requests(2, &["o/r"])
+                .contains(&("worktree".to_string(), true, true)),
+            "not held either: the answer is fresh, and it is no"
+        );
+    }
+
+    #[test]
+    fn a_released_project_asks_between_cadence_ticks_and_past_a_running_pass() {
+        let visible = HashSet::from(["repo".to_string(), "worktree".to_string()]);
+        let schedule = GithubPollSchedule::default();
+        let running = HashSet::from(["other".to_string()]);
+        let select = |standing: &ListStanding| {
+            select_project_polls(
+                &repo_projects(),
+                &visible,
+                &HashSet::new(),
+                &schedule,
+                &HashMap::new(),
+                3,
+                false,
+                &running,
+                true,
+                standing,
+            )
+        };
+        assert!(select(&ListStanding::default()).is_empty());
+
+        let polls = select(&ListStanding {
+            released: HashSet::from(["worktree".to_string(), "local".to_string()]),
+            ..ListStanding::default()
+        });
+        assert_eq!(polls.len(), 1, "a hidden project is not shown by a release");
+        assert_eq!(polls[0].id, "worktree");
+        assert!(polls[0].want_pr && polls[0].want_ci);
+    }
+
+    #[test]
+    fn pending_checks_keep_the_fast_cadence_on_the_list() {
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/2");
+        let mut listed = repo_pr(2);
+        listed.ci = Some(pending_checks());
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![listed])), 1);
+
+        let covered = HashSet::from(["worktree".to_string()]);
+        let shown = HashSet::from(["worktree".to_string()]);
+        let none = HashSet::new();
+        let pending = repos_with_pending_checks(
+            &covered,
+            &shown,
+            &none,
+            &harness.ci_checks,
+            &repo_key_map(),
+        );
+        assert_eq!(pending, HashSet::from(["o/r".to_string()]));
+        assert_eq!(
+            repos_with_pending_checks(&covered, &none, &shown, &harness.ci_checks, &repo_key_map()),
+            pending,
+            "a linked worktree counts while hidden, as its own checks did"
+        );
+        assert!(
+            repos_with_pending_checks(&covered, &none, &none, &harness.ci_checks, &repo_key_map())
+                .is_empty(),
+            "a checkout nothing shows does not speed its repository up"
+        );
+
+        let targets = repo_pr_targets(&repo_projects(), &repo_key_map());
+        let due = |cycle: u64, pending: &HashSet<String>| -> Vec<String> {
+            select_repo_pr_polls(&targets, &harness.schedule, cycle, true, &none, pending)
+                .into_iter()
+                .map(|poll| poll.id)
+                .collect()
+        };
+        let fast = 1 + CI_PENDING_POLL_EVERY_N_CYCLES;
+        assert!(!due(fast - 1, &pending).contains(&"repo-prs:o/r".to_string()));
+        assert!(
+            due(fast, &pending).contains(&"repo-prs:o/r".to_string()),
+            "the list comes round on the pending CI cadence"
+        );
+        assert!(
+            !due(fast, &none).contains(&"repo-prs:o/r".to_string()),
+            "and on the settled one once nothing is pending"
+        );
+        assert!(due(13, &none).contains(&"repo-prs:o/r".to_string()));
+
+        // Settled: the checkout reads that off the next list.
+        let mut settled = repo_pr(2);
+        settled.ci = Some(git::CiCheckSummary {
+            status: git::CiStatus::Success,
+            passed: 2,
+            pending: 0,
+            ..pending_checks()
+        });
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![settled])), fast);
+        assert!(
+            repos_with_pending_checks(
+                &covered,
+                &shown,
+                &none,
+                &harness.ci_checks,
+                &repo_key_map()
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_branch_switch_onto_a_listed_pr_needs_no_request() {
+        let mut harness = RepoHarness::new();
+        harness.on_branch("worktree", "feat/1");
+        harness.apply(RepoPrsFetch::Fetched(Some(vec![repo_pr(1), repo_pr(2)])), 1);
+
+        // What the loop does on a branch change.
+        harness.on_branch("worktree", "feat/2");
+        harness.pr_infos.remove("worktree");
+        harness.ci_checks.remove("worktree");
+        harness.schedule.force("worktree");
+
+        let requests = harness.requests(2, &[]);
+        assert!(requests.iter().all(|(id, _, _)| id != "worktree"));
+        assert_eq!(
+            harness.pr_infos["worktree"].as_ref().map(|pr| pr.number),
+            Some(2)
+        );
+        assert!(
+            !harness.schedule.is_urgent("worktree"),
+            "the force is met, not left pending"
+        );
     }
 
     fn projects() -> Vec<(String, String)> {
