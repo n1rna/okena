@@ -4426,6 +4426,10 @@ mod tests {
             ActionRequest::GitStatus {
                 project_id: "p1".into(),
             },
+            ActionRequest::GitPrChecks {
+                project_id: "p1".into(),
+                number: 12,
+            },
             ActionRequest::GitDiffSummary {
                 project_id: "p1".into(),
             },

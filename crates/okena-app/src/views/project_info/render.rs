@@ -5,7 +5,9 @@
 //! terminals.
 
 use super::model::{compact_links, pr_caption};
-use super::{PrChecks, ProjectInfo, ProjectInfoKind, ProjectInfoPanel};
+use super::{
+    PrChecks, ProjectInfo, ProjectInfoKind, ProjectInfoPanel, ci_rollup, stale_pr_checks,
+};
 use crate::theme::theme;
 use crate::ui::tokens::ui_text_ms;
 use crate::views::agent_session::AgentSessionInfo;
@@ -424,9 +426,10 @@ impl ProjectInfoPanel {
             // opens. A daemon that predates that sends them with the list.
             let number = pr.pr.number;
             let (checks, on_open) = if checks_left_out(&summary) {
+                let rollup = ci_rollup(&summary);
                 let checks = match self.pr_checks.get(&number) {
-                    Some(PrChecks::Loaded(loaded)) => {
-                        summary.checks = loaded.clone();
+                    Some(PrChecks::Loaded { checks, .. }) => {
+                        summary.checks = checks.clone();
                         ChecksOnDemand::Held
                     }
                     Some(PrChecks::Failed) => ChecksOnDemand::Failed,
@@ -435,7 +438,9 @@ impl ProjectInfoPanel {
                 let panel = cx.entity().downgrade();
                 let on_open: std::rc::Rc<dyn Fn(&mut Window, &mut App)> =
                     std::rc::Rc::new(move |_window, cx| {
-                        let _ = panel.update(cx, |panel, cx| panel.read_pr_checks(number, cx));
+                        let _ = panel.update(cx, |panel, cx| {
+                            panel.read_pr_checks(number, rollup.clone(), cx)
+                        });
                     });
                 (checks, Some(on_open))
             } else {
@@ -729,6 +734,12 @@ impl Render for ProjectInfoPanel {
         // Every open PR in the repository, from anyone; a worktree shows its
         // repository's. No list — not on github.com, or no token — no section.
         if let Some(prs) = &info.pull_requests {
+            // Checks read for a rollup the list has since moved past are read
+            // again, so an open popover follows the run.
+            let stale = stale_pr_checks(prs, &self.pr_checks, &self.pr_checks_reading);
+            for (number, rollup) in stale {
+                self.read_pr_checks(number, rollup, cx);
+            }
             body = body.child(self.section_heading("PULL REQUESTS", Some(prs.len()), cx));
             if prs.is_empty() {
                 body = body.child(self.note("None open.", cx));
