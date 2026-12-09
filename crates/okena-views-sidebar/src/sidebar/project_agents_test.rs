@@ -412,3 +412,39 @@ fn ticking_agents_decides_which_ones_the_overview_shows(cx: &mut TestAppContext)
     sidebar.update(cx, |s, cx| s.set_overview_shown(&all, true, cx));
     assert_eq!(shown(cx), ["coord", "live", "spec"]);
 }
+
+#[test]
+fn stepping_through_agents_wraps_and_starts_at_an_end() {
+    let order = ["a", "b", "c"].map(String::from);
+    let step = |current, delta| Sidebar::step_through(&order, current, delta);
+    assert_eq!(step(Some("a"), 1).as_deref(), Some("b"));
+    assert_eq!(step(Some("c"), 1).as_deref(), Some("a"));
+    assert_eq!(step(Some("a"), -1).as_deref(), Some("c"));
+    // On a project that is not an agent: in at the top, or the bottom.
+    assert_eq!(step(Some("repo"), 1).as_deref(), Some("a"));
+    assert_eq!(step(None, -1).as_deref(), Some("c"));
+    assert_eq!(Sidebar::step_through(&[], None, 1), None);
+}
+
+#[gpui::test]
+fn next_agent_walks_the_live_sessions_in_list_order(cx: &mut TestAppContext) {
+    let sidebar = sidebar(cx, true);
+    let order = sidebar.update(cx, |s, cx| s.agent_step_order(false, cx));
+    // The closed session is history, not a stop.
+    assert!(!order.contains(&"closed".to_string()));
+    assert_eq!(order.len(), 3);
+
+    let focused = |cx: &mut TestAppContext| {
+        sidebar.update(cx, |s, cx| s.focus_manager.read(cx).focused_project_id().cloned())
+    };
+    assert!(sidebar.update(cx, |s, cx| s.step_agent(1, false, cx)));
+    assert_eq!(focused(cx).as_ref(), Some(&order[0]));
+    assert!(sidebar.update(cx, |s, cx| s.step_agent(1, false, cx)));
+    assert_eq!(focused(cx).as_ref(), Some(&order[1]));
+    assert!(sidebar.update(cx, |s, cx| s.step_agent(-1, false, cx)));
+    assert_eq!(focused(cx).as_ref(), Some(&order[0]));
+
+    // Nothing here runs, so nothing is waiting: the step says so and stays.
+    assert!(!sidebar.update(cx, |s, cx| s.step_agent(1, true, cx)));
+    assert_eq!(focused(cx).as_ref(), Some(&order[0]));
+}

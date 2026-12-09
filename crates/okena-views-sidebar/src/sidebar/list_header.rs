@@ -47,6 +47,15 @@ impl Sidebar {
         )
     }
 
+    /// Show the Agents overview (`agents`) or the Projects one in the main
+    /// area: what the nav's entry does, for a shortcut.
+    pub fn show_overview(&mut self, agents: bool, cx: &mut Context<Self>) {
+        self.open_overview(
+            if agents { SidebarList::Agents } else { SidebarList::Projects },
+            cx,
+        );
+    }
+
     /// Show everything in `list` in the main area.
     ///
     /// Reached from the HARNESS nav's Projects and Agents entries. It does not

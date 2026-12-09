@@ -315,6 +315,20 @@ impl WindowView {
         self.project_columns.get(&project_id).cloned()
     }
 
+    /// Go to the next or previous agent session, or with `waiting_only` the
+    /// next one waiting on you, saying so when there is none.
+    pub(crate) fn step_agent(&mut self, delta: isize, waiting_only: bool, cx: &mut Context<Self>) {
+        let moved = self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.step_agent(delta, waiting_only, cx));
+        if !moved {
+            crate::views::panels::toast::ToastManager::info(
+                if waiting_only { "No agent is waiting on you" } else { "No agent sessions" },
+                cx,
+            );
+        }
+    }
+
     /// Run a session control on the focused project's column.
     pub(crate) fn run_session_command(
         &mut self,

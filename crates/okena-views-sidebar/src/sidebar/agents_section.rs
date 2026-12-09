@@ -1105,6 +1105,63 @@ impl Sidebar {
         agent_order::order_live(&live, &workspace.data().project_order, sort_mode)
     }
 
+    /// The agent to move to from `current` by `delta` steps through `order`,
+    /// wrapping at the ends. With nothing current, a step forward starts at
+    /// the top and a step back at the bottom.
+    pub(super) fn step_through(order: &[String], current: Option<&str>, delta: isize) -> Option<String> {
+        if order.is_empty() {
+            return None;
+        }
+        let len = order.len() as isize;
+        let at = current.and_then(|id| order.iter().position(|o| o == id));
+        let next = match at {
+            Some(at) => (at as isize + delta).rem_euclid(len),
+            None if delta >= 0 => 0,
+            None => len - 1,
+        };
+        Some(order[next as usize].clone())
+    }
+
+    /// The live agents in list order; with `waiting_only`, just the ones
+    /// whose card wants you.
+    pub(super) fn agent_step_order(&self, waiting_only: bool, cx: &App) -> Vec<String> {
+        let workspace = self.workspace.read(cx);
+        self.live_agent_order(workspace)
+            .into_iter()
+            .filter(|placed| {
+                !waiting_only
+                    || workspace
+                        .project(&placed.id)
+                        .and_then(|p| Some((p, p.agent_role()?)))
+                        .is_some_and(|(p, role)| {
+                            self.live_session_row(p, role, workspace, None)
+                                .card
+                                .wants_attention()
+                        })
+            })
+            .map(|placed| placed.id)
+            .collect()
+    }
+
+    /// Go to the next (`delta` 1) or previous (-1) agent session in the
+    /// order the Agents list draws them, from the project on screen. With
+    /// `waiting_only`, only agents waiting on you are stops. Returns whether
+    /// there was one to go to.
+    pub fn step_agent(&mut self, delta: isize, waiting_only: bool, cx: &mut Context<Self>) -> bool {
+        let order = self.agent_step_order(waiting_only, cx);
+        let current = {
+            let fm = self.focus_manager.read(cx);
+            fm.focused_project_id()
+                .cloned()
+                .or_else(|| fm.focused_terminal_state().map(|state| state.project_id))
+        };
+        let Some(next) = Self::step_through(&order, current.as_deref(), delta) else {
+            return false;
+        };
+        self.focus_project_from_sidebar(next, true, cx);
+        true
+    }
+
     /// Fold or unfold the sub-agents under the agent `id`. Kept in the
     /// window's sidebar tree, so a fold outlasts a restart like the rest of it.
     pub(super) fn toggle_agent_group(&mut self, id: &str, cx: &mut Context<Self>) {

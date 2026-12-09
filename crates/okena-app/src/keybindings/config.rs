@@ -466,6 +466,26 @@ impl KeybindingConfig {
             ],
         );
 
+        // What the main area shows, and which agent. The `cmd-k` chords name
+        // a view by a letter (`a` is Tasks, see ShowHarness); the brackets
+        // step through views the way cmd-shift-brackets step through spaces.
+        for (action, mac, other) in [
+            ("ShowHome", "cmd-k cmd-h", "ctrl-k ctrl-h"),
+            ("ShowAgentsOverview", "cmd-k cmd-g", "ctrl-k ctrl-g"),
+            ("ShowProjectsOverview", "cmd-k cmd-p", "ctrl-k ctrl-p"),
+            ("ShowLibrary", "cmd-k cmd-l", "ctrl-k ctrl-l"),
+            ("NextView", "cmd-alt-]", "ctrl-alt-]"),
+            ("PreviousView", "cmd-alt-[", "ctrl-alt-["),
+            ("NextAgent", "cmd-alt-n", "ctrl-alt-n"),
+            ("PreviousAgent", "cmd-alt-p", "ctrl-alt-p"),
+            ("NextWaitingAgent", "cmd-alt-a", "ctrl-alt-a"),
+        ] {
+            bindings.insert(
+                action.to_string(),
+                vec![cmd_default(mac, None), ctrl_default(other, None)],
+            );
+        }
+
         // The focused agent session's controls.
         for (action, mac, other) in [
             ("RestartAgentSession", "cmd-alt-r", "ctrl-alt-r"),

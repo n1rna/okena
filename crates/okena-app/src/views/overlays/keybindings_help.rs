@@ -1332,13 +1332,17 @@ impl Render for KeybindingsHelp {
         }
         let category_order = [
             "Global",
+            "Views",
+            "Agents",
             "Terminal",
             "Navigation",
             "Search",
             "Fullscreen",
             "Layout",
             "Project",
-            "Agents",
+            "Spaces",
+            "Window",
+            "Harness",
             "Services",
             "Git",
             "Other",
