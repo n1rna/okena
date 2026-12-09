@@ -687,6 +687,7 @@ impl DaemonCore {
                 reactor.state_version.clone(),
             ));
             let (git_index_change_tx, git_index_change_rx) = mpsc::unbounded_channel();
+            let pr_checks = crate::git_poll::PrChecksCache::default();
             tokio::task::spawn_local(crate::git_poll::run_git_poll(
                 reactor.workspace.clone(),
                 git_status_tx.clone(),
@@ -697,6 +698,7 @@ impl DaemonCore {
                 crate::git_poll::GitChangeSignals {
                     terminals: terminals.clone(),
                     index_change_rx: git_index_change_rx,
+                    pr_checks: pr_checks.clone(),
                 },
             ));
             let ai_proxy_poll = claude_pane_env.ai_proxy().clone();
@@ -865,6 +867,7 @@ impl DaemonCore {
                 claude_hub,
                 ai_proxy_poll,
                 crate::command_loop::inspect_docker_compose_containers,
+                pr_checks,
             );
             tokio::pin!(cmd);
             let interrupted = tokio::select! {
