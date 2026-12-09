@@ -5,6 +5,7 @@ import type { ApiProject, StateResponse } from "../api/types";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useAgentAttention } from "../hooks/useAgentAttention";
 import { useSessionShortcuts } from "../hooks/useSessionShortcuts";
+import { useSetupStatus } from "../hooks/useSetupStatus";
 import { collectTerminalIds } from "../utils/layout";
 import { Sidebar } from "./Sidebar";
 import { TerminalArea } from "./TerminalArea";
@@ -16,6 +17,7 @@ import { ClaudePanelHost } from "./ClaudePanel";
 import { Toasts } from "./Toasts";
 import { AgentSessionPanel } from "./agents/AgentSessionPanel";
 import { NewAgentDialogHost } from "./agents/NewAgentDialog";
+import { SetupPage } from "./setup/SetupPage";
 import { ACTIVITY_COLOR } from "./agents/agentStyles";
 import { ACTIVITY_LABEL, agentPane, isAgentSession, liveTerminals, sessionActivity, sessionTitle } from "../utils/agents";
 import { activeSpaceId, inSpace } from "../utils/sidebar";
@@ -24,6 +26,7 @@ export function WorkspaceLayout() {
   const isMobile = useIsMobile();
   useAgentAttention();
   useSessionShortcuts();
+  useSetupStatus();
   return (
     <>
       {isMobile ? <MobileLayout /> : <DesktopLayout />}
@@ -54,6 +57,9 @@ function DesktopLayout() {
           <Sidebar />
         </aside>
         <main className="project-overview flex min-w-0 flex-1 flex-col">
+          {state.setupOpen ? (
+            <SetupPage />
+          ) : (
           <div className="project-strip">
             {state.workspace ? (
               projects.length > 0 ? (
@@ -73,6 +79,7 @@ function DesktopLayout() {
               <OverviewEmptyState label="Loading workspace..." />
             )}
           </div>
+          )}
         </main>
       </div>
       <StatusBar />
@@ -412,7 +419,7 @@ function MobileLayout() {
         </>
       )}
 
-      {session && !closed && (
+      {session && !closed && !state.setupOpen && (
         <div role="tablist" className="flex flex-shrink-0 border-b border-[var(--ok-border)] bg-[var(--ok-header)] pl-14">
           {tabButton("info", "Info")}
           {tabButton("terminal", "Terminal")}
@@ -421,7 +428,11 @@ function MobileLayout() {
 
       {/* Main terminal area */}
       <main className="flex-1 min-h-0">
-        {showInfo && project ? (
+        {state.setupOpen ? (
+          <div className="h-full pt-12">
+            <SetupPage />
+          </div>
+        ) : showInfo && project ? (
           <div className={`h-full ${closed ? "pt-12" : ""}`}>
             <AgentSessionPanel project={project} />
           </div>
