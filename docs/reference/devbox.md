@@ -83,7 +83,7 @@ The rows, in order:
 | `slack` | the bot token secret is set and `automations.slack` has a `channel` or `dm_user` | `todo` when only one of the two is there; `optional` when neither |
 | `automations` | `automations.enabled` with at least one job, the intake or auto-approve; the detail counts the jobs and says whether intake, auto-approve and loops are on | `optional`: switched off, or on with none of the three (the switch and the loops are on in a new profile) |
 | `secrets` | the row is there only when some project's effective [worktree setup](worktrees.md#secret-files) names `secret_files`. `done` when the `onepassword_token` secret is set and a provider is found (the `op` CLI, or a Python with the 1Password SDK); the detail counts the projects and names the provider | `todo`: without the token, the hint is the `automations_set_secret` command to run yourself; with the token but no provider, how to install one |
-| `cmd_twr` | never: the row is there only on a box with a cmd-twr config | `todo`, with the hint `okena import cmd-twr --dry-run`; `optional` once okena has a project and a signed-in task connection |
+| `cmd_twr` | the row is there only on a box with a cmd-twr config. `done` once `okena import cmd-twr` was applied and left no step `failed` or `blocked` (read from the import's marker); the detail says how many of cmd-twr's automations are still on beside okena's | `todo`, with the hint `okena import cmd-twr --dry-run`, or `okena import cmd-twr` after an import that left steps failed or blocked; `optional` once okena has a project and a signed-in task connection |
 
 How each check is made:
 
@@ -169,10 +169,11 @@ checks it, so a file the daemon refuses shows the daemon's own words.
 Closing the panel drops the text, the plan and the export; nothing of a
 pasted file is kept in the page or the browser.
 
-#### Import from cmd-twr
+#### The cmd-twr row
 
 The `cmd_twr` row sends `machine_import` with `source: "cmd-twr"` and shows
-the answer as the same kind of plan.
+the answer as the same kind of plan ([Import from cmd-twr](#import-from-cmd-twr)
+says what is in it).
 
 - **Preview import**: `dry_run: true`. Changes nothing.
 - **Import**, after a preview: `dry_run: false`, `disable_source: false`. It
@@ -343,6 +344,85 @@ job's project is written by name. Read the file
 before sharing it: a prompt may still say something only its author should
 see.
 
+## Import from cmd-twr
+
+`okena import cmd-twr [--dry-run] [--disable-source] [--json]`
+(`machine_import {source: "cmd-twr", dry_run, disable_source}`) brings a
+cmd-twr installation on the daemon's machine into okena: its projects,
+worktrees, in-flight Claude conversations, keys and automations. It replies a
+plan like `machine_setup_apply` and prints one `state<TAB>kind<TAB>title<TAB>detail`
+line per step; it exits 1 when a step is `failed` or `blocked`. Run it with
+`--dry-run` first: that only reads, and writes nothing anywhere, neither in
+okena nor in cmd-twr.
+
+It reads `/data/.config/cmd-twr` (`OKENA_CMD_TWR_DIR` names another) and each
+project's worktrees under its `[worktree] base_dir` (`OKENA_CMD_TWR_WORKTREES_DIR`
+names one directory for all, as `<dir>/<project>/<branch>`). Missing files are
+nothing to import; unknown keys are ignored. A file that does not parse fails
+only its own step, which names the file and the line; the parser's own message
+is not repeated, since it may quote a key.
+
+What becomes of what (the daemon's `machines/import_cmd_twr.rs`):
+
+| cmd-twr | okena |
+|---|---|
+| `projects/<name>.toml` with `main_repo` | a [setup file](#setup-file) repository with `repos_dir` and `dir` naming the existing checkout, so it is added, never cloned. A checkout without an `origin` a setup file takes (none, a path, a token in it), or a second checkout of one repository, is added by its path (`AddProject`) |
+| `[worktree] copy_files`, `symlink`, `hardlink`; `[[project.secret_files]]`; services with `auto_port` | the repository's `worktree_setup`: `copy`, `symlink`, `hardlink`, `secret_files` (a mapping without `field` reads `notesPlain`), one port per service under its `port_env`. A second service with the same variable is `skipped`; cmd-twr's cross-service variables are not imported |
+| each checkout under `<base_dir>/<project>/` | added under its project (`AddProject` with `nest_worktree`) |
+| its `.twr.json` `claude_session_id` | a closed agent session holding that conversation (`agent_adopt_session`), linked to `issue_identifier`'s Linear task when `issue_id` is recorded too. Nothing is started: reopening it in okena resumes the conversation (`claude --resume <id>`), once cmd-twr's session is stopped. `skipped` when Claude has no transcript of it on this machine. Every session step also gives the `claude --resume` command to run by hand |
+| `[linear] api_key` (the active project's first; `linear_api_key` in `config.toml` for an old install) | the Linear task connection, signed in with `tasks_connect_api_key`, which checks the key with Linear first. Other projects' keys and `extra_api_keys` are `skipped` |
+| `[slack] bot_token`, `dm_user_id` / `dm_user_email`, `channel_id` | the secret `slack_bot_token`; `automations.slack.dm_user` / `channel` |
+| `onepassword_token` | the secret `onepassword_token` |
+| `auto_approve_prs_enabled`, `auto_approve_prs_authors` | `automations.auto_approve`. Without an authors list cmd-twr approves for its built-in one, which okena does not know: `skipped` |
+| `[linear_intake]` of every project | `automations.intake`, keeping cmd-twr's `label_prefix` so labelled tickets keep working; teams (else `[linear] default_team`) map to their project; triggers `build` and `build-n-merge` (loop to merged). `analyze` and `default_model` / `extra` are `skipped` |
+| the active project's `[loops]` and `[loops.merge]`; every project's `reviewers` | `automations.loops` (`enabled`, `default_goal`, `merge.method`, `remind_minutes`, `escalate_minutes`, `wait_for_ci_before_review`, `reviewers`). A project without `reviewers` uses cmd-twr's built-in list: `skipped` |
+| `crons.json` | `automations.jobs`: `schedule` and `github_workflow` triggers, `prompt` / `skill` / `command` runs, `on_conflict`, `cli`, `model`, `notify_slack`, `append_prompt`. `effort` and a skill's `workflow_name` are `skipped`; a job with nothing to run is `skipped` |
+| `tower.json` `mode` | `automations.orchestrator.mode` (and `project` from `home_project`) |
+| `fable_limit_fallback` | `automations.fable_fallback` |
+| the active project's `auto_pull_enabled` / `auto_pull_minutes` | `automations.main_pull` for that project |
+| the active project's `default_cli` | `agent.command` when it is `claude` or `codex` |
+| Plain and Sentry triage, HubSpot, Google Workspace, environments, service commands, docs services, the bootstrap script, IDEs, the Slack bridge, the Linear support team, the port pool, the OAuth relay and ngrok services, push devices, deploy watches, session titles | `skipped`, each with a one-line reason |
+
+No key or token is ever in a step, a log line, a reply or an error: a value
+read from cmd-twr only goes to the store that keeps it, and every step's text
+has those values cut out before it leaves.
+
+### Switching cmd-twr off
+
+Without `--disable-source` cmd-twr keeps running beside okena: the plan's
+`cmd_twr.still_on` step says that both act on the same tickets and pull
+requests, and one `todo` step per automation says how it would be switched
+off. With `--disable-source` each automation is switched off only when its
+okena step ended `done` (else it is `skipped`, "left on"), and only after
+cmd-twr's config directory was copied to `<dir>.okena-backup-<timestamp>`
+beside it (mode 0700; it holds cmd-twr's keys, so delete it when done).
+cmd-twr's own local API is used where it has an endpoint and answers
+(`http://127.0.0.1:<[server] port>`, or `OKENA_CMD_TWR_URL`):
+
+| Automation | Through | Else |
+|---|---|---|
+| auto-approve | `PUT /api/settings/config` | `auto_approve_prs_enabled = false` in `config.toml` |
+| Linear intake (active project) | `PUT /api/linear-intake/schedule` | `[linear_intake] enabled = false` in the project's file |
+| Linear intake (other projects), loops | – | `[linear_intake] enabled` / `[loops] enabled = false` |
+| main pull | `PUT /api/settings/config` | `[project] auto_pull_enabled = false` |
+| orchestrator | `PUT /api/tower/mode` to `observe` | `mode` in `tower.json` |
+| a job | `PATCH /api/crons/<id>` | `enabled = false` for the job in `crons.json` |
+
+A TOML file is edited in place, keeping its comments. Each step says what
+changed and how to undo it: switch it on again in cmd-twr, or copy the file
+back from the backup and restart cmd-twr. A key cmd-twr reads only at start
+(loops, intake of another project) says so.
+
+### Running it again
+
+It is idempotent. What okena already has is `done`; keys already set in
+okena are kept, not overwritten. `<profile>/import_cmd_twr.json` (okena's
+profile, never cmd-twr's directory) records when it was applied, how many
+steps ended `failed` or `blocked`, how many cmd-twr automations are still on
+and what was switched off, so a second run does not read cmd-twr's
+switched-off keys as the person's choice. The `cmd_twr` checklist row reads
+it: `done` after an import that left nothing failed or blocked.
+
 ## By hand
 
 ### 1. The daemon
@@ -398,4 +478,5 @@ box picked.
 
 Coming from cmd-twr: whatever okena takes over (auto-approve, Linear intake,
 loops, crons) has to be switched off in cmd-twr, or both act on the same
-ticket or pull request.
+ticket or pull request. `okena import cmd-twr --disable-source` does it
+([Import from cmd-twr](#import-from-cmd-twr)).

@@ -368,3 +368,29 @@ Success looks like this:
   now replaced wherever it appears, the name too when it is more than one
   word. A single-word name inside a longer text is left; the docs tell the
   person to read the export before sharing it.
+- 2026-12-09, WU5. cmd-twr's model differs from the brief here: `[loops]
+  enabled` and `auto_pull_enabled` are read for the active project only (one
+  loop supervisor, started at cmd-twr's start; main pull of the active
+  checkout), so only the active project's are imported and switched off,
+  and another project's `auto_pull_enabled` is `skipped`. The intake, by
+  contrast, polls every project with it on. `reviewers` and
+  `auto_approve_prs_authors` default to built-in lists when the key is
+  missing: those are `skipped`, not guessed, and cmd-twr's auto-approve
+  stays on. `tower.json` missing means mode `act`; nothing is imported then.
+  The playbooks also claim an `analyze` label (an analysis gated on a
+  person): `skipped`, so those tickets stay cmd-twr's. A worktree's
+  conversation is `claude_session_id` in `.twr.json` as the brief says;
+  `claude_session_ids` (older ones) is not read.
+- 2026-12-09, WU5. A worktree is added with `AddProject {nest_worktree}`
+  rather than `AddDiscoveredWorktree`, which needs the repository's
+  project id first. A conversation becomes a closed session
+  (`agent_adopt_session`, new) that `AgentReopen` resumes with `claude
+  --resume <id>`; it is not started, since cmd-twr's own session may still
+  hold the conversation. Plain and Sentry triage are left on in cmd-twr:
+  okena has no counterpart, so switching them off would drop the work.
+- 2026-12-09, WU5. Switching off goes through cmd-twr's API where it has
+  an endpoint and answers (auto-approve and main pull through `PUT
+  /api/settings/config`, intake through `PUT /api/linear-intake/schedule`,
+  the orchestrator through `PUT /api/tower/mode`, a job through `PATCH
+  /api/crons/<id>`), else the config key, edited with `toml_edit` so
+  comments stay. Loops have no endpoint. Not run against a real cmd-twr.
