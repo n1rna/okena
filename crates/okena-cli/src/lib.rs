@@ -8,6 +8,7 @@ pub mod parser;
 pub mod register;
 pub mod resolve;
 pub mod setup;
+pub mod setup_file;
 pub mod status;
 
 use clap::Parser as _;
@@ -233,6 +234,12 @@ fn dispatch(cli: Cli) -> i32 {
         },
         Command::Setup { cmd } => match cmd {
             parser::SetupCmd::Status { json } => setup::cli_status(json),
+            parser::SetupCmd::Apply {
+                source,
+                dry_run,
+                json,
+            } => setup_file::cli_apply(&source, dry_run, json),
+            parser::SetupCmd::Export { output } => setup_file::cli_export(output.as_deref()),
         },
         Command::State => commands::cli_state(),
         Command::Mcp => mcp::run(),

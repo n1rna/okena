@@ -1343,7 +1343,9 @@ pub fn execute_action(
         | ActionRequest::MachineJoinStatus { .. }
         | ActionRequest::MachineList
         | ActionRequest::MachineRemove { .. }
-        | ActionRequest::MachineSetupStatus => {
+        | ActionRequest::MachineSetupStatus
+        | ActionRequest::MachineSetupApply { .. }
+        | ActionRequest::MachineSetupExport => {
             ActionResult::Err("machines are handled by the daemon".to_string())
         }
         ActionRequest::GetWorktreeSetup { .. }

@@ -10,13 +10,16 @@
 //! Answers the `Machine*` actions; set up by [`init`] in `daemon.rs`.
 //!
 //! [`setup`] is about this machine, not another: the checklist of what is
-//! set up on it (`MachineSetupStatus`).
+//! set up on it (`MachineSetupStatus`). So is [`setup_apply`]: it plans and
+//! applies a setup file here, and writes this machine's own
+//! (`MachineSetupApply`, `MachineSetupExport`).
 
 pub mod install;
 mod join;
 pub mod probe;
 pub mod run;
 pub mod setup;
+pub mod setup_apply;
 pub mod ssh;
 pub mod tunnel;
 
@@ -44,19 +47,29 @@ struct Context {
     settings: Arc<Mutex<AppSettings>>,
     jobs: Mutex<Vec<Arc<Mutex<MachineJob>>>>,
     tunnels: tunnel::Tunnels,
+    /// The daemon's own command loop, for applying a setup file.
+    bridge: okena_remote_server::bridge::BridgeSender,
+    /// Held while a setup file is applied: one at a time.
+    applying: tokio::sync::Mutex<()>,
 }
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
 
 /// Set up the module and start the tunnels of every saved machine. Needs a
 /// tokio runtime.
-pub fn init(workspace: Arc<Mutex<Workspace>>, settings: Arc<Mutex<AppSettings>>) {
+pub fn init(
+    workspace: Arc<Mutex<Workspace>>,
+    settings: Arc<Mutex<AppSettings>>,
+    bridge: okena_remote_server::bridge::BridgeSender,
+) {
     let first = CONTEXT
         .set(Context {
             workspace,
             settings,
             jobs: Mutex::new(Vec::new()),
             tunnels: tunnel::Tunnels::default(),
+            bridge,
+            applying: tokio::sync::Mutex::new(()),
         })
         .is_ok();
     if !first {
@@ -175,6 +188,10 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
             Ok(serde_json::json!({ "removed": name }))
         }
         ActionRequest::MachineSetupStatus => setup::handle(&ctx.workspace, &ctx.settings).await,
+        ActionRequest::MachineSetupApply { file, dry_run } => {
+            setup_apply::handle_apply(file, dry_run).await
+        }
+        ActionRequest::MachineSetupExport => setup_apply::handle_export().await,
         _ => Err("not a machine action".into()),
     }
 }

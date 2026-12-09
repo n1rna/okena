@@ -23,6 +23,11 @@ use the `setup-okena` skill instead; `okena skill install` installs both.
 - `okena setup status` — what is set up on the daemon's machine and what is left
   (`id<TAB>done|todo|error|optional<TAB>detail<TAB>hint`; `--json`); exits 1 while a
   row is `todo` or `error`.
+- `okena setup apply <path|-|https://…|gh:owner/repo/path[@ref]> [--dry-run]` — apply
+  a team's setup file (repositories, agent, tracker, automations) to the daemon's
+  machine (`state<TAB>kind<TAB>title<TAB>detail` per step; `--json`); exits 1 when a
+  step is `failed` or `blocked`. `okena setup export [-o <path>]` writes this
+  machine's setup as one, without keys or anything personal.
 - `okena ai accounts` — AI proxy pool logins without credentials
   (`id<TAB>label<TAB>email<TAB>login_epoch<TAB>refresh_epoch<TAB>ok|expiring|rejected`; `--json`).
 
