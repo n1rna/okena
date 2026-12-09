@@ -52,6 +52,7 @@ imports keep working. Same for `crate::settings::HooksConfig`,
 | `claude_env.rs` | Shared gpui-free `CLAUDE_CONFIG_DIR` / Claude PTY env resolution. |
 | `claude_remote_env.rs` | Claude remote PTY env (`BUN_OPTIONS` preload, `OKENA_BIN`, channel flag); explicit removals when off. |
 | `remote_sync.rs` | Remote reconciliation helpers. |
+| `worktree_setup.rs` | Applying a `WorktreeSetup` (`okena-core`): copy / symlink / hardlink from the main checkout, the `SecretFileProvider` seam (`secret_file_provider()`, none yet), port assignment (`assign_ports`, `Workspace::assign_worktree_ports`) and publishing a worktree's ports to launchers (`CheckoutEnvSync`). Reports per item; never fails the worktree. |
 
 ## Key Patterns
 

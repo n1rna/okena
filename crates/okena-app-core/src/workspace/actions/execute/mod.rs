@@ -1346,6 +1346,9 @@ pub fn execute_action(
         | ActionRequest::MachineSetupStatus => {
             ActionResult::Err("machines are handled by the daemon".to_string())
         }
+        ActionRequest::GetWorktreeSetup { .. } | ActionRequest::SetWorktreeSetup { .. } => {
+            ActionResult::Err("worktree setup is handled by the daemon".to_string())
+        }
         ActionRequest::AgentHandoverAttach {
             bundle,
             repo_project_id,
@@ -2688,6 +2691,8 @@ mod reconnect_shell_tests {
         pending_agent_resume: Option<okena_core::agent_session::AgentSession>,
     ) -> Workspace {
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "project".into(),
             name: "Project".into(),

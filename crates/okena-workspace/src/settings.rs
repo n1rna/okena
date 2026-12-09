@@ -1175,6 +1175,14 @@ pub struct AppSettings {
     #[serde(default)]
     pub worktree: WorktreeConfig,
 
+    /// The ports a worktree setup hands out (`docs/reference/worktrees.md`),
+    /// both ends included. Per machine: one port belongs to one worktree.
+    #[serde(
+        default,
+        skip_serializing_if = "okena_core::worktree_setup::PortRange::is_default"
+    )]
+    pub worktree_ports: okena_core::worktree_setup::PortRange,
+
     /// Engineering-harness defaults (agent session root).
     #[serde(default)]
     pub harness: HarnessConfig,
@@ -1399,6 +1407,7 @@ impl Default for AppSettings {
             harness_files: HarnessFilesSettings::default(),
             harness: HarnessConfig::default(),
             github_enterprise_hosts: Vec::new(),
+            worktree_ports: Default::default(),
             gh_path: None,
             automations: Default::default(),
             machines: Default::default(),

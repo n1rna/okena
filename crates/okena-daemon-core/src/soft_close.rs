@@ -138,6 +138,8 @@ mod tests {
 
     fn workspace_with_terminal() -> WorkspaceData {
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Project p1".to_string(),

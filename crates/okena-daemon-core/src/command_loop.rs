@@ -3567,6 +3567,28 @@ pub async fn daemon_command_loop(
                             Err(e) => CommandResult::Err(e),
                         }
                     }
+                    ActionRequest::GetWorktreeSetup { project_id } => {
+                        // The lock is released before `okena.yaml` is read.
+                        let query = crate::worktree_setup::query(&workspace.lock(), &project_id);
+                        match query {
+                            Ok(query) => json_ok(&crate::worktree_setup::describe(query)),
+                            Err(error) => CommandResult::Err(error),
+                        }
+                    }
+                    ActionRequest::SetWorktreeSetup { project_id, setup } => {
+                        let mut cx =
+                            DaemonWorkspaceCx::new(&workspace_tick, &hook_runner, &hook_monitor);
+                        let result = crate::worktree_setup::set(
+                            &mut workspace.lock(),
+                            &project_id,
+                            setup,
+                            &mut cx,
+                        );
+                        match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(error) => CommandResult::Err(error),
+                        }
+                    }
                     ActionRequest::SpaceContents { space_id } => {
                         let held = okena_workspace::spaces::contents(
                             workspace.lock().data(),
@@ -4553,6 +4575,36 @@ pub async fn daemon_command_loop(
                                                 })
                                                 .await
                                             };
+                                            // Worktree setup, first half: files, on the
+                                            // blocking pool with no lock held. Before the
+                                            // staleness check, so nothing awaits between
+                                            // that check and the workspace mutation below.
+                                            let (setup, setup_report) = if matches!(&git, Ok(Ok(()))) {
+                                                let project_setup = workspace
+                                                    .lock()
+                                                    .worktree_setup_owner(&new_id_task)
+                                                    .map(|owner| owner.worktree_setup.clone())
+                                                    .unwrap_or_default();
+                                                let main_root = git_root.clone();
+                                                let worktree_root =
+                                                    std::path::PathBuf::from(&worktree_path);
+                                                tokio::task::spawn_blocking(move || {
+                                                    crate::worktree_setup::apply_files_blocking(
+                                                        &project_setup,
+                                                        &main_root,
+                                                        &worktree_root,
+                                                    )
+                                                })
+                                                .await
+                                                .unwrap_or_else(|join| {
+                                                    log::error!(
+                                                        "worktree-setup: task failed: {join}"
+                                                    );
+                                                    Default::default()
+                                                })
+                                            } else {
+                                                Default::default()
+                                            };
                                             let stale = workspace.lock().data_replacement_epoch()
                                                 != operation_epoch;
                                             if stale {
@@ -4589,6 +4641,16 @@ pub async fn daemon_command_loop(
                                                             &hook_monitor,
                                                         );
                                                         let mut ws = workspace.lock();
+                                                        // Second half: ports, under the lock,
+                                                        // still before the hook fires.
+                                                        crate::worktree_setup::finish(
+                                                            &mut ws,
+                                                            &new_id_task,
+                                                            &setup,
+                                                            setup_report,
+                                                            app_settings.worktree_ports,
+                                                            &mut cx,
+                                                        );
                                                         if layout == Some(WorktreeLayout::Single) {
                                                             ws.use_single_terminal_layout(
                                                                 &new_id_task,
@@ -8620,6 +8682,8 @@ mod tests {
     fn workspace_with_uninitialized_terminal(path: &str) -> WorkspaceData {
         use okena_state::{LayoutNode, ProjectData};
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Project p1".to_string(),
@@ -9415,6 +9479,8 @@ mod tests {
     fn workspace_restored_with_on_open(path: &str, on_open: &str) -> WorkspaceData {
         use okena_state::{HooksConfig, LayoutNode, ProjectData, ProjectHooks};
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Project p1".to_string(),
@@ -10141,6 +10207,8 @@ mod tests {
     fn workspace_with_initialized_terminal(terminal_id: &str) -> WorkspaceData {
         use okena_state::{LayoutNode, ProjectData};
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Project p1".to_string(),
@@ -10446,6 +10514,8 @@ mod tests {
         use okena_state::{LayoutNode, ProjectData, WorktreeMetadata};
         let mk = |id: &str, worktree_info: Option<WorktreeMetadata>, worktree_ids: Vec<String>| {
             ProjectData {
+                worktree_ports: Vec::new(),
+                worktree_setup: Default::default(),
                 space_id: okena_core::spaces::default_space_id(),
                 id: id.to_string(),
                 name: format!("Project {id}"),
@@ -12179,6 +12249,172 @@ mod tests {
             .await;
     }
 
+    /// The whole create path: the setup from `okena.yaml` and from the project
+    /// is applied after the checkout and before `on_worktree_create`, whose
+    /// terminal sees the files and the port.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn create_worktree_applies_its_setup_before_the_create_hook() {
+        use okena_hooks::{HookMonitor, HookRunner};
+        use okena_terminal::backend::LocalBackend;
+        use okena_terminal::pty_manager::PtyManager;
+        use okena_terminal::session_backend::SessionBackend;
+
+        let repo = TempRepo::new();
+        std::fs::write(
+            repo.0.join("okena.yaml"),
+            r#"
+worktree_setup:
+  copy: [".env", "absent.txt"]
+  symlink: ["node_modules"]
+  hardlink: ["repo-cache.bin"]
+  ports:
+    - name: web
+      env: FIXTURE_E2E_PORT
+  secret_files:
+    - vault: team
+      item: api
+      field: env
+      dest: .env.secret
+"#,
+        )
+        .expect("write okena.yaml");
+        std::fs::write(repo.0.join(".env"), "A=1\n").expect("write .env");
+        std::fs::create_dir_all(repo.0.join("node_modules/pkg")).expect("mk node_modules");
+        std::fs::write(repo.0.join("repo-cache.bin"), "repo").expect("write repo cache");
+        std::fs::write(repo.0.join("mine.bin"), "mine").expect("write project cache");
+
+        let mut h = harness();
+        let (pty_manager, _pty_events) = PtyManager::new(SessionBackend::None);
+        h.backend = Arc::new(LocalBackend::new(Arc::new(pty_manager)));
+        h.hook_runner = Some(HookRunner::new(h.backend.clone(), h.terminals.clone()));
+        h.hook_monitor = Some(HookMonitor::new());
+        let hook = "{ cat .env; printf 'port=%s\\n' \"$FIXTURE_E2E_PORT\"; } > hook.out";
+        *h.workspace.lock() = Workspace::new(split_parent_workspace(&repo, Some(hook)));
+        let workspace = h.workspace.clone();
+        let monitor = h.hook_monitor.clone().expect("monitor");
+        let (bridge_tx, bridge_rx) = bridge_channel();
+
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async move {
+                let handle = h.spawn_loop(bridge_rx);
+
+                // The project overrides one field; the others stay the repository's.
+                let set = RemoteCommand::Action(ActionRequest::SetWorktreeSetup {
+                    project_id: "p1".to_string(),
+                    setup: okena_core::worktree_setup::WorktreeSetup {
+                        hardlink: vec!["mine.bin".to_string()],
+                        ..Default::default()
+                    },
+                });
+                assert!(matches!(
+                    request(&bridge_tx, set, "set").await,
+                    CommandResult::Ok(_)
+                ));
+
+                let create = |branch: &str| {
+                    RemoteCommand::Action(ActionRequest::CreateWorktree {
+                        project_id: "p1".to_string(),
+                        branch: branch.to_string(),
+                        create_branch: true,
+                        window: None,
+                        layout: Some(WorktreeLayout::Single),
+                        terminal_name: None,
+                        wait: true,
+                        start_page: false,
+                    })
+                };
+                let created = request(&bridge_tx, create("feature-a"), "create").await;
+                let CommandResult::Ok(Some(reply)) = created else {
+                    panic!("expected a ready worktree, got {created:?}");
+                };
+                let first_id = reply["project_id"].as_str().expect("project id").to_string();
+                let root = std::path::PathBuf::from(reply["path"].as_str().expect("path"));
+
+                assert_eq!(std::fs::read_to_string(root.join(".env")).unwrap(), "A=1\n");
+                assert!(
+                    std::fs::symlink_metadata(root.join("node_modules"))
+                        .unwrap()
+                        .file_type()
+                        .is_symlink()
+                );
+                assert_eq!(std::fs::read_to_string(root.join("mine.bin")).unwrap(), "mine");
+                assert!(!root.join("repo-cache.bin").exists(), "the project's hardlink won");
+                assert!(!root.join(".env.secret").exists(), "nothing fetches secrets");
+
+                let first_port = {
+                    let ws = workspace.lock();
+                    let ports = &ws.project(&first_id).expect("worktree").worktree_ports;
+                    assert_eq!(ports.len(), 1);
+                    assert_eq!(ports[0].env, "FIXTURE_E2E_PORT");
+                    ports[0].port
+                };
+                assert!((41000..=49999).contains(&first_port));
+
+                // The hook's terminal started after the setup.
+                let expected = format!("A=1\nport={first_port}\n");
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    loop {
+                        if std::fs::read_to_string(root.join("hook.out")).ok().as_deref()
+                            == Some(expected.as_str())
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "hook output: {:?}",
+                        std::fs::read_to_string(root.join("hook.out"))
+                    )
+                });
+
+                // A missing source and an unfetched secret fail nothing.
+                assert!(monitor.drain_pending_toasts().is_empty());
+
+                // A second worktree gets a port of its own.
+                let created = request(&bridge_tx, create("feature-b"), "create").await;
+                let CommandResult::Ok(Some(reply)) = created else {
+                    panic!("expected a ready worktree, got {created:?}");
+                };
+                let second_id = reply["project_id"].as_str().expect("project id").to_string();
+                let second_port = workspace
+                    .lock()
+                    .project(&second_id)
+                    .expect("worktree")
+                    .worktree_ports[0]
+                    .port;
+                assert_ne!(first_port, second_port);
+
+                let get = RemoteCommand::Action(ActionRequest::GetWorktreeSetup {
+                    project_id: second_id.clone(),
+                });
+                let CommandResult::Ok(Some(setup)) = request(&bridge_tx, get, "get").await else {
+                    panic!("expected the setup");
+                };
+                assert_eq!(setup["project_id"], "p1");
+                assert_eq!(setup["sources"]["hardlink"], "project");
+                assert_eq!(setup["sources"]["copy"], "repository");
+                assert_eq!(setup["effective"]["hardlink"], serde_json::json!(["mine.bin"]));
+                assert_eq!(setup["ports"][0]["port"], second_port);
+                assert_eq!(setup["worktrees"].as_array().expect("worktrees").len(), 2);
+
+                for id in [&first_id, &second_id] {
+                    let ws = workspace.lock();
+                    let project = ws.project(id).expect("worktree");
+                    okena_terminal::checkout_env::clear(
+                        okena_workspace::persistence::worktree_checkout_path(project),
+                    );
+                }
+                drop(bridge_tx);
+                handle.await.expect("loop task joins");
+            })
+            .await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn waited_create_worktree_replies_with_its_single_named_terminal() {
         use okena_state::LayoutNode;
@@ -12508,6 +12744,8 @@ mod tests {
         // Parent project: real layout with a materialized terminal (simulating an
         // actively-used project) + a per-project worktree.on_create hook.
         let parent = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Parent".to_string(),

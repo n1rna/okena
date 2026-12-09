@@ -3914,6 +3914,8 @@ mod workspace_tests {
 
     fn make_project(id: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: id.to_string(),
             name: format!("Project {}", id),
@@ -5140,6 +5142,8 @@ mod gpui_tests {
 
     fn make_project(id: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: id.to_string(),
             name: format!("Project {}", id),

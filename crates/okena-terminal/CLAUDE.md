@@ -16,6 +16,7 @@ Wraps `alacritty_terminal` for ANSI processing and `portable-pty` for cross-plat
 | `backend.rs` | Terminal backend abstraction. |
 | `brief_file.rs` | An agent's opening brief handed over from a file: `@okena-brief-file:<path>` in the launch args is resolved at spawn by a `/bin/sh` wrapper, so the session backend's command does not grow with the brief (tmux refuses more than ~16 KB). Windows/WSL read it back into argv. |
 | `process.rs` | Process spawning utilities. |
+| `checkout_env.rs` | Variables that belong to a checkout (a worktree's ports), recorded against its root and looked up by working directory. `PtyManager` adds them to `launch_environment` for a pane starting inside one; `okena-hooks` adds them to hook environments. Written by the daemon (`okena-workspace/src/worktree_setup.rs`). |
 
 ## Scrollback archive
 

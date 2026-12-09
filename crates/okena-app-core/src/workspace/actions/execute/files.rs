@@ -923,6 +923,8 @@ mod entry_mutation_tests {
 
     pub(super) fn workspace_with_project(path: &Path) -> Workspace {
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             task_ref: None,
             also_tasks: Vec::new(),

@@ -51,4 +51,5 @@ pub mod timing;
 pub mod types;
 pub mod usage;
 pub mod usage_history;
+pub mod worktree_setup;
 pub mod ws;

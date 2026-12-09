@@ -3220,6 +3220,26 @@ pub enum ActionRequest {
     /// Replies a [`crate::setup::SetupStatus`]: `{rows: [{id, title, state,
     /// detail, hint}]}`. See `docs/reference/devbox.md` § Setup checklist.
     MachineSetupStatus,
+
+    // ── Worktree setup (handled by the daemon) ──────────────────────────
+    /// What a new worktree of this project's repository is set up with.
+    /// Replies `{project_id, project, repository, effective, sources, ports}`:
+    /// the project's own [`crate::worktree_setup::WorktreeSetup`], the one in
+    /// the repository's `okena.yaml`, the merge of the two with the source of
+    /// each field, and the ports assigned to `project_id` when it is a
+    /// worktree. A worktree's id answers for its parent project, whose setup
+    /// it is. See `docs/reference/worktrees.md`.
+    GetWorktreeSetup {
+        project_id: String,
+    },
+    /// Replace the project's own worktree setup (an empty one clears it, so
+    /// the repository's applies again). A worktree's id sets its parent's. A
+    /// setup with a path outside the repository or a bad port is refused
+    /// whole. Existing worktrees are not touched.
+    SetWorktreeSetup {
+        project_id: String,
+        setup: crate::worktree_setup::WorktreeSetup,
+    },
 }
 
 impl ActionRequest {

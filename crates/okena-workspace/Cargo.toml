@@ -50,4 +50,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 # `cargo tree` metadata graph, not in any compiled artifact.
 [dev-dependencies]
 dunce = "1"
+tempfile = "3"
 gpui = { workspace = true, features = ["test-support"] }

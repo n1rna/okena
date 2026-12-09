@@ -19,6 +19,9 @@ mod windows;
 mod workspace_data;
 
 pub use hooks_config::{HooksConfig, ProjectHooks, TerminalHooks, WorktreeHooks};
+pub use okena_core::worktree_setup::{
+    AssignedPort, PortRange, PortSpec, SecretFile, SetupSource, SetupSources, WorktreeSetup,
+};
 pub use okena_layout::{LayoutNode, SplitDirection};
 pub use toast::{Toast, ToastAction, ToastActionStyle, ToastLevel};
 pub use transient::{DropZone, FocusedTerminalState, PendingWorktreeClose};

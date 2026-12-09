@@ -1,3 +1,4 @@
+use okena_core::worktree_setup::WorktreeSetup;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -8,6 +9,10 @@ pub struct OkenaProjectConfig {
     pub services: Vec<ServiceDefinition>,
     #[serde(default)]
     pub docker_compose: Option<DockerComposeConfig>,
+    /// What a new worktree of this repository is set up with
+    /// (`docs/reference/worktrees.md`). Read from the main checkout's file.
+    #[serde(default)]
+    pub worktree_setup: WorktreeSetup,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,9 +108,48 @@ pub fn load_project_config(project_path: &str) -> crate::ServiceResult<Option<Ok
     Ok(Some(config))
 }
 
+/// The `worktree_setup:` of the `okena.yaml` at `repo_root`. A missing file or
+/// key is an empty setup; a file that does not parse is an error, so a typo is
+/// reported instead of read as "nothing to set up".
+pub fn load_worktree_setup(repo_root: &Path) -> Result<WorktreeSetup, String> {
+    match load_project_config(&repo_root.to_string_lossy()) {
+        Ok(config) => Ok(config.map(|config| config.worktree_setup).unwrap_or_default()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_setup_is_read_beside_services_and_defaults_to_empty() {
+        let yaml = r#"
+services:
+  - name: web
+    command: "npm run dev"
+worktree_setup:
+  copy: [".env"]
+  symlink: ["node_modules"]
+  ports:
+    - name: web
+      env: PORT
+  secret_files:
+    - vault: team
+      item: api
+      field: env
+      dest: apps/api/.env
+"#;
+        let config: OkenaProjectConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(config.services.len(), 1);
+        assert_eq!(config.worktree_setup.copy, vec![".env".to_string()]);
+        assert_eq!(config.worktree_setup.ports[0].env, "PORT");
+        assert_eq!(config.worktree_setup.secret_files[0].dest, "apps/api/.env");
+        assert!(config.worktree_setup.hardlink.is_empty());
+
+        let bare: OkenaProjectConfig = serde_yaml_ng::from_str("services: []").unwrap();
+        assert!(bare.worktree_setup.is_empty());
+    }
 
     #[test]
     fn parse_minimal_config() {

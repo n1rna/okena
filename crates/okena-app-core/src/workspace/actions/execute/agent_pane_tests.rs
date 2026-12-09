@@ -133,6 +133,8 @@ fn settings() -> AppSettings {
 
 fn project(session: bool, default_shell: Option<ShellType>, layout: LayoutNode) -> ProjectData {
     ProjectData {
+        worktree_ports: Vec::new(),
+        worktree_setup: Default::default(),
         space_id: okena_core::spaces::default_space_id(),
         id: "session".into(),
         name: "Session".into(),

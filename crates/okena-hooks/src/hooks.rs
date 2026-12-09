@@ -833,6 +833,10 @@ fn project_env(
     if let Some(name) = folder_name {
         env.insert("OKENA_FOLDER_NAME".into(), name.into());
     }
+    // What the checkout was given by its worktree setup (its ports).
+    for (key, value) in okena_terminal::checkout_env::for_cwd(std::path::Path::new(project_path)) {
+        env.entry(key).or_insert(value);
+    }
     env
 }
 

@@ -2,6 +2,7 @@
 
 pub mod backend;
 pub mod brief_file;
+pub mod checkout_env;
 /// Ownership guards for the shared dtach session pool.
 pub mod dtach_pool;
 pub mod input;

@@ -2284,6 +2284,8 @@ mod tests {
 
     fn project_with_name(name: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: name.to_string(),

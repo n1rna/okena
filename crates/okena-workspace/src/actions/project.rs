@@ -21,6 +21,8 @@ fn new_project_row(
     default_shell: Option<okena_terminal::shell_config::ShellType>,
 ) -> ProjectData {
     ProjectData {
+        worktree_ports: Vec::new(),
+        worktree_setup: Default::default(),
         id,
         name,
         path,
@@ -1622,6 +1624,8 @@ mod worktree_rename_tests {
 
     fn project(id: &str, path: &Path) -> okena_state::ProjectData {
         okena_state::ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             task_ref: None,
             also_tasks: Vec::new(),
@@ -1768,6 +1772,8 @@ mod tests {
 
     fn make_project(id: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: id.to_string(),
             name: format!("Project {}", id),
@@ -2132,6 +2138,8 @@ mod gpui_tests {
 
     fn make_project(id: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: id.to_string(),
             name: format!("Project {}", id),

@@ -95,6 +95,8 @@ mod tests {
 
     fn workspace_with_pending_close(terminal_id: &str) -> Workspace {
         let mut project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "worktree".into(),
             name: "Feature".into(),

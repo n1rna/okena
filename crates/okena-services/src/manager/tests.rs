@@ -1297,6 +1297,7 @@ fn prepared_reload_does_not_probe_the_project_path() {
         path,
         PreparedProjectConfig::Loaded {
             config: Some(OkenaProjectConfig {
+                worktree_setup: Default::default(),
                 services: vec![ServiceDefinition {
                     name: "prepared".into(),
                     command: "echo prepared".into(),
@@ -1341,6 +1342,7 @@ fn reload_replaces_docker_name_collision_with_okena_service() {
         path,
         PreparedProjectConfig::Loaded {
             config: Some(OkenaProjectConfig {
+                worktree_setup: Default::default(),
                 services: vec![ServiceDefinition {
                     name: key.1.clone(),
                     command: "bun run dev".into(),
@@ -1447,6 +1449,7 @@ fn initial_okena_launch_applies_service_environment_and_main_project() {
             &HashMap::new(),
             PreparedProjectConfig::Loaded {
                 config: Some(OkenaProjectConfig {
+                    worktree_setup: Default::default(),
                     services: vec![ServiceDefinition {
                         name: "web".into(),
                         command: "bun run dev".into(),
@@ -1530,6 +1533,7 @@ fn starting_launch_completes_after_same_project_reload() {
     };
     let prepared = || PreparedProjectConfig::Loaded {
         config: Some(OkenaProjectConfig {
+            worktree_setup: Default::default(),
             services: vec![definition.clone()],
             docker_compose: None,
         }),
@@ -1632,6 +1636,7 @@ fn reload_drains_restart_while_pid_lookup_is_pending() {
                 path,
                 PreparedProjectConfig::Loaded {
                     config: Some(OkenaProjectConfig {
+                        worktree_setup: Default::default(),
                         services: vec![ServiceDefinition {
                             name: key.1.clone(),
                             command: "echo web".into(),
