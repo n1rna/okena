@@ -163,6 +163,8 @@ pub struct SettingsPanel {
     pub(super) git_extension_to_open: Option<String>,
     /// Scroll position of the content pane, shared with its overlay scrollbar.
     pub(super) content_scroll: ScrollHandle,
+    /// The category list's scroll position.
+    pub(super) sidebar_scroll: ScrollHandle,
 }
 
 /// Load state of the paired-device list. Fetching it is a round trip to the
@@ -1174,6 +1176,7 @@ impl SettingsPanel {
             git_extensions: None,
             git_extension_to_open: None,
             content_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
         };
 
         panel.load_paired_devices(cx);

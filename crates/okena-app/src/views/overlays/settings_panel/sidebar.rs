@@ -3,6 +3,7 @@ use crate::ui::tokens::ui_text_md;
 use gpui::prelude::*;
 use gpui::*;
 use okena_extensions::ExtensionRegistry;
+use okena_ui::scrollbar::vertical_scrollbar;
 
 use super::SettingsPanel;
 use super::categories::SettingsCategory;
@@ -46,13 +47,13 @@ impl SettingsPanel {
             Vec::new()
         };
 
-        div()
+        // The categories outgrow the modal's fixed height once extensions add
+        // theirs, so the list scrolls inside a column of the modal's height.
+        let list = div()
             .id("settings-sidebar")
-            .w(px(148.0))
-            .flex_shrink_0()
-            .bg(with_alpha(t.bg_secondary, 0.4))
-            .border_r_1()
-            .border_color(rgb(t.border))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .py(px(10.0))
             .flex()
             .flex_col()
@@ -87,7 +88,22 @@ impl SettingsPanel {
                     }),
                     cx,
                 )
-            }))
+            }));
+
+        div()
+            .relative()
+            .w(px(148.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(with_alpha(t.bg_secondary, 0.4))
+            .border_r_1()
+            .border_color(rgb(t.border))
+            .child(list)
+            .child(vertical_scrollbar(
+                "settings-sidebar-scrollbar",
+                &self.sidebar_scroll,
+                &t,
+            ))
     }
 
     fn render_sidebar_item<T: Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>(
@@ -100,6 +116,7 @@ impl SettingsPanel {
         div()
             .id(ElementId::Name(format!("sidebar-{}", label).into()))
             .cursor_pointer()
+            .flex_shrink_0()
             .mx(px(8.0))
             .px(px(10.0))
             .py(px(6.0))
