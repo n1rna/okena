@@ -61,3 +61,31 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
   - `hooks/useAgentAttention.ts`: a toast and a tab-title count when an agent starts waiting.
   - Not here: starting work on a task (the Tasks view), drag-to-pin, handover to another
     machine, wakes and orchestrator settings. Those stay on the desktop.
+- **Setup:** the daemon's setup checklist (`machine_setup_status`), each row with the controls
+  that finish it. What every row does is in
+  [`../docs/reference/devbox.md`](../docs/reference/devbox.md#in-the-web-client). The daemon
+  decides each row's state; the client only shows it.
+  - `utils/setup.ts` is the pure model, and where the tests are: the count, when the page opens
+    by itself and its dismissal (`okena_setup_dismissed` in localStorage, which is per origin
+    and so per daemon, like the token), `mayPoll`, the command and request of every row, the
+    action sequences (`openSetupTerminal` then `runInSetupTerminal`, `connectTasks`,
+    `saveSlackToken`), how a background clone is followed in the state (`cloneState`), the
+    settings the page reads (`readSetupSettings`) and the patches it writes (`automationPatch`).
+  - A row's command is sent only after the page has attached to its terminal (`SetupPage`), and
+    `gh` is run with its prompts off (`GITHUB_LOGIN_COMMAND`): its menus fail in this client's
+    terminal with "unexpected escape sequence from terminal".
+  - `hooks/useSetupStatus.ts` keeps the rows in the store (`setupStatus`), reads them on load,
+    on `refresh_setup` and by itself (30 s while the page is open, never hidden, at most once
+    per 15 s), and opens the page on the first read when a row is `todo` or `error`.
+  - `components/setup/SetupPage.tsx` holds the data and the terminal a row opened;
+    `SetupView.tsx` is the page as a function of its props (rendered in tests with
+    `renderToStaticMarkup`); `SetupRowActions.tsx` has one component per row.
+  - The page shows in place of the projects while `setupOpen`. Picking a project or a session
+    closes it; the app's own first pick on load (`select_project` with `auto`) does not.
+  - **Secrets.** The API key and the bot token are uncontrolled password fields emptied by
+    `takeSecret` on submit. Never put one in React state, a log or a message: `Outcome`
+    messages go through `withoutSecret`. `get_settings` returns every setting, so only
+    `readSetupSettings`'s fields are kept.
+  - Two places wait for daemon actions that do not exist yet and render nothing:
+    `CmdTwrImportSlot` (`SetupRowActions.tsx`) for "Import from cmd-twr", and `SetupFileSlot`
+    (`SetupView.tsx`, in the page's header) for applying a team's setup file.
