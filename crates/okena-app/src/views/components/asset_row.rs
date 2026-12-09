@@ -9,12 +9,27 @@
 //! rollup, the review decision and unresolved threads, each a compact chip,
 //! with the PR's page a click away. The CI chip opens the same checks list the
 //! project header's CI popover shows.
+//!
+//! The PR number chip is a menu: copy the number, copy the link, open the PR.
+//! A PR row has no icon buttons of its own; those live on its chip.
+//!
+//! Where the host has a live agent for the row (the session panel), the
+//! obstacle chips are actions too: `2 unresolved`, `changes requested`,
+//! `conflicts` and `behind base` each ask the agent to deal with it, and the
+//! CI popover of a failing PR offers to ask it to fix the checks. The host
+//! passes that capability in ([`AgentAsks`]); the row never looks for a
+//! session itself, so the task detail's rows stay plain.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::popover::Popover;
 use gpui_component::{Selectable, h_flex, v_flex};
-use okena_core::api::{MergeState, PrInfo, PrReadiness, PrState, ReviewDecision};
+use okena_core::api::{
+    CiCheckSummary, CiStatus, MergeState, PrInfo, PrReadiness, PrState, ReviewDecision,
+};
 use okena_core::harness::AgentAssetKind;
 use okena_core::session_assets::{DetectedState, SessionAsset};
 use okena_views_git::git_header::{render_ci_checks_header, render_ci_checks_list};
@@ -23,6 +38,88 @@ use super::worktree_card::{PushState, chip, ci_chip_style, pr_chip_style};
 use crate::theme::{theme, with_alpha};
 use crate::ui::tokens::ui_text_ms;
 
+/// What a PR chip can ask the row's agent to deal with. Each is one of the
+/// loop's own wake-ups, so a manual ask reads the same as the loop's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrAsk {
+    /// Unresolved review threads, or changes requested.
+    Review,
+    /// The branch conflicts with its base.
+    Conflict,
+    /// The branch is behind a base it must be up to date with.
+    Behind,
+    /// CI failed.
+    CiFailed,
+}
+
+impl PrAsk {
+    /// The brief (knowledge flow) the message is rendered from.
+    pub fn flow(self) -> &'static str {
+        match self {
+            PrAsk::Review => "loop-review",
+            PrAsk::Conflict => "loop-conflict",
+            PrAsk::Behind => "loop-behind",
+            PrAsk::CiFailed => "loop-ci-failed",
+        }
+    }
+}
+
+/// One message for the agent, ready to render: the brief and its
+/// placeholders, and what it asks in words (for the tooltip and the toast).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentAsk {
+    pub ask: PrAsk,
+    pub vars: BTreeMap<String, String>,
+    /// "address the 2 unresolved threads": follows "Ask the agent to".
+    pub what: String,
+}
+
+impl AgentAsk {
+    pub fn flow(&self) -> &'static str {
+        self.ask.flow()
+    }
+
+    pub fn tooltip(&self) -> String {
+        format!("Ask the agent to {}", self.what)
+    }
+
+    pub fn done(&self) -> String {
+        format!("Asked the agent to {}", self.what)
+    }
+}
+
+/// Sends an [`AgentAsk`] to the row's agent. The host's: it knows the session.
+pub type AskAgent = Rc<dyn Fn(AgentAsk, &mut App)>;
+
+/// Whether a row's PR chips can ask an agent for something.
+#[derive(Clone, Default)]
+pub enum AgentAsks {
+    /// No agent behind the row: chips are plain.
+    #[default]
+    None,
+    /// The row's session has an agent, but it is not running: chips say so
+    /// rather than sending into nothing.
+    Stopped,
+    /// A running agent, asked through this.
+    Live(AskAgent),
+}
+
+impl AgentAsks {
+    fn offered(&self) -> bool {
+        !matches!(self, AgentAsks::None)
+    }
+}
+
+/// How a host draws a row: what goes under its chips, and whether its chips
+/// can ask an agent for something.
+#[derive(Default)]
+pub struct AssetRowOptions {
+    /// Under the chips: what the host can do with it there, such as the
+    /// session panel's loop and merge controls on its PR.
+    pub footer: Option<AnyElement>,
+    pub agent: AgentAsks,
+}
+
 /// Render one produced asset on `bg`, as the component its kind calls for.
 ///
 /// Every kind shares one frame — an icon for the kind, coloured by where it
@@ -30,7 +127,7 @@ use crate::ui::tokens::ui_text_ms;
 /// in the facts and actions it carries: a PR its state, checks and what is in
 /// the way of merging it; a branch its push state; a task where it stands.
 pub fn render_asset_row(asset: &SessionAsset, bg: u32, cx: &App) -> AnyElement {
-    render_asset_row_with(asset, bg, None, cx)
+    render_asset_row_opts(asset, bg, AssetRowOptions::default(), cx)
 }
 
 /// An asset row with `footer` under its chips: what the host can do with it
@@ -41,13 +138,39 @@ pub fn render_asset_row_with(
     footer: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
+    render_asset_row_opts(
+        asset,
+        bg,
+        AssetRowOptions {
+            footer,
+            ..Default::default()
+        },
+        cx,
+    )
+}
+
+/// An asset row as `options` says: a footer, and chips that can ask the
+/// row's agent for something.
+pub fn render_asset_row_opts(
+    asset: &SessionAsset,
+    bg: u32,
+    options: AssetRowOptions,
+    cx: &App,
+) -> AnyElement {
+    let AssetRowOptions { footer, agent } = options;
     let t = theme(cx);
     let pr_state = pr_state(asset);
+    let key = row_key(asset);
 
     let mut chips: Vec<AnyElement> = Vec::new();
     if let Some((number, state)) = &pr_state {
         let (color, label) = pr_chip_style(*number, state, &t);
-        chips.push(chip(label, color, cx));
+        chips.push(pr_number_chip(
+            SharedString::from(format!("asset-pr-{key}")),
+            label,
+            color,
+            pr_menu(asset),
+        ));
     }
     if let Some(DetectedState::LocalOnly) = &asset.state {
         chips.push(chip("local only".into(), t.warning, cx));
@@ -73,14 +196,16 @@ pub fn render_asset_row_with(
         }
     }
     if let Some(pr) = asset.pr.as_ref() {
-        chips.extend(readiness_chips(pr, cx));
+        chips.extend(readiness_chips_with(pr, &agent, &key, cx));
     }
-    let key = row_key(asset);
     if let Some(summary) = asset.ci.clone() {
-        chips.push(ci_checks_chip(
+        chips.push(ci_checks_chip_with(
             SharedString::from(format!("asset-ci-{key}")),
             summary,
             asset.pr.clone(),
+            ChecksOnDemand::Held,
+            None,
+            agent.clone(),
             cx,
         ));
     }
@@ -122,13 +247,7 @@ pub fn render_asset_row_with(
                 &t,
             )
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx))
-            .on_click(move |_, _window, cx| match &action {
-                Action::Open { url, .. } => cx.open_url(url),
-                Action::Copy { text, done, .. } => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    crate::workspace::toast::ToastManager::success(*done, cx);
-                }
-            })
+            .on_click(move |_, _window, cx| action.run(cx))
             .into_any_element()
         })
         .collect();
@@ -212,30 +331,106 @@ pub fn is_open_pr(asset: &SessionAsset) -> bool {
 /// review decision, unresolved threads. Shared by every PR row, so a PR reads
 /// the same wherever it is listed.
 pub fn readiness_chips(pr: &PrInfo, cx: &App) -> Vec<AnyElement> {
+    readiness_chips_with(pr, &AgentAsks::None, "", cx)
+}
+
+/// [`readiness_chips`], where each obstacle the agent can deal with is a chip
+/// that asks it to, as `agent` allows. `key` tells this row's chips apart.
+pub fn readiness_chips_with(
+    pr: &PrInfo,
+    agent: &AgentAsks,
+    key: &str,
+    cx: &App,
+) -> Vec<AnyElement> {
     let t = theme(cx);
-    pr_indicators(pr)
+    pr_indicator_asks(pr)
         .into_iter()
-        .map(|(label, tone)| {
+        .enumerate()
+        .map(|(i, (label, tone, ask))| {
             let color = match tone {
                 Tone::Bad => t.error,
                 Tone::Warn => t.warning,
                 Tone::Good => t.success,
                 Tone::Muted => t.text_muted,
             };
-            chip(label, color, cx)
+            match ask.filter(|_| agent.offered()) {
+                Some(ask) => ask_chip(
+                    SharedString::from(format!("asset-ask-{key}-{i}")),
+                    label,
+                    color,
+                    ask_for(ask, pr, None),
+                    agent,
+                    cx,
+                ),
+                None => chip(label, color, cx),
+            }
         })
         .collect()
+}
+
+/// An obstacle chip that asks the agent to deal with it: a pointer and a hover
+/// while the agent runs, and a tooltip saying what will be sent; while it is
+/// stopped, only a tooltip saying so.
+fn ask_chip(
+    id: SharedString,
+    label: String,
+    color: u32,
+    ask: AgentAsk,
+    agent: &AgentAsks,
+    cx: &App,
+) -> AnyElement {
+    let selector = format!("asset-ask-{label}");
+    let base = div()
+        .id(id)
+        .debug_selector(move || selector.clone())
+        .flex_shrink_0()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(3.0))
+        .bg(with_alpha(color, 0.15))
+        .text_size(ui_text_ms(cx))
+        .text_color(rgb(color))
+        .child(label);
+    match agent {
+        AgentAsks::Live(send) => {
+            let send = send.clone();
+            let tip = ask.tooltip();
+            base.cursor_pointer()
+                .hover(move |s| s.bg(with_alpha(color, 0.3)))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_click(move |_, _window, cx| send(ask.clone(), cx))
+                .into_any_element()
+        }
+        AgentAsks::Stopped => {
+            let tip = stopped_tooltip(&ask);
+            base.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .into_any_element()
+        }
+        AgentAsks::None => base.into_any_element(),
+    }
+}
+
+/// What a chip says while its agent is not running.
+fn stopped_tooltip(ask: &AgentAsk) -> String {
+    format!(
+        "The agent is not running: start it to ask it to {}",
+        ask.what
+    )
 }
 
 /// The CI rollup as a chip that opens the checks list — the same list the
 /// project header's CI popover shows. `id` must be unique among its siblings.
 pub fn ci_checks_chip(
     id: SharedString,
-    summary: okena_core::api::CiCheckSummary,
+    summary: CiCheckSummary,
     pr: Option<PrInfo>,
     cx: &App,
 ) -> AnyElement {
-    ci_checks_chip_with(id, summary, pr, ChecksOnDemand::Held, None, cx)
+    ci_checks_chip_with(id, summary, pr, ChecksOnDemand::Held, None, AgentAsks::None, cx)
 }
 
 /// Where the checks a [`ci_checks_chip_with`] lists stand, for a rollup that
@@ -250,19 +445,25 @@ pub enum ChecksOnDemand {
     Failed,
 }
 
+/// What a [`ci_checks_chip_with`] runs each time its list opens.
+pub type OnChecksOpen = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Whether a CI rollup came without its checks: it counts some and lists none.
-pub fn checks_left_out(summary: &okena_core::api::CiCheckSummary) -> bool {
+pub fn checks_left_out(summary: &CiCheckSummary) -> bool {
     summary.checks.is_empty() && summary.total > 0
 }
 
-/// [`ci_checks_chip`] for a rollup whose checks may still be on their way:
-/// `on_open` runs each time the list opens, to read them.
+/// [`ci_checks_chip`] for a rollup whose checks may still be on their way
+/// (`on_open` runs each time the list opens, to read them), and whose popover
+/// — when CI failed on a PR and there is an agent behind the row — ends with
+/// a button asking the agent to fix it.
 pub fn ci_checks_chip_with(
     id: SharedString,
-    summary: okena_core::api::CiCheckSummary,
+    summary: CiCheckSummary,
     pr: Option<PrInfo>,
     checks: ChecksOnDemand,
-    on_open: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_open: Option<OnChecksOpen>,
+    agent: AgentAsks,
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
@@ -273,14 +474,53 @@ pub fn ci_checks_chip_with(
         summary.pending,
         &t,
     );
+    let fix = ci_ask(&summary, pr.as_ref()).filter(|_| agent.offered());
     let mut popover = Popover::new(id)
-        .trigger(CiTrigger {
+        .trigger(ChipTrigger {
             label,
             color,
             selected: false,
         })
         .content(move |_, _window, cx| {
             let t = theme(cx);
+            let footer = fix.clone().map(|ask| match &agent {
+                AgentAsks::Live(send) => {
+                    let send = send.clone();
+                    let tip = ask.tooltip();
+                    h_flex()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .border_t_1()
+                        .border_color(rgb(t.border))
+                        .child(
+                            okena_ui::menu::menu_item(
+                                "asset-ci-ask-fix",
+                                "icons/sparkles.svg",
+                                "Ask the agent to fix",
+                                &t,
+                            )
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(
+                                move |state, _, window, cx| {
+                                    state.dismiss(window, cx);
+                                    send(ask.clone(), cx);
+                                },
+                            )),
+                        )
+                        .into_any_element()
+                }
+                _ => div()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .border_t_1()
+                    .border_color(rgb(t.border))
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(stopped_tooltip(&ask))
+                    .into_any_element(),
+            });
             let frame = v_flex()
                 .w(px(360.0))
                 .max_h(px(420.0))
@@ -290,7 +530,7 @@ pub fn ci_checks_chip_with(
                 ChecksOnDemand::Loading => Some("Loading checks…"),
                 ChecksOnDemand::Failed => Some("Could not load the checks."),
             };
-            match note {
+            let frame = match note {
                 Some(note) => frame.child(
                     div()
                         .px(px(10.0))
@@ -300,7 +540,8 @@ pub fn ci_checks_chip_with(
                         .child(note),
                 ),
                 None => frame.child(render_ci_checks_list(&summary, &t, cx)),
-            }
+            };
+            frame.children(footer)
         });
     if let Some(on_open) = on_open {
         popover = popover.on_open_change(move |open, window, cx| {
@@ -310,6 +551,144 @@ pub fn ci_checks_chip_with(
         });
     }
     popover.into_any_element()
+}
+
+/// The PR number as a chip that opens its menu: copy the number, copy the
+/// link, open the PR.
+fn pr_number_chip(id: SharedString, label: String, color: u32, menu: Vec<Action>) -> AnyElement {
+    if menu.is_empty() {
+        return ChipTrigger {
+            label,
+            color,
+            selected: false,
+        }
+        .into_any_element();
+    }
+    let selector = id.to_string();
+    Popover::new(id)
+        .trigger(ChipTrigger {
+            label,
+            color,
+            selected: false,
+        })
+        .content(move |_, _window, cx| {
+            let t = theme(cx);
+            v_flex()
+                .debug_selector({
+                    let selector = format!("{selector}-menu");
+                    move || selector.clone()
+                })
+                .py(px(4.0))
+                .min_w(px(180.0))
+                .children(menu.iter().cloned().enumerate().map(|(i, action)| {
+                    let icon = match &action {
+                        Action::Open { .. } => "icons/external-link.svg",
+                        Action::Copy { .. } => "icons/copy.svg",
+                    };
+                    okena_ui::menu::menu_item(
+                        SharedString::from(format!("asset-pr-menu-{i}")),
+                        icon,
+                        action.label(),
+                        &t,
+                    )
+                    .on_click(cx.listener(move |state, _, window, cx| {
+                        state.dismiss(window, cx);
+                        action.run(cx);
+                    }))
+                }))
+        })
+        .into_any_element()
+}
+
+/// The message a chip sends for `ask` about `pr`: the loop's placeholders,
+/// filled the way the loop fills them. `ci` gives the failing checks for
+/// [`PrAsk::CiFailed`].
+pub fn ask_for(ask: PrAsk, pr: &PrInfo, ci: Option<&CiCheckSummary>) -> AgentAsk {
+    let mut vars = BTreeMap::from([
+        ("pr".to_string(), format!("PR #{}", pr.number)),
+        ("number".to_string(), pr.number.to_string()),
+        ("url".to_string(), pr.url.clone()),
+    ]);
+    let base = pr
+        .base
+        .clone()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "the base branch".to_string());
+    let what = match ask {
+        PrAsk::Review => {
+            let readiness = pr.readiness.as_ref();
+            let count = readiness.map_or(0, |r| r.unresolved_threads);
+            let changes_requested = readiness
+                .is_some_and(|r| r.review_decision == Some(ReviewDecision::ChangesRequested));
+            vars.insert("count".into(), count.to_string());
+            vars.insert(
+                "decision".into(),
+                if changes_requested {
+                    ", and a reviewer requested changes".to_string()
+                } else {
+                    String::new()
+                },
+            );
+            match count {
+                0 => "address the requested changes".to_string(),
+                1 => "address the unresolved review thread".to_string(),
+                n => format!("address the {n} unresolved review threads"),
+            }
+        }
+        PrAsk::Conflict => {
+            let what = format!("resolve the conflicts with {base}");
+            vars.insert("base".into(), base);
+            what
+        }
+        PrAsk::Behind => {
+            let what = format!("bring {base} into the branch");
+            vars.insert("base".into(), base);
+            what
+        }
+        PrAsk::CiFailed => {
+            let failing: Vec<String> = ci
+                .map(|s| {
+                    s.checks
+                        .iter()
+                        .filter(|c| c.status == CiStatus::Failure)
+                        .map(|c| c.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            vars.insert(
+                "checks".into(),
+                failing
+                    .iter()
+                    .map(|name| format!("- {name}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            // The loop reads the failing run's log on the daemon; a manual ask
+            // leaves the agent to read it, which the brief already tells it to.
+            vars.insert("log".into(), String::new());
+            match failing.len() {
+                1 => "fix the failing check".to_string(),
+                _ => "fix the failing checks".to_string(),
+            }
+        }
+    };
+    AgentAsk { ask, vars, what }
+}
+
+/// The ask a CI rollup offers: only a failure, on a PR still open.
+fn ci_ask(summary: &CiCheckSummary, pr: Option<&PrInfo>) -> Option<AgentAsk> {
+    let pr = pr.filter(|p| matches!(p.state, PrState::Open | PrState::Draft))?;
+    (summary.status == CiStatus::Failure).then(|| ask_for(PrAsk::CiFailed, pr, Some(summary)))
+}
+
+/// A brief the loop wrote, as one a person sends: its `[okena loop]` tag
+/// becomes `[okena]`, since no loop sent it and the agent should not think one
+/// is running. A brief overridden without the tag is left as it is.
+pub fn manual_brief(text: &str) -> String {
+    match text.strip_prefix("[okena loop]") {
+        Some(rest) => format!("[okena]{rest}"),
+        None => text.to_string(),
+    }
 }
 
 /// A stable id fragment for one row, for element ids and the CI popover.
@@ -358,18 +737,69 @@ enum Action {
     },
 }
 
-/// The actions a row offers, in the order they are shown, by kind: a PR and
-/// a task open their page, a branch copies its name — there is no page for a
-/// branch worth leaving okena for, but its name is what you paste next.
-fn actions(asset: &SessionAsset) -> Vec<Action> {
-    let link = |preferred: Option<&str>| {
-        preferred
-            .filter(|u| !u.is_empty())
-            .map(str::to_string)
-            .or_else(|| asset.url.clone().filter(|u| !u.is_empty()))
+impl Action {
+    fn label(&self) -> &'static str {
+        match self {
+            Action::Open { label, .. } | Action::Copy { label, .. } => label,
+        }
+    }
+
+    fn run(&self, cx: &mut App) {
+        match self {
+            Action::Open { url, .. } => cx.open_url(url),
+            Action::Copy { text, done, .. } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                crate::workspace::toast::ToastManager::success(*done, cx);
+            }
+        }
+    }
+}
+
+/// The link a row opens: `preferred` when it has one, else the row's own.
+fn link_of(asset: &SessionAsset, preferred: Option<&str>) -> Option<String> {
+    preferred
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+        .or_else(|| asset.url.clone().filter(|u| !u.is_empty()))
+}
+
+/// What the PR number chip's menu offers: the number to paste in a
+/// conversation, the link, and the PR's page.
+fn pr_menu(asset: &SessionAsset) -> Vec<Action> {
+    let Some((number, _)) = pr_state(asset) else {
+        return Vec::new();
     };
+    let mut out = vec![Action::Copy {
+        text: format!("#{number}"),
+        label: "Copy PR number",
+        done: "Copied the pull request number",
+    }];
+    if let Some(url) = link_of(asset, asset.pr.as_ref().map(|p| p.url.as_str())) {
+        let label = if url.contains("github.com/") {
+            "Open on GitHub"
+        } else {
+            "Open pull request"
+        };
+        out.push(Action::Copy {
+            text: url.clone(),
+            label: "Copy link",
+            done: "Copied the pull request link",
+        });
+        out.push(Action::Open { url, label });
+    }
+    out
+}
+
+/// The actions a row offers as icon buttons, in the order they are shown, by
+/// kind: a task opens its page, a branch copies its name — there is no page
+/// for a branch worth leaving okena for, but its name is what you paste next.
+/// A PR with a number chip offers its actions on that chip ([`pr_menu`]); one
+/// without (registered, not yet looked up) keeps the buttons.
+fn actions(asset: &SessionAsset) -> Vec<Action> {
+    let link = |preferred: Option<&str>| link_of(asset, preferred);
     let mut out = Vec::new();
     match asset.kind {
+        AgentAssetKind::PullRequest if pr_state(asset).is_some() => {}
         AgentAssetKind::PullRequest => {
             if let Some(url) = link(asset.pr.as_ref().map(|p| p.url.as_str())) {
                 out.push(Action::Copy {
@@ -423,16 +853,16 @@ fn actions(asset: &SessionAsset) -> Vec<Action> {
     out
 }
 
-/// The CI chip, as a popover trigger: a chip that stays lit while its checks
-/// are open.
+/// A chip as a popover trigger (the CI chip, the PR number): a chip that
+/// stays lit while its popover is open.
 #[derive(IntoElement)]
-struct CiTrigger {
+struct ChipTrigger {
     label: String,
     color: u32,
     selected: bool,
 }
 
-impl Selectable for CiTrigger {
+impl Selectable for ChipTrigger {
     fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -443,11 +873,16 @@ impl Selectable for CiTrigger {
     }
 }
 
-impl RenderOnce for CiTrigger {
+impl RenderOnce for ChipTrigger {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover = self.color;
+        let selector = format!("asset-chip-{}", self.label);
         div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
             .flex_shrink_0()
             .cursor_pointer()
+            .hover(move |s| s.bg(with_alpha(hover, 0.3)))
             .px(px(5.0))
             .py(px(1.0))
             .rounded(px(3.0))
@@ -475,11 +910,20 @@ enum Tone {
 /// "conflicts" beside "merged" would say otherwise. When okena left readiness
 /// out because the repo rejected it recently, the row says so, rather than
 /// passing for a clean PR with no reviews.
+#[cfg(test)]
 fn pr_indicators(pr: &PrInfo) -> Vec<(String, Tone)> {
+    pr_indicator_asks(pr)
+        .into_iter()
+        .map(|(label, tone, _)| (label, tone))
+        .collect()
+}
+
+/// [`pr_indicators`], each with what its chip can ask the agent to do.
+fn pr_indicator_asks(pr: &PrInfo) -> Vec<(String, Tone, Option<PrAsk>)> {
     match (&pr.state, &pr.readiness) {
-        (PrState::Open | PrState::Draft, Some(readiness)) => readiness_indicators(readiness),
+        (PrState::Open | PrState::Draft, Some(readiness)) => readiness_items(readiness),
         (PrState::Open | PrState::Draft, None) if pr.readiness_unavailable => {
-            vec![("readiness unavailable".to_string(), Tone::Muted)]
+            vec![("readiness unavailable".to_string(), Tone::Muted, None)]
         }
         _ => Vec::new(),
     }
@@ -489,21 +933,38 @@ fn pr_indicators(pr: &PrInfo) -> Vec<(String, Tone)> {
 /// order it is shown. A clean merge says nothing, since it is not in the way.
 /// Mergeability GitHub has not worked out yet says so, rather than passing
 /// for clean.
+#[cfg(test)]
 fn readiness_indicators(readiness: &PrReadiness) -> Vec<(String, Tone)> {
+    readiness_items(readiness)
+        .into_iter()
+        .map(|(label, tone, _)| (label, tone))
+        .collect()
+}
+
+/// [`readiness_indicators`], each with what its chip can ask the agent to do:
+/// the obstacles the agent can remove. Waiting on a reviewer, GitHub or an
+/// approval is not the agent's to fix, so those stay plain.
+fn readiness_items(readiness: &PrReadiness) -> Vec<(String, Tone, Option<PrAsk>)> {
     let mut out = Vec::new();
     match readiness.merge_state {
-        MergeState::Conflicting => out.push(("conflicts".to_string(), Tone::Bad)),
-        MergeState::Behind => out.push(("behind base".to_string(), Tone::Warn)),
-        MergeState::Unknown => out.push(("mergeable unknown".to_string(), Tone::Muted)),
+        MergeState::Conflicting => {
+            out.push(("conflicts".to_string(), Tone::Bad, Some(PrAsk::Conflict)))
+        }
+        MergeState::Behind => {
+            out.push(("behind base".to_string(), Tone::Warn, Some(PrAsk::Behind)))
+        }
+        MergeState::Unknown => out.push(("mergeable unknown".to_string(), Tone::Muted, None)),
         MergeState::Clean => {}
     }
     match readiness.review_decision {
-        Some(ReviewDecision::ChangesRequested) => {
-            out.push(("changes requested".to_string(), Tone::Warn))
-        }
-        Some(ReviewDecision::Approved) => out.push(("approved".to_string(), Tone::Good)),
+        Some(ReviewDecision::ChangesRequested) => out.push((
+            "changes requested".to_string(),
+            Tone::Warn,
+            Some(PrAsk::Review),
+        )),
+        Some(ReviewDecision::Approved) => out.push(("approved".to_string(), Tone::Good, None)),
         Some(ReviewDecision::ReviewRequired) => {
-            out.push(("review required".to_string(), Tone::Muted))
+            out.push(("review required".to_string(), Tone::Muted, None))
         }
         Some(ReviewDecision::Other) | None => {}
     }
@@ -512,6 +973,7 @@ fn readiness_indicators(readiness: &PrReadiness) -> Vec<(String, Tone)> {
         out.push((
             format!("{}{more} unresolved", readiness.unresolved_threads),
             Tone::Warn,
+            Some(PrAsk::Review),
         ));
     }
     out
@@ -564,10 +1026,13 @@ mod tests {
     // Not `use super::*`: the gpui glob would shadow `#[test]` with
     // `gpui::test`, which expands into itself forever.
     use super::{
-        Action, Tone, actions, ahead_behind, pr_indicators, readiness_indicators, subtitle,
+        Action, PrAsk, Tone, actions, ahead_behind, ask_for, ci_ask, manual_brief, pr_indicators,
+        pr_menu, readiness_indicators, readiness_items, subtitle,
     };
+    use okena_core::api::{CiCheck, CiCheckSummary, CiStatus};
     use okena_core::api::{MergeState, PrInfo, PrReadiness, PrState, ReviewDecision};
     use okena_core::harness::AgentAssetKind;
+    use okena_core::session_assets::DetectedState;
     use okena_core::session_assets::SessionAsset;
 
     fn asset(title: &str, branch: Option<&str>, project: Option<&str>) -> SessionAsset {
@@ -827,5 +1292,394 @@ mod tests {
         row.kind = AgentAssetKind::Document;
         row.url = None;
         assert!(actions(&row).is_empty());
+    }
+
+    fn numbered_pr_row() -> SessionAsset {
+        let mut row = asset("feat/widgets", Some("feat/widgets"), Some("widgets"));
+        row.url = Some("https://github.com/acme/widgets/pull/4661".into());
+        row.state = Some(DetectedState::PullRequest {
+            number: 4661,
+            state: PrState::Open,
+        });
+        row
+    }
+
+    #[test]
+    fn a_numbered_pr_offers_its_actions_on_the_number_chip_not_as_buttons() {
+        let row = numbered_pr_row();
+        assert!(actions(&row).is_empty(), "no top-right buttons");
+        assert_eq!(
+            pr_menu(&row),
+            [
+                Action::Copy {
+                    text: "#4661".into(),
+                    label: "Copy PR number",
+                    done: "Copied the pull request number",
+                },
+                Action::Copy {
+                    text: "https://github.com/acme/widgets/pull/4661".into(),
+                    label: "Copy link",
+                    done: "Copied the pull request link",
+                },
+                Action::Open {
+                    url: "https://github.com/acme/widgets/pull/4661".into(),
+                    label: "Open on GitHub",
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pr_menu_without_a_link_still_copies_the_number() {
+        let mut row = numbered_pr_row();
+        row.url = None;
+        assert_eq!(
+            pr_menu(&row),
+            [Action::Copy {
+                text: "#4661".into(),
+                label: "Copy PR number",
+                done: "Copied the pull request number",
+            }]
+        );
+        // Not a PR on GitHub: the page is not named after it.
+        row.url = Some("https://git.example.com/acme/widgets/merge_requests/7".into());
+        assert!(pr_menu(&row).contains(&Action::Open {
+            url: "https://git.example.com/acme/widgets/merge_requests/7".into(),
+            label: "Open pull request",
+        }));
+    }
+
+    #[test]
+    fn rows_other_than_numbered_prs_have_no_number_menu() {
+        let mut branch = asset("feat/x", Some("feat/x"), Some("okena"));
+        branch.kind = AgentAssetKind::Branch;
+        assert!(pr_menu(&branch).is_empty());
+        assert!(!actions(&branch).is_empty(), "a branch keeps its buttons");
+        // A registered PR okena has not looked up yet has no number chip, so
+        // it keeps its buttons.
+        assert!(pr_menu(&asset("Detect assets", None, None)).is_empty());
+        assert_eq!(actions(&asset("Detect assets", None, None)).len(), 2);
+    }
+
+    fn asks(r: &PrReadiness) -> Vec<(String, Option<PrAsk>)> {
+        readiness_items(r)
+            .into_iter()
+            .map(|(label, _, ask)| (label, ask))
+            .collect()
+    }
+
+    #[test]
+    fn only_obstacles_the_agent_can_remove_are_actions() {
+        assert_eq!(
+            asks(&readiness(
+                MergeState::Conflicting,
+                Some(ReviewDecision::ChangesRequested),
+                2
+            )),
+            [
+                ("conflicts".to_string(), Some(PrAsk::Conflict)),
+                ("changes requested".to_string(), Some(PrAsk::Review)),
+                ("2 unresolved".to_string(), Some(PrAsk::Review)),
+            ]
+        );
+        assert_eq!(
+            asks(&readiness(
+                MergeState::Behind,
+                Some(ReviewDecision::Approved),
+                0
+            )),
+            [
+                ("behind base".to_string(), Some(PrAsk::Behind)),
+                ("approved".to_string(), None),
+            ]
+        );
+        assert_eq!(
+            asks(&readiness(
+                MergeState::Unknown,
+                Some(ReviewDecision::ReviewRequired),
+                0
+            )),
+            [
+                ("mergeable unknown".to_string(), None),
+                ("review required".to_string(), None),
+            ]
+        );
+    }
+
+    fn widgets_pr(
+        merge_state: MergeState,
+        decision: Option<ReviewDecision>,
+        threads: usize,
+    ) -> PrInfo {
+        let mut p = pr(PrState::Open, readiness(merge_state, decision, threads));
+        p.number = 4661;
+        p.url = "https://github.com/acme/widgets/pull/4661".into();
+        p.base = Some("develop".into());
+        p
+    }
+
+    /// Render `flow`'s built-in brief as the daemon would, then as the chip
+    /// sends it.
+    fn rendered(ask: &super::AgentAsk) -> String {
+        use okena_knowledge::prompts::{Flow, builtin, render};
+        let flow = Flow::from_id(ask.flow()).expect("a known flow");
+        let vars: okena_knowledge::prompts::Vars = ask
+            .vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let out = render(builtin(flow), &vars);
+        assert!(out.unknown.is_empty(), "unfilled: {:?}", out.unknown);
+        manual_brief(&out.text)
+    }
+
+    #[test]
+    fn the_review_ask_renders_the_loops_brief_with_the_count_and_link() {
+        let ask = ask_for(PrAsk::Review, &widgets_pr(MergeState::Clean, None, 2), None);
+        assert_eq!(
+            ask.tooltip(),
+            "Ask the agent to address the 2 unresolved review threads"
+        );
+        assert_eq!(
+            ask.done(),
+            "Asked the agent to address the 2 unresolved review threads"
+        );
+        let text = rendered(&ask);
+        assert!(
+            text.starts_with(
+                "[okena] PR #4661 (https://github.com/acme/widgets/pull/4661) has 2 unresolved review thread(s).\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("gh pr view 4661 --comments"), "{text}");
+
+        let requested = ask_for(
+            PrAsk::Review,
+            &widgets_pr(MergeState::Clean, Some(ReviewDecision::ChangesRequested), 0),
+            None,
+        );
+        assert_eq!(
+            requested.tooltip(),
+            "Ask the agent to address the requested changes"
+        );
+        assert!(
+            rendered(&requested)
+                .contains("has 0 unresolved review thread(s), and a reviewer requested changes."),
+        );
+    }
+
+    #[test]
+    fn the_conflict_and_behind_asks_name_the_base() {
+        let p = widgets_pr(MergeState::Conflicting, None, 0);
+        let conflict = ask_for(PrAsk::Conflict, &p, None);
+        assert_eq!(
+            conflict.tooltip(),
+            "Ask the agent to resolve the conflicts with develop"
+        );
+        assert!(
+            rendered(&conflict).starts_with(
+                "[okena] PR #4661 (https://github.com/acme/widgets/pull/4661) conflicts with `develop`.\n\nMerge or rebase `develop` into this branch"
+            ),
+            "{}",
+            rendered(&conflict)
+        );
+        let behind = ask_for(PrAsk::Behind, &p, None);
+        assert_eq!(
+            behind.tooltip(),
+            "Ask the agent to bring develop into the branch"
+        );
+        assert!(rendered(&behind).contains("is behind `develop`"));
+
+        let mut unknown_base = p.clone();
+        unknown_base.base = None;
+        assert_eq!(
+            ask_for(PrAsk::Conflict, &unknown_base, None).vars["base"],
+            "the base branch"
+        );
+    }
+
+    fn check(name: &str, status: CiStatus) -> CiCheck {
+        serde_json::from_value(serde_json::json!({ "name": name, "status": status })).unwrap()
+    }
+
+    #[test]
+    fn a_failing_ci_offers_to_fix_its_failing_checks_only() {
+        let summary = CiCheckSummary {
+            status: CiStatus::Failure,
+            passed: 1,
+            failed: 2,
+            pending: 0,
+            total: 3,
+            checks: vec![
+                check("lint", CiStatus::Failure),
+                check("build", CiStatus::Success),
+                check("test (ubuntu)", CiStatus::Failure),
+            ],
+        };
+        let p = widgets_pr(MergeState::Clean, None, 0);
+        let ask = ci_ask(&summary, Some(&p)).expect("a failure is offered");
+        assert_eq!(ask.vars["checks"], "- lint\n- test (ubuntu)");
+        assert!(rendered(&ask).starts_with("[okena] CI failed on PR #4661"));
+        assert_eq!(ask.tooltip(), "Ask the agent to fix the failing checks");
+
+        let green = CiCheckSummary {
+            status: CiStatus::Success,
+            ..summary.clone()
+        };
+        assert!(ci_ask(&green, Some(&p)).is_none());
+        assert!(ci_ask(&summary, None).is_none(), "no PR to name");
+        let mut merged = p;
+        merged.state = PrState::Merged;
+        assert!(ci_ask(&summary, Some(&merged)).is_none());
+    }
+
+    #[test]
+    fn an_override_without_the_loop_tag_is_sent_as_written() {
+        assert_eq!(manual_brief("[okena loop] fix it"), "[okena] fix it");
+        assert_eq!(manual_brief("Please fix it"), "Please fix it");
+    }
+}
+
+#[cfg(test)]
+mod gpui_tests {
+    use super::{AgentAsk, AgentAsks, AssetRowOptions, PrAsk, render_asset_row_opts};
+    use crate::theme::{AppTheme, GlobalTheme, ThemeMode};
+    use gpui::{AppContext as _, Context, IntoElement, Modifiers, Render, TestAppContext, Window};
+    use okena_core::api::{MergeState, PrInfo, PrReadiness, PrState};
+    use okena_core::harness::AgentAssetKind;
+    use okena_core::session_assets::{DetectedState, SessionAsset};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Plain,
+        Stopped,
+        Live,
+    }
+
+    struct Row {
+        mode: Mode,
+        sent: Rc<RefCell<Vec<AgentAsk>>>,
+    }
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let sent = self.sent.clone();
+            let agent = match self.mode {
+                Mode::Plain => AgentAsks::None,
+                Mode::Stopped => AgentAsks::Stopped,
+                Mode::Live => AgentAsks::Live(Rc::new(move |ask, _| sent.borrow_mut().push(ask))),
+            };
+            render_asset_row_opts(
+                &pr_row(),
+                0x202020,
+                AssetRowOptions {
+                    footer: None,
+                    agent,
+                },
+                cx,
+            )
+        }
+    }
+
+    fn pr_row() -> SessionAsset {
+        SessionAsset {
+            kind: AgentAssetKind::PullRequest,
+            title: "feat/widgets".into(),
+            url: Some("https://github.com/acme/widgets/pull/4661".into()),
+            project: Some("widgets".into()),
+            branch: Some("feat/widgets".into()),
+            state: Some(DetectedState::PullRequest {
+                number: 4661,
+                state: PrState::Open,
+            }),
+            uncommitted: None,
+            pr: Some(PrInfo {
+                url: "https://github.com/acme/widgets/pull/4661".into(),
+                state: PrState::Open,
+                number: 4661,
+                base: Some("main".into()),
+                readiness: Some(PrReadiness {
+                    merge_state: MergeState::Conflicting,
+                    review_decision: None,
+                    unresolved_threads: 2,
+                    threads_truncated: false,
+                }),
+                readiness_unavailable: false,
+                merge_queue: None,
+            }),
+            ci: None,
+            task: None,
+            registered: true,
+        }
+    }
+
+    fn open(
+        mode: Mode,
+        cx: &mut TestAppContext,
+    ) -> (Rc<RefCell<Vec<AgentAsk>>>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let theme = cx.new(|_| AppTheme::new(ThemeMode::Dark, true));
+            cx.set_global(GlobalTheme(theme));
+            cx.set_global(okena_ui::theme::GlobalThemeProvider(crate::theme::theme));
+        });
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let for_row = sent.clone();
+        let (_, vcx) = cx.add_window_view(move |_, _| Row {
+            mode,
+            sent: for_row,
+        });
+        vcx.run_until_parked();
+        (sent, vcx)
+    }
+
+    #[gpui::test]
+    fn clicking_unresolved_asks_the_live_agent_to_address_the_threads(cx: &mut TestAppContext) {
+        let (sent, vcx) = open(Mode::Live, cx);
+        let chip = vcx
+            .debug_bounds("asset-ask-2 unresolved")
+            .expect("the unresolved chip");
+        vcx.simulate_click(chip.center(), Modifiers::default());
+        vcx.run_until_parked();
+        let conflict = vcx
+            .debug_bounds("asset-ask-conflicts")
+            .expect("the conflicts chip");
+        vcx.simulate_click(conflict.center(), Modifiers::default());
+        vcx.run_until_parked();
+
+        let sent = sent.borrow();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].ask, PrAsk::Review);
+        assert_eq!(sent[0].flow(), "loop-review");
+        assert_eq!(sent[0].vars["count"], "2");
+        assert_eq!(sent[0].vars["pr"], "PR #4661");
+        assert_eq!(sent[1].ask, PrAsk::Conflict);
+        assert_eq!(sent[1].vars["base"], "main");
+    }
+
+    #[gpui::test]
+    fn a_stopped_agent_is_not_sent_anything(cx: &mut TestAppContext) {
+        let (sent, vcx) = open(Mode::Stopped, cx);
+        let chip = vcx
+            .debug_bounds("asset-ask-2 unresolved")
+            .expect("the chip, with a tooltip saying why");
+        vcx.simulate_click(chip.center(), Modifiers::default());
+        vcx.run_until_parked();
+        assert!(sent.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn without_an_agent_the_chips_are_plain_and_the_number_is_a_menu(cx: &mut TestAppContext) {
+        let (_, vcx) = open(Mode::Plain, cx);
+        assert!(vcx.debug_bounds("asset-ask-2 unresolved").is_none());
+        let number = vcx
+            .debug_bounds("asset-chip-PR #4661")
+            .expect("the number chip");
+        vcx.simulate_click(number.center(), Modifiers::default());
+        vcx.run_until_parked();
+        let id = "asset-pr-https://github.com/acme/widgets/pull/4661-menu";
+        assert!(vcx.debug_bounds(id).is_some(), "the menu opened");
     }
 }

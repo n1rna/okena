@@ -221,6 +221,19 @@ waits. Each nudge is a flow from the knowledge store
 | The agent reported `done` or `ready_for_review` with work left for it | `loop-not-done` | it reports again |
 | Idle `stall_minutes` with work left for it | `loop-stalled` | after it has worked and stopped again |
 
+The same facts can be sent by hand, without a loop. In the agent panel a PR
+card's obstacle chips are buttons while the agent runs: `N unresolved` and
+`changes requested` send `loop-review`, `conflicts` sends `loop-conflict`,
+`behind base` sends `loop-behind`, and the popover of a failing CI chip ends
+with **Ask the agent to fix**, which sends `loop-ci-failed` with the failing
+checks and no log. The tooltip says what will be asked. The daemon renders the
+flow (`prompt_render`), so a knowledge store's override applies. The leading
+`[okena loop]` becomes `[okena]`, so the agent does not take the message for a
+running loop. While the agent is stopped, the chips only say so. Wherever the
+same card is drawn without a session, such as a task's detail, the chips are
+plain. On every PR card the `PR #N` chip opens a menu: **Copy PR number**,
+**Copy link**, **Open on GitHub**.
+
 Waiting is free. CI running, a reviewer who has not reviewed, or GitHub not
 having merged yet spends no nudge, and an agent that stops to wait for them is
 not nudged. A loop can wait a weekend for a review and still have its whole
