@@ -217,8 +217,34 @@ Ports come from the `worktree_ports` setting (default 41000-49999); check the
 person can reach that range from their laptop, or change it with
 `okena settings set worktree_ports '{"start":<n>,"end":<n>}'`.
 `okena project worktree-setup <worktree>` prints the ports a worktree got.
-`secret_files` entries are recorded but not fetched: okena has no secret
-provider.
+
+Env files that are not in git come from 1Password as `secret_files`: each
+entry names an item whose field (the note body when `field` is empty) holds
+one file's whole contents, and the path it is written to.
+```yaml
+worktree_setup:
+  secret_files:
+    - vault: <vault>
+      item: <item>
+      field: ""               # empty: the item's note body
+      dest: apps/api/.env.local
+  copy: ["apps/api/.env.local"]   # so worktrees get the main checkout's copy without a fetch
+```
+Fetching needs a 1Password **service-account token** with read access to that
+vault. The person sets it themselves, in Settings where their client offers
+it or in their own shell:
+`okena action '{"action":"automations_set_secret","name":"onepassword_token","value":"<token>"}'`.
+Never ask for the token, never take it through the conversation, and never
+run that command for them with a real value: tell them the command and wait.
+Then write the files into the main checkout and read the result:
+```bash
+okena project worktree-setup <project> --sync-secrets   # state, path, detail per file; exit 1 when one failed
+okena setup status                                      # the `secrets` row: token and provider
+```
+A `skipped` line says what is missing: the token, or a provider (the `op`
+CLI on `PATH`, else a Python with `onepassword-sdk`, named by
+`okena settings set secrets.python <path>` when it is not the box's default).
+Do not print or read back a fetched file's contents.
 
 A hook is for what a setup cannot express: installing dependencies, running
 migrations, generating files. It runs after the setup, with

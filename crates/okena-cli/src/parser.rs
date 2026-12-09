@@ -844,6 +844,11 @@ pub enum ProjectCmd {
         /// repository's, the effective one, its sources, and the ports
         #[arg(long, conflicts_with = "set")]
         json: bool,
+        /// Fetch the setup's secret files from 1Password and write them into
+        /// the project's main checkout. Prints one line per file; exits 1
+        /// when one failed. With --json, prints the daemon's reply
+        #[arg(long, conflicts_with = "set")]
+        sync_secrets: bool,
     },
     /// Move an agent session to another machine (a remote connection, e.g.
     /// your devbox): its branch, uncommitted changes and Claude conversation
