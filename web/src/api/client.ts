@@ -17,6 +17,22 @@ export class AuthError extends Error {
   }
 }
 
+/**
+ * An action the daemon refused. `message` is the daemon's `error`; `status`
+ * and `body` are kept for the callers that tell refusals apart (a daemon that
+ * does not know an action answers 422 with serde's words, not with JSON).
+ */
+export class ActionError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body: string,
+  ) {
+    super(message);
+    this.name = "ActionError";
+  }
+}
+
 function baseUrl(): string {
   return window.location.origin;
 }
@@ -59,8 +75,14 @@ export async function postAction(action: ActionRequest): Promise<unknown> {
   });
   if (res.status === 401) throw new AuthError(res.status);
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: "Action failed" }));
-    throw new Error(body.error || `HTTP ${res.status}`);
+    const text = await res.text().catch(() => "");
+    let message = "Action failed";
+    try {
+      message = (JSON.parse(text) as { error?: string } | null)?.error || `HTTP ${res.status}`;
+    } catch {
+      // Not JSON: the words stay in `body`.
+    }
+    throw new ActionError(message, res.status, text);
   }
   return res.json();
 }

@@ -24,6 +24,7 @@ import {
 } from "../../utils/setup";
 import { TEXT_INPUT_CLASS } from "../claudeStyles";
 import { SECTION_LABEL_CLASS, SMALL_BUTTON_CLASS, SMALL_PRIMARY_BUTTON_CLASS } from "../agents/agentStyles";
+import { CmdTwrImport } from "./SetupFile";
 import type { SetupContext } from "./SetupView";
 
 /** What a submit came to, under the form that made it. */
@@ -544,27 +545,15 @@ export function SecretsAction({ context }: { context: SetupContext }) {
 
 // ── cmd-twr ────────────────────────────────────────────────────────────────
 
-/**
- * The cmd-twr row has no control yet: the row's own detail and hint say what
- * there is to import and how.
- */
-export function CmdTwrAction({ row, context }: { row: SetupRow; context: SetupContext }) {
+/** Bring a cmd-twr setup over: preview, import, then switch cmd-twr off (`CmdTwrImport`). */
+export function CmdTwrAction({ context }: { context: SetupContext }) {
   return (
-    <div className="flex flex-col gap-2 text-[11px] text-[var(--ok-text-muted)]">
-      <div>
-        Projects, the task tracker, Slack and automations can be brought over from cmd-twr. Until this page can
-        do it, run the command above on the machine.
+    <div className="flex flex-col gap-2">
+      <div className="text-[11px] text-[var(--ok-text-muted)]">
+        Projects, the task tracker, Slack and automations can be brought over from cmd-twr. Preview lists what
+        would come across and changes nothing.
       </div>
-      <CmdTwrImportSlot row={row} context={context} />
+      <CmdTwrImport post={context.post} onChanged={context.onChanged} />
     </div>
   );
-}
-
-/**
- * Where the "Import from cmd-twr" button goes, once the daemon has the
- * importer: a dry run that lists what would come across, then the import,
- * then `context.onChanged()`. Renders nothing until then.
- */
-export function CmdTwrImportSlot(_props: { row: SetupRow; context: SetupContext }) {
-  return null;
 }
