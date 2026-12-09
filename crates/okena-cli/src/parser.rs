@@ -109,6 +109,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: SetupCmd,
     },
+    /// Bring another tool's setup on the daemon's machine into okena
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
+    },
     /// The AI proxy's Claude account pool
     Ai {
         #[command(subcommand)]
@@ -714,6 +719,30 @@ pub enum SetupCmd {
         /// Write the YAML to this file instead of stdout
         #[arg(long, short, value_name = "PATH")]
         output: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ImportCmd {
+    /// Import cmd-twr's projects, worktrees, agent conversations, keys and
+    /// automations from its config on the daemon's machine
+    ///
+    /// One tab-separated line per step: state, kind, title, and what it does
+    /// or why not. No line carries a key's value. Running it again imports
+    /// nothing twice. Exits 1 when a step is `failed` or `blocked`.
+    #[command(name = "cmd-twr")]
+    CmdTwr {
+        /// Only say what importing would do; write nothing anywhere
+        #[arg(long)]
+        dry_run: bool,
+        /// Also switch off, in cmd-twr, each automation okena took over
+        /// (after backing up cmd-twr's config). Without it both tools act on
+        /// the same tickets and pull requests
+        #[arg(long)]
+        disable_source: bool,
+        /// Output the daemon's reply as JSON instead
+        #[arg(long)]
+        json: bool,
     },
 }
 

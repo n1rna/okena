@@ -241,6 +241,13 @@ fn dispatch(cli: Cli) -> i32 {
             } => setup_file::cli_apply(&source, dry_run, json),
             parser::SetupCmd::Export { output } => setup_file::cli_export(output.as_deref()),
         },
+        Command::Import { cmd } => match cmd {
+            parser::ImportCmd::CmdTwr {
+                dry_run,
+                disable_source,
+                json,
+            } => setup_file::cli_import("cmd-twr", dry_run, disable_source, json),
+        },
         Command::State => commands::cli_state(),
         Command::Mcp => mcp::run(),
         Command::AgentEvent { signal, payload } => agent_event::run(&signal, payload.as_deref()),
