@@ -128,7 +128,7 @@ reads nobody asked for at most once per 15 s.
 | `slack` | The bot token goes to `automations_set_secret`, after which `automations_integrations` says whether Slack accepts it. A DM user (member id or email) and a channel id are a `set_settings` patch on `automations.slack`. |
 | `automations` | Four switches, each a `set_settings` patch: `automations.enabled`; the Linear intake (`automations.intake`: `enabled`, every team mapped to the project picked, `require_assigned_to_me`, and a `build` trigger when the intake has none); `automations.loops.enabled`; `automations.main_pull.enabled`. They show what `get_settings` says. |
 | `secrets` | The 1Password service-account token, sent to `automations_set_secret` (`onepassword_token`). With the token set and no provider, the row's hint says what to install. Fetching the files stays `okena project worktree-setup <project> --sync-secrets`. |
-| `cmd_twr` | Text only: the row's detail and hint. |
+| `cmd_twr` | **Preview import**, **Import** and **Switch these off in cmd-twr**; see [below](#import-from-cmd-twr). |
 
 A terminal opens in the daemon's project with the shortest path that is not a
 worktree or an agent session, which is the home directory a new profile starts
@@ -144,7 +144,47 @@ message from the daemon that repeats one is shown with it masked. Of
 nothing else.
 
 Azure DevOps, a second connection of one tracker, auto-approve, jobs and the
-rest of `automations` are set from the desktop's Settings or the CLI.
+rest of `automations` are set from the desktop's Settings, the CLI or a setup
+file.
+
+#### Applying a setup file from the page
+
+**Setup file** in the page's header opens a panel for a team's
+[setup file](#setup-file). The file is pasted or picked from the computer the
+browser runs on, as YAML or JSON; the page turns it into JSON and the daemon
+checks it, so a file the daemon refuses shows the daemon's own words.
+
+- **Preview** sends `machine_setup_apply` with `dry_run: true` and lists the
+  [plan](#the-plan): each step's state, title and detail. The detail of a
+  `blocked` or `failed` step is set apart, since it is what to do next.
+- **Apply** is enabled only for the text that was previewed; any edit asks
+  for a new preview. It sends the same file with `dry_run: false` and waits:
+  one request that answers when the clones have ended, which can take
+  minutes. The plan that comes back is what happened, and the rows are read
+  again.
+- **Export this machine's setup** sends `machine_setup_export` and shows the
+  answer as YAML, to copy or to download as `okena-setup.yaml`. It holds no
+  keys or tokens and is meant for teammates.
+
+Closing the panel drops the text, the plan and the export; nothing of a
+pasted file is kept in the page or the browser.
+
+#### Import from cmd-twr
+
+The `cmd_twr` row sends `machine_import` with `source: "cmd-twr"` and shows
+the answer as the same kind of plan.
+
+- **Preview import**: `dry_run: true`. Changes nothing.
+- **Import**, after a preview: `dry_run: false`, `disable_source: false`. It
+  changes okena only.
+- **Switch these off in cmd-twr**: `disable_source: true`. Offered only when
+  the import's answer still has steps that are `todo`, which are listed with
+  their detail. Until it is pressed both tools act on the same tickets and
+  pull requests. Which steps those are is the daemon's word: the page goes by
+  their state, not by their id or kind.
+
+A daemon that does not know `machine_import` cannot read the request (HTTP
+422); the row then says that this daemon cannot import yet.
 
 ## Setup file
 

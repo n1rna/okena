@@ -87,6 +87,21 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
     `takeSecret` on submit. Never put one in React state, a log or a message: `Outcome`
     messages go through `withoutSecret`. `get_settings` returns every setting, so only
     `readSetupSettings`'s fields are kept.
-  - Two places wait for daemon actions that do not exist yet and render nothing:
-    `CmdTwrImportSlot` (`SetupRowActions.tsx`) for "Import from cmd-twr", and `SetupFileSlot`
-    (`SetupView.tsx`, in the page's header) for applying a team's setup file.
+  - **Setup file and import.** `utils/setupFile.ts` is their pure model and
+    `components/setup/SetupFile.tsx` their components; both actions answer a plan
+    (`{steps: [{id, kind, title, detail, state}]}`), shown by `PlanList`.
+    - The header's **Setup file** button opens `SetupFilePanel`: paste or pick a file, YAML
+      or JSON (`parseSetupText`, the `yaml` package; only "is it a mapping" is checked here,
+      the daemon refuses the rest in its own words), **Preview** (`machine_setup_apply`,
+      `dry_run: true`), **Apply** (`dry_run: false`, one long request) and **Export**
+      (`machine_setup_export`, shown as YAML by `toSetupYaml`).
+    - Apply is for the text that was previewed (`canApply`). The panel's whole state is one
+      reducer in `SetupView` (`filePanelReducer`) and `close` resets it: a pasted file is
+      never kept past the panel, and never goes to localStorage or the store.
+    - `CmdTwrImport` in the `cmd_twr` row sends `machine_import` (`source: "cmd-twr"`):
+      preview, import, and `disable_source: true` only from **Switch these off in cmd-twr**,
+      which shows when steps are still `todo` after the import (`stepsToSwitchOff`). Never
+      pick steps by `id` or `kind`: go by their state.
+    - `postAction` throws `ActionError` with the HTTP status and body. A daemon that does
+      not know an action answers 422 without JSON, which is how `importUnsupported` tells
+      "this daemon cannot import yet" from an import that failed.
