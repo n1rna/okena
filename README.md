@@ -130,6 +130,7 @@ This fork publishes its own releases from [`n1rna/okena`](https://github.com/n1r
 ### Auto-Update
 - **Built-in updater** - Background update checks via GitHub Releases
 - **Update channels** - Choose Release (the default) or Nightly in Settings → Auto Update. Okena downloads the selected build and waits for you to install and restart. To return from a nightly, choose Release and confirm the stable version.
+- **Nightly builds** - Checked daily and after successful stable releases. Only the exact `main` commit with a green Build run is eligible; automatic runs skip unchanged application inputs since the latest complete nightly. Documentation and known validation-only CI changes are excluded conservatively. If that commit is still being tested or its CI failed, the daily schedule retries the check. Maintainers can still force a manual rebuild on another day; an existing same-day tag is never overwritten.
 - **Version history** - Reinstall an earlier stable release in Settings or with `okena update revert`. On the Nightly channel the list also holds nightly builds and newer stable releases, ordered by publication date, and installing a stable release keeps you on Nightly
 - **Config checkpoints** - Restore the matching pre-upgrade config by default, with an explicit keep-current opt-out
 - **SHA256 verification** - Downloaded updates are cryptographically verified

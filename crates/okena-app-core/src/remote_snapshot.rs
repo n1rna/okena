@@ -264,6 +264,7 @@ pub fn build_state_response(
         claude_pr_links: Default::default(),
         live_terminal_ids: Vec::new(),
         terminal_attention: Default::default(),
+        status_board: None,
         // The daemon fills these in from its extension host.
         extensions: Vec::new(),
         // …and these from its settings, which this function does not take.

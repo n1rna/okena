@@ -180,6 +180,7 @@ fn run_headless(listen_addr: Option<IpAddr>) -> anyhow::Result<()> {
         persistence::LoadedWorkspace {
             data: persistence::default_workspace(),
             stale_terminal_ids: Vec::new(),
+            removed_worktrees: Vec::new(),
         }
     });
     let listen_addrs =
@@ -189,6 +190,7 @@ fn run_headless(listen_addr: Option<IpAddr>) -> anyhow::Result<()> {
     let params = okena_daemon_core::DaemonParams {
         workspace_data: loaded_workspace.data,
         stale_terminal_ids: loaded_workspace.stale_terminal_ids,
+        removed_worktrees: loaded_workspace.removed_worktrees,
         settings: app_settings,
         session_backend,
         listen_addrs,
@@ -330,8 +332,10 @@ fn main() {
     };
     let (profile_log, profile_log_prev) = if log_is_headless {
         (
-            profile_paths.root.join("okena-headless.log"),
-            profile_paths.root.join("okena-headless.log.1"),
+            profile_paths.root.join(profiles::HEADLESS_LOG_FILE),
+            profile_paths
+                .root
+                .join(format!("{}.1", profiles::HEADLESS_LOG_FILE)),
         )
     } else {
         (
@@ -529,13 +533,15 @@ fn main() {
             Ok(true) => return,
             Ok(false) => {}
             Err(error) => {
-                eprintln!("Failed to complete version revert: {error:#}");
+                // Logged, not printed: a spawned daemon's stderr is null, and the
+                // desktop reads this log when the daemon exits during startup.
+                log::error!("Failed to complete version revert: {error:#}");
                 std::process::exit(1);
             }
         }
 
         if let Err(error) = run_headless(listen_addr) {
-            eprintln!("Headless daemon failed: {error:#}");
+            log::error!("Headless daemon failed: {error:#}");
             std::process::exit(1);
         }
         return;
@@ -828,14 +834,32 @@ fn main() {
         }));
 
         // Status board, read by the sidebar, the column headers, the lanes and
-        // the pane tint.
-        cx.set_global(okena_ui::board::GlobalStatusBoard(|cx| {
+        // the pane tint. A remote project's status ids are its daemon's, so
+        // they resolve against the columns that daemon's snapshot carried;
+        // the master switch stays this app's.
+        cx.set_global(okena_ui::board::GlobalStatusBoard(|cx, connection_id| {
             let board = &settings::settings_entity(cx).read(cx).settings.status_board;
-            okena_ui::board::StatusBoard {
-                enabled: board.enabled,
-                columns: &board.columns,
-                no_status_color: board.no_status_color,
-                no_status_at: board.no_status_index(),
+            let remote = connection_id.and_then(|connection_id| {
+                cx.try_global::<okena_workspace::state::GlobalWorkspace>()?
+                    .0
+                    .read(cx)
+                    .connection_status_board(connection_id)
+            });
+            match remote {
+                Some(remote) => okena_ui::board::StatusBoard {
+                    enabled: board.enabled,
+                    columns: &remote.columns,
+                    no_status_color: remote.no_status_color,
+                    no_status_at: remote.no_status_at.min(remote.columns.len()),
+                    foreign: true,
+                },
+                None => okena_ui::board::StatusBoard {
+                    enabled: board.enabled,
+                    columns: &board.columns,
+                    no_status_color: board.no_status_color,
+                    no_status_at: board.no_status_index(),
+                    foreign: false,
+                },
             }
         }));
 
