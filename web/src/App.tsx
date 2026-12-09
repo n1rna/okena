@@ -40,7 +40,7 @@ export function App() {
         // Auto-select focused project or first project
         if (!selectedProjectIdRef.current) {
           const projectId = ws.focused_project_id ?? ws.projects[0]?.id ?? null;
-          if (projectId) dispatch({ type: "select_project", projectId });
+          if (projectId) dispatch({ type: "select_project", projectId, auto: true });
         }
       } while (fetchAgain.current);
     } catch (e) {
@@ -100,7 +100,7 @@ export function App() {
         .then((ws) => {
           dispatch({ type: "set_workspace", workspace: ws });
           const projectId = ws.focused_project_id ?? ws.projects[0]?.id ?? null;
-          if (projectId) dispatch({ type: "select_project", projectId });
+          if (projectId) dispatch({ type: "select_project", projectId, auto: true });
           setAuthed(true);
         })
         .catch((e) => {

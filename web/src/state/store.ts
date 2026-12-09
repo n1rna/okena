@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { ApiGitStatus, StateResponse, WsOutbound } from "../api/types";
+import type { ApiGitStatus, SetupStatus, StateResponse, WsOutbound } from "../api/types";
 import { WsManager, type WsStatus } from "../api/websocket";
 
 // ── Terminal Registry ───────────────────────────────────────────────────────
@@ -80,6 +80,16 @@ export interface AppState {
   /** The session whose info panel is asking whether to delete it, if any. */
   deleteSessionPrompt: string | null;
   toasts: Toast[];
+  /** The Setup page shows in place of the projects. */
+  setupOpen: boolean;
+  /** The daemon's setup checklist, once read (`hooks/useSetupStatus.ts`). */
+  setupStatus: SetupStatus | null;
+  /** Why the checklist could not be read, if it could not. */
+  setupError: string | null;
+  /** Bumped to ask for the checklist to be read again now. */
+  setupRefreshSeq: number;
+  /** How many reads have come back, whether they worked or not. */
+  setupReads: number;
 }
 
 export type SidebarTab = "agents" | "projects";
@@ -135,7 +145,8 @@ function withGitStatuses(
 export type AppAction =
   | { type: "set_workspace"; workspace: StateResponse }
   | { type: "set_git_statuses"; statuses: Record<string, ApiGitStatus> }
-  | { type: "select_project"; projectId: string }
+  /** `auto`: the app picked it on load, nobody clicked; the Setup page stays open. */
+  | { type: "select_project"; projectId: string; auto?: boolean }
   | { type: "select_terminal"; terminalId: string | null }
   | { type: "set_sidebar_open"; open: boolean }
   | { type: "set_ws_status"; status: WsStatus }
@@ -153,7 +164,10 @@ export type AppAction =
   /** Ask in the session's info panel whether to delete it, or stop asking. */
   | { type: "set_delete_session_prompt"; projectId: string | null }
   | { type: "push_toast"; toast: Toast }
-  | { type: "dismiss_toast"; id: string };
+  | { type: "dismiss_toast"; id: string }
+  | { type: "set_setup_open"; open: boolean }
+  | { type: "set_setup_status"; status: SetupStatus | null; error: string | null }
+  | { type: "refresh_setup" };
 
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
@@ -180,12 +194,15 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         // Picking another project leaves the focused one for the overview.
         focusedProjectId:
           state.focusedProjectId === action.projectId ? state.focusedProjectId : null,
+        // Picking a project is asking to see it.
+        setupOpen: action.auto ? state.setupOpen : false,
       };
     case "set_focused_project":
       return {
         ...state,
         focusedProjectId: action.projectId,
         selectedProjectId: action.projectId ?? state.selectedProjectId,
+        setupOpen: action.projectId == null ? state.setupOpen : false,
       };
     case "select_terminal":
       return { ...state, selectedTerminalId: action.terminalId };
@@ -215,6 +232,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         focusedProjectId: action.projectId,
         selectedTerminalId: state.selectedProjectId === action.projectId ? state.selectedTerminalId : null,
         mobileSessionView: "info",
+        setupOpen: false,
       };
     case "set_session_info_open":
       writeStored(SESSION_INFO_KEY, action.open ? "1" : "0");
@@ -240,6 +258,18 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       };
     case "dismiss_toast":
       return { ...state, toasts: state.toasts.filter((t) => t.id !== action.id) };
+    case "set_setup_open":
+      return { ...state, setupOpen: action.open };
+    case "set_setup_status":
+      // A failed read keeps the rows last seen.
+      return {
+        ...state,
+        setupStatus: action.status ?? state.setupStatus,
+        setupError: action.error,
+        setupReads: state.setupReads + 1,
+      };
+    case "refresh_setup":
+      return { ...state, setupRefreshSeq: state.setupRefreshSeq + 1 };
   }
 }
 
@@ -259,6 +289,11 @@ export const initialState: AppState = {
   newAgentDialogOpen: false,
   deleteSessionPrompt: null,
   toasts: [],
+  setupOpen: false,
+  setupStatus: null,
+  setupError: null,
+  setupRefreshSeq: 0,
+  setupReads: 0,
 };
 
 // ── Context ─────────────────────────────────────────────────────────────────

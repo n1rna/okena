@@ -294,3 +294,47 @@ Success looks like this:
   token: set it, run `okena setup status` (the `secrets` row reads `done`),
   then `okena project worktree-setup <project> --sync-secrets` on a project
   whose setup names one item, and compare the file with the item.
+- 2026-12-09, WU3 (the web page). GitHub signs in through a terminal on the
+  box, not a device flow in the page: the daemon has no
+  `GithubDeviceStart`/`GithubDevicePoll`. The agent row does the same with the
+  agent CLI, and git identity with `git config --global`.
+- 2026-12-09, WU3. Found by running it in headless Chrome: plain `gh auth
+  login` cannot be used in the web client's terminal. Each of its menus ends
+  with `could not prompt: unexpected escape sequence from terminal: ['\x1b'
+  ']']`, also when the command is sent after the page has attached to the
+  terminal; the terminal's answers to `gh`'s colour and cursor queries show up
+  as typed input. The cause is not established (a guess: each query is
+  answered twice, by the daemon's emulator and by xterm.js), and it was not
+  tried in a browser with a window. The button runs `GH_PROMPT_DISABLED=1 gh
+  auth login --hostname github.com --git-protocol https --web && gh auth
+  setup-git`, which asks nothing and prints `gh`'s own device code. Other
+  CLIs that ask the terminal questions may fail the same way in a web
+  terminal; `claude`'s first screen did not. Not filed as a backlog item.
+- 2026-12-09, WU3. A Linear key that is refused leaves the connection the
+  page added for it, and the `tasks` row goes from `optional` to `todo`:
+  `task_connection_remove` refuses a connection the Default space reads, which
+  the first connection is at once. An action that adds and signs in together
+  would avoid it.
+- 2026-12-09, WU3. Repositories are a URL field, not a pick from `gh repo
+  list`: no action lists the person's repositories. The clone goes to
+  `~/repos` unless a directory is given, not a fixed `/data/repos`.
+- 2026-12-09, WU3. The Slack DM address is not prefilled: the daemon does not
+  report `GIT_USER_EMAIL`. An org-wide token cannot be told from the box's own,
+  so the token field is always there.
+- 2026-12-09, WU3. The automations row has four switches (automations, Linear
+  intake, PR loops, `main_pull`), not presets for auto-approve authors, a
+  morning brief and a CI doctor. Those are jobs and lists, set from the
+  desktop's Settings or the CLI. Switching the intake on keeps the triggers of
+  an intake that has some and writes `[{"name":"build"}]` only when it has none.
+- 2026-12-09, WU3. No "Mac" row: `machine_setup_status` has none, and the page
+  shows the daemon's rows only.
+- 2026-12-09, WU3. The tracker is Linear only (Azure DevOps also needs an
+  organization URL). As read in `connect_api_key`
+  (`okena-app-core/.../execute/tasks.rs`), the key's `provider` is matched
+  against `linear` and `azure_devops` literally, so a second Linear connection
+  (`linear-2`) cannot be signed in from any client; the page signs in the first.
+- 2026-12-09, WU3. The cmd-twr row is text, with a named place for the Import
+  button (`CmdTwrImportSlot`); another for a setup file (`SetupFileSlot`).
+- 2026-12-09, WU3. Web tests stay in the client's style: pure functions under
+  bun, and the page rendered to a string. There is no DOM in the test runner,
+  so a click and what follows it is tested as the function the click calls.
