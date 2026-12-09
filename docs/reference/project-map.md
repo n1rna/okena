@@ -305,8 +305,9 @@ a local one.
 
 ## The canvas
 
-**Canvas** is a layout of the projects overview, beside Columns and Stacked,
-chosen from the footer's layout menu or the sidebar header's menu. It shows the
+**Canvas** is a layout of the projects overview, beside its
+[cards](projects-overview.md), chosen from the footer's layout menu or the
+sidebar header's menu. It shows the
 projects the overview shows, as map cards on an open canvas. The agents
 overview has no canvas.
 

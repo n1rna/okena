@@ -42,7 +42,9 @@ as it did before.
   window): the overview stands every visible column in lanes by its own
   status, whatever family it belongs to, a folder filter included. This is
   a separate switch from a family's lanes: turning one on leaves the other
-  as it was. The tile grid layout stays flat.
+  as it was. The tile grid layout stays flat. The switch is kept, but the
+  Projects overview draws [cards](projects-overview.md) rather than columns,
+  so there is nothing on it for the lanes to arrange.
 - **Sidebar**: once any member of a family (the main checkout or one of
   its worktrees) has a status, the family's rows, the main checkout among
   them, split under small captions (a dot and the name in the column's

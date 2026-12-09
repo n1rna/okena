@@ -340,6 +340,12 @@ impl WindowView {
     }
 
     pub(super) fn render_projects_grid(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // The Projects overview is a page of cards, one per repository, with
+        // no terminals; a focused project and the Agents overview are columns.
+        if self.project_cards_showing(cx) {
+            return self.render_project_cards(cx);
+        }
+
         // Restore the grid scroll position saved when project focus was entered,
         // deferred from unfocus so the overview can re-expand first. We wait until
         // the scroll handle reports overflow (max_offset > 0), which means the

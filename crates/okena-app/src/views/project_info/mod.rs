@@ -7,9 +7,11 @@
 //! showed these facts in lanes of their own — away from the terminals they
 //! were about, and in a second place a project had to be looked for.
 
+mod chips;
 mod model;
 mod render;
 
+pub use chips::checkout_chips;
 pub use model::{GitFacts, ProjectInfo, ProjectInfoKind};
 
 use self::model::{
@@ -114,13 +116,13 @@ pub(super) fn ci_rollup(summary: &okena_core::api::CiCheckSummary) -> CiRollup {
 
 /// The pull requests whose checks were read for a rollup the list has since
 /// moved past, and are not being read again already.
-pub(super) fn stale_pr_checks(
-    listed: &[okena_core::api::RepoPullRequest],
+pub(super) fn stale_pr_checks<'a>(
+    listed: impl IntoIterator<Item = &'a okena_core::api::RepoPullRequest>,
     read: &HashMap<u32, PrChecks>,
     reading: &HashSet<u32>,
 ) -> Vec<(u32, CiRollup)> {
     listed
-        .iter()
+        .into_iter()
         .filter(|pr| !reading.contains(&pr.pr.number))
         .filter_map(|pr| {
             let summary = pr.ci.as_ref()?;
