@@ -6,6 +6,7 @@ mod overview_filter;
 pub(crate) use overview_filter::state_label as overview_filter_state_label;
 mod harness_columns;
 mod pane_switcher;
+mod project_cards;
 mod render;
 mod sidebar;
 mod terminal_actions;
@@ -278,6 +279,9 @@ pub struct WindowView {
     /// The projects overview as a canvas, created the first time this window
     /// shows it and kept so its view survives switching layouts.
     project_canvas: Option<Entity<crate::views::project_canvas::ProjectCanvas>>,
+    /// The Projects overview's cards, created the first time this window
+    /// shows them.
+    projects_overview: Option<Entity<crate::views::projects_overview::ProjectsOverview>>,
     /// Last-seen overview status-lanes flag. A flip regroups the overview
     /// columns, so the observer re-reveals the focused column (or, while
     /// zoomed, drops `saved_grid_offset`, which was taken on the old order).
@@ -576,6 +580,7 @@ impl WindowView {
             pending_center_scroll: None,
             saved_grid_offset: None,
             project_canvas: None,
+            projects_overview: None,
             last_overview_lanes: false,
             center_next_navigation: false,
             last_project_paths: HashMap::new(),

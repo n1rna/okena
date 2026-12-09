@@ -741,6 +741,8 @@ impl StatusBar {
     /// columns are arranged, and what each one opens on. Both are about a grid
     /// of several things, so a single focused project, a zoomed one, or a
     /// harness view in the grid's place all leave nothing for them to act on.
+    /// The Projects overview has cards rather than columns, so it keeps only
+    /// the first, choosing between the cards and the canvas.
     fn render_grid_controls(
         &self,
         t: &okena_core::theme::ThemeColors,
@@ -750,16 +752,29 @@ impl StatusBar {
             return None;
         }
         let window_id = self.window_id;
-        let (layout, show_info) = {
+        let (layout, show_info, agents) = {
             let ws = self.workspace.read(cx);
-            (shown_layout(ws, window_id), ws.grid_show_info(window_id))
+            (
+                shown_layout(ws, window_id),
+                ws.grid_show_info(window_id),
+                ws.data()
+                    .window(window_id)
+                    .is_some_and(|w| w.agents_overview),
+            )
         };
 
         Some(
             h_flex()
                 .gap(px(2.0))
-                .child(self.grid_button(GridMenu::Layout, layout_label(layout), t, cx))
-                .child(self.grid_button(GridMenu::Content, content_label(show_info), t, cx))
+                .child(self.grid_button(
+                    GridMenu::Layout,
+                    overview_layout_label(agents, layout),
+                    t,
+                    cx,
+                ))
+                .when(agents, |d| {
+                    d.child(self.grid_button(GridMenu::Content, content_label(show_info), t, cx))
+                })
                 .into_any_element(),
         )
     }
@@ -968,33 +983,45 @@ impl StatusBar {
                 this.hover_grid_panel(*hovered, cx);
             }));
         let panel = match menu {
+            // The Projects overview is a page of cards, not columns: its
+            // choices are the cards or the canvas.
+            GridMenu::Layout if !agents => panel
+                .child(self.grid_menu_toggle(
+                    "grid-menu-cards",
+                    "Cards",
+                    layout != ProjectLayoutMode::Canvas,
+                    "icons/layout-grid.svg",
+                    move |this, cx| {
+                        let ws = this.workspace.clone();
+                        ws.update(cx, |ws, cx| {
+                            ws.set_grid_layout_mode(window_id, ProjectLayoutMode::Columns, cx)
+                        });
+                    },
+                    cx,
+                ))
+                .child(self.grid_menu_toggle(
+                    "grid-menu-canvas",
+                    "Canvas",
+                    layout == ProjectLayoutMode::Canvas,
+                    "icons/select-all.svg",
+                    move |this, cx| {
+                        let ws = this.workspace.clone();
+                        ws.update(cx, |ws, cx| {
+                            ws.set_grid_layout_mode(window_id, ProjectLayoutMode::Canvas, cx)
+                        });
+                    },
+                    cx,
+                )),
             GridMenu::Layout => {
                 // The canvas draws projects' maps, so the agents overview
                 // offers it disabled rather than hiding it.
-                let canvas_item = if agents {
-                    okena_ui::menu::menu_item_disabled(
-                        "grid-menu-canvas",
-                        "icons/select-all.svg",
-                        "Canvas — projects only",
-                        &t,
-                    )
-                    .into_any_element()
-                } else {
-                    self.grid_menu_toggle(
-                        "grid-menu-canvas",
-                        "Canvas",
-                        layout == ProjectLayoutMode::Canvas,
-                        "icons/select-all.svg",
-                        move |this, cx| {
-                            let ws = this.workspace.clone();
-                            ws.update(cx, |ws, cx| {
-                                ws.set_grid_layout_mode(window_id, ProjectLayoutMode::Canvas, cx)
-                            });
-                        },
-                        cx,
-                    )
-                    .into_any_element()
-                };
+                let canvas_item = okena_ui::menu::menu_item_disabled(
+                    "grid-menu-canvas",
+                    "icons/select-all.svg",
+                    "Canvas — projects only",
+                    &t,
+                )
+                .into_any_element();
                 panel
                     .child(self.grid_menu_toggle(
                         "grid-menu-columns",
@@ -1479,6 +1506,16 @@ impl StatusBar {
     }
 }
 
+/// What the Layout button says on an overview: on Projects, the cards unless
+/// the canvas is chosen; on Agents, the columns' arrangement.
+fn overview_layout_label(agents: bool, layout: ProjectLayoutMode) -> &'static str {
+    match (agents, layout) {
+        (false, ProjectLayoutMode::Canvas) => "Canvas",
+        (false, _) => "Cards",
+        (true, layout) => layout_label(layout),
+    }
+}
+
 /// The layout the grid is showing. The canvas counts only on the projects
 /// overview; a canvas setting on the agents overview shows as columns.
 fn shown_layout(ws: &Workspace, window_id: WindowId) -> ProjectLayoutMode {
@@ -1879,7 +1916,7 @@ impl Render for StatusBar {
 mod tests {
     // Not `use super::*`: the gpui glob would shadow `#[test]` with
     // `gpui::test`, which expands into itself forever.
-    use super::{content_label, layout_label, shows_grid_controls};
+    use super::{content_label, layout_label, overview_layout_label, shows_grid_controls};
     use crate::workspace::state::ProjectLayoutMode;
 
     #[test]
@@ -1892,6 +1929,20 @@ mod tests {
         assert_eq!(layout_label(ProjectLayoutMode::Canvas), "Canvas");
         assert_eq!(content_label(true), "Info");
         assert_eq!(content_label(false), "Terminals");
+    }
+
+    #[test]
+    fn the_projects_overview_is_cards_or_the_canvas() {
+        // Whatever column arrangement the overview last had, it is cards now.
+        for layout in [
+            ProjectLayoutMode::Columns,
+            ProjectLayoutMode::Rows,
+            ProjectLayoutMode::Grid,
+        ] {
+            assert_eq!(overview_layout_label(false, layout), "Cards");
+            assert_eq!(overview_layout_label(true, layout), layout_label(layout));
+        }
+        assert_eq!(overview_layout_label(false, ProjectLayoutMode::Canvas), "Canvas");
     }
 
     #[test]
