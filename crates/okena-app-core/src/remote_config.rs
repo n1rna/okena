@@ -56,13 +56,34 @@ pub trait ConfigBackend {
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
-/// Return the full current settings as JSON.
+/// Return the current settings as JSON, as a client may see them: the saved
+/// tokens of `remote_connections` are left out ([`settings_for_client`]).
 pub fn get_settings<B: ConfigBackend>(b: &mut B) -> CommandResult {
     let current = b.load_settings();
-    match serde_json::to_value(&current) {
+    match settings_for_client(&current) {
         Ok(v) => CommandResult::Ok(Some(v)),
         Err(e) => CommandResult::Err(format!("failed to serialize settings: {e}")),
     }
+}
+
+/// The settings key of the connections list. It is written only by
+/// `update_remote_connections`, never through a settings patch.
+const REMOTE_CONNECTIONS: &str = "remote_connections";
+
+/// `settings` as JSON for a client. `remote_connections[].saved_token` is a
+/// bearer token to another machine, and no client reads it from here (each
+/// keeps its own connections), so it is sent as `null`.
+pub fn settings_for_client(settings: &AppSettings) -> Result<Value, serde_json::Error> {
+    let mut value = serde_json::to_value(settings)?;
+    let connections = value
+        .get_mut(REMOTE_CONNECTIONS)
+        .and_then(Value::as_array_mut);
+    for connection in connections.into_iter().flatten() {
+        if let Some(token) = connection.get_mut("saved_token") {
+            *token = Value::Null;
+        }
+    }
+    Ok(value)
 }
 
 /// Return a defaults instance of the settings — every key with its default
@@ -90,7 +111,18 @@ pub fn set_settings<B: ConfigBackend>(b: &mut B, patch: Value) -> CommandResult 
 }
 
 /// Merge and validate a settings patch without persisting or mutating live state.
-pub fn preview_settings_patch(current: &AppSettings, patch: Value) -> Result<AppSettings, String> {
+///
+/// A patch's `remote_connections` is dropped. Saving never wrote that list
+/// (`save_settings` keeps the one on disk), and a client that sends back the
+/// settings it was given would otherwise replace the held connections with
+/// ones whose tokens were left out.
+pub fn preview_settings_patch(
+    current: &AppSettings,
+    mut patch: Value,
+) -> Result<AppSettings, String> {
+    if let Some(object) = patch.as_object_mut() {
+        object.remove(REMOTE_CONNECTIONS);
+    }
     let mut value = match serde_json::to_value(current) {
         Ok(v) => v,
         Err(e) => return Err(format!("failed to read settings: {e}")),
@@ -104,7 +136,7 @@ pub fn store_prevalidated_settings<B: ConfigBackend>(
     b: &mut B,
     new: &AppSettings,
 ) -> CommandResult {
-    let out = match serde_json::to_value(new) {
+    let out = match settings_for_client(new) {
         Ok(v) => v,
         Err(e) => return CommandResult::Err(format!("failed to serialize settings: {e}")),
     };
@@ -138,7 +170,7 @@ pub fn shared_settings_value(settings: &AppSettings) -> Result<Value, String> {
     let mut value =
         serde_json::to_value(settings).map_err(|e| format!("failed to encode settings: {e}"))?;
     if let Some(object) = value.as_object_mut() {
-        object.remove("remote_connections");
+        object.remove(REMOTE_CONNECTIONS);
     }
     Ok(value)
 }
@@ -481,6 +513,51 @@ mod tests {
         let mut base = json!({ "k": 5 });
         merge_json(&mut base, json!({ "k": { "deep": true } }));
         assert_eq!(base, json!({ "k": { "deep": true } }));
+    }
+
+    fn settings_with_a_saved_token() -> AppSettings {
+        serde_json::from_value(json!({
+            "remote_connections": [{
+                "id": "box",
+                "name": "box",
+                "host": "127.0.0.1",
+                "port": 19100,
+                "saved_token": "test-token",
+                "token_obtained_at": 1
+            }]
+        }))
+        .expect("settings parse")
+    }
+
+    #[test]
+    fn settings_for_a_client_carry_no_saved_token() {
+        let value = settings_for_client(&settings_with_a_saved_token()).expect("serializes");
+        let connection = &value["remote_connections"][0];
+        assert_eq!(connection["name"], "box");
+        assert_eq!(connection["port"], 19100);
+        assert!(connection["saved_token"].is_null());
+        assert!(!value.to_string().contains("test-token"));
+    }
+
+    #[test]
+    fn sending_redacted_settings_back_keeps_the_saved_tokens() {
+        let current = settings_with_a_saved_token();
+        let mut round_trip = settings_for_client(&current).expect("serializes");
+        round_trip["font_size"] = json!(19.0);
+        let next = preview_settings_patch(&current, round_trip).expect("patch applies");
+        assert_eq!(next.font_size, 19.0);
+        assert_eq!(
+            next.remote_connections[0].saved_token.as_deref(),
+            Some("test-token")
+        );
+        // Nor can a patch replace or clear the list.
+        for patch in [
+            json!({ "remote_connections": [] }),
+            json!({ "remote_connections": null }),
+        ] {
+            let next = preview_settings_patch(&current, patch).expect("patch applies");
+            assert_eq!(next.remote_connections.len(), 1);
+        }
     }
 
     #[test]
