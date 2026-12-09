@@ -1203,12 +1203,13 @@ impl RemoteConnectionManager {
                                 );
                             }
                         }
+                        // Only a loss that was announced gets its reconnect
+                        // announced; removing the mark is part of the check.
                         ConnectionStatus::Connected
-                            if matches!(prev, ConnectionStatus::Reconnecting { .. }) =>
+                            if matches!(prev, ConnectionStatus::Reconnecting { .. })
+                                && self.lost_announced.remove(&connection_id) =>
                         {
-                            if self.lost_announced.remove(&connection_id) {
-                                ToastManager::info(format!("{}: Reconnected", name), cx);
-                            }
+                            ToastManager::info(format!("{}: Reconnected", name), cx);
                         }
                         _ => {}
                     }

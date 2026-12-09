@@ -423,12 +423,12 @@ pub fn resolve(text: &str, identity: &Identity) -> Result<String, Vec<&'static s
     while let Some(at) = rest.find(['{', '}']) {
         out.push_str(&rest[..at]);
         let tail = &rest[at..];
-        if tail.starts_with("{{") {
+        if let Some(after) = tail.strip_prefix("{{") {
             out.push('{');
-            rest = &tail[2..];
-        } else if tail.starts_with("}}") {
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("}}") {
             out.push('}');
-            rest = &tail[2..];
+            rest = after;
         } else if let Some(name) = PLACEHOLDERS
             .iter()
             .find(|name| tail[1..].starts_with(**name) && tail[1 + name.len()..].starts_with('}'))

@@ -661,7 +661,7 @@ fn plan_tasks(file: &SetupFile, state: &BoxState, out: &mut Vec<Planned>) {
     };
     let kind = provider.trim().to_ascii_lowercase();
     let title = format!("Task tracker {kind}");
-    out.push(if state.task_kinds.iter().any(|k| *k == kind) {
+    out.push(if state.task_kinds.contains(&kind) {
         Planned::new(
             "tasks.provider",
             "tasks",
