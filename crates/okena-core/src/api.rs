@@ -521,8 +521,66 @@ pub struct ApiGitStatus {
     /// A worktree carries its repository's list. `None` when the repository is
     /// not on github.com, no token is available, or no poll has answered yet;
     /// empty when nothing is open.
+    ///
+    /// On the wire a list shared by several projects is sent once: see
+    /// `repo_pull_requests_from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_pull_requests: Option<Vec<RepoPullRequest>>,
+    /// Wire only: the id of the project whose `repo_pull_requests` is this
+    /// project's list too. A repository's worktrees and sessions all show the
+    /// same list, and one copy each made the status of a busy repository
+    /// larger than a WebSocket message may be. Set by
+    /// [`share_repo_pull_requests`] before sending; a client puts the list
+    /// back with [`resolve_repo_pull_requests`] as it receives the statuses,
+    /// so nothing past that point sees this field set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_pull_requests_from: Option<String>,
+}
+
+/// Before sending: keep each distinct pull request list on one project (the
+/// smallest id among those that show it, so the choice is stable) and point
+/// the others at it.
+pub fn share_repo_pull_requests(statuses: &mut std::collections::HashMap<String, ApiGitStatus>) {
+    let mut ids: Vec<String> = statuses
+        .iter()
+        .filter(|(_, s)| s.repo_pull_requests.as_ref().is_some_and(|l| !l.is_empty()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    let mut carriers: Vec<String> = Vec::new();
+    for id in ids {
+        let carrier = carriers
+            .iter()
+            .find(|c| statuses[*c].repo_pull_requests == statuses[&id].repo_pull_requests)
+            .cloned();
+        match carrier {
+            Some(carrier) => {
+                if let Some(status) = statuses.get_mut(&id) {
+                    status.repo_pull_requests = None;
+                    status.repo_pull_requests_from = Some(carrier);
+                }
+            }
+            None => carriers.push(id),
+        }
+    }
+}
+
+/// On receipt: give every project that points at another project's pull
+/// request list its own copy, and clear the pointer. A pointer at a project
+/// that is not there leaves the list `None`.
+pub fn resolve_repo_pull_requests<'a>(statuses: impl IntoIterator<Item = (&'a str, &'a mut ApiGitStatus)>) {
+    let mut statuses: Vec<(&str, &mut ApiGitStatus)> = statuses.into_iter().collect();
+    let lists: std::collections::HashMap<String, Vec<RepoPullRequest>> = statuses
+        .iter()
+        .filter_map(|(id, s)| Some(((*id).to_string(), s.repo_pull_requests.clone()?)))
+        .collect();
+    for (_, status) in &mut statuses {
+        if let Some(from) = status.repo_pull_requests_from.take()
+            && status.repo_pull_requests.is_none()
+        {
+            status.repo_pull_requests = lists.get(&from).cloned();
+        }
+    }
 }
 
 /// Wire projection of a daemon-originated toast, forwarded to thin clients so
@@ -3365,6 +3423,68 @@ impl ApiLayoutNode {
 
 #[cfg(test)]
 mod tests {
+    fn status_with_prs(numbers: &[u32]) -> ApiGitStatus {
+        let mut status = ApiGitStatus::default();
+        status.repo_pull_requests = Some(
+            numbers
+                .iter()
+                .map(|n| {
+                    serde_json::from_value(serde_json::json!({
+                        "pr": {"number": n, "url": format!("https://github.com/o/r/pull/{n}"), "state": "Open"},
+                        "title": "t",
+                        "head": "b"
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        );
+        status
+    }
+
+    #[test]
+    fn a_shared_pull_request_list_goes_over_the_wire_once_and_comes_back_whole() {
+        let mut statuses: std::collections::HashMap<String, ApiGitStatus> = [
+            ("b".to_string(), status_with_prs(&[1, 2])),
+            ("a".to_string(), status_with_prs(&[1, 2])),
+            ("c".to_string(), status_with_prs(&[1, 2])),
+            ("other".to_string(), status_with_prs(&[7])),
+            ("none".to_string(), ApiGitStatus::default()),
+            ("empty".to_string(), status_with_prs(&[])),
+        ]
+        .into();
+        let before = statuses.clone();
+
+        share_repo_pull_requests(&mut statuses);
+        assert!(statuses["a"].repo_pull_requests.is_some(), "smallest id carries it");
+        for id in ["b", "c"] {
+            assert!(statuses[id].repo_pull_requests.is_none());
+            assert_eq!(statuses[id].repo_pull_requests_from.as_deref(), Some("a"));
+        }
+        assert!(statuses["other"].repo_pull_requests.is_some());
+        assert_eq!(statuses["empty"].repo_pull_requests, Some(Vec::new()));
+        assert!(statuses["none"].repo_pull_requests_from.is_none());
+
+        // Through JSON, as a client gets it.
+        let json = serde_json::to_string(&statuses).unwrap();
+        let mut received: std::collections::HashMap<String, ApiGitStatus> =
+            serde_json::from_str(&json).unwrap();
+        resolve_repo_pull_requests(received.iter_mut().map(|(id, s)| (id.as_str(), s)));
+        assert_eq!(
+            serde_json::to_value(&received).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_pointer_at_a_missing_project_leaves_no_list() {
+        let mut status = ApiGitStatus::default();
+        status.repo_pull_requests_from = Some("gone".into());
+        let mut statuses = [("p".to_string(), status)];
+        resolve_repo_pull_requests(statuses.iter_mut().map(|(id, s)| (id.as_str(), s)));
+        assert!(statuses[0].1.repo_pull_requests.is_none());
+        assert!(statuses[0].1.repo_pull_requests_from.is_none());
+    }
+
     use super::*;
 
     #[test]
@@ -3796,6 +3916,7 @@ mod tests {
                 head: "feat/other".into(),
                 ci: None,
             }]),
+            repo_pull_requests_from: None,
         };
         let json = serde_json::to_string(&status).unwrap();
         let parsed: ApiGitStatus = serde_json::from_str(&json).unwrap();

@@ -111,6 +111,7 @@ fn to_api(s: &GitStatus) -> ApiGitStatus {
         review_base: s.review_base.clone(),
         default_branch: s.default_branch.clone(),
         repo_pull_requests: s.repo_pull_requests.clone(),
+        repo_pull_requests_from: None,
     }
 }
 
@@ -2298,8 +2299,11 @@ fn publish(
         return;
     }
     *last = new_statuses.clone();
-    let api_statuses: HashMap<String, ApiGitStatus> =
+    let mut api_statuses: HashMap<String, ApiGitStatus> =
         last.iter().map(|(id, s)| (id.clone(), to_api(s))).collect();
+    // One copy of a repository's open-PR list, not one per worktree and
+    // session: this map is sent whole on every change and in every state.
+    okena_core::api::share_repo_pull_requests(&mut api_statuses);
     git_status_tx.send_replace(api_statuses);
 }
 
@@ -3187,14 +3191,27 @@ mod tests {
             );
         }
 
-        /// The numbers project `id` publishes, `None` for no list.
+        /// The numbers project `id` shows a client, `None` for no list: what
+        /// was published, with a shared list put back as a client does.
         fn published(&self, id: &str) -> Option<Vec<u32>> {
-            self.git_status_tx
-                .borrow()
+            let mut statuses = self.git_status_tx.borrow().clone();
+            okena_core::api::resolve_repo_pull_requests(
+                statuses.iter_mut().map(|(id, s)| (id.as_str(), s)),
+            );
+            statuses
                 .get(id)?
                 .repo_pull_requests
                 .as_ref()
                 .map(|prs| prs.iter().map(|p| p.pr.number).collect())
+        }
+
+        /// How many projects carry a list of their own on the wire.
+        fn lists_on_the_wire(&self) -> usize {
+            self.git_status_tx
+                .borrow()
+                .values()
+                .filter(|s| s.repo_pull_requests.is_some())
+                .count()
         }
     }
 
@@ -3223,6 +3240,11 @@ mod tests {
         );
         assert_eq!(harness.published("repo"), Some(vec![2, 3]));
         assert_eq!(harness.published("worktree"), Some(vec![2, 3]));
+        assert_eq!(
+            harness.lists_on_the_wire(),
+            1,
+            "a repository's list is sent once, not once per checkout"
+        );
         assert!(
             status_rx.has_changed().expect("sender alive"),
             "clients are told"

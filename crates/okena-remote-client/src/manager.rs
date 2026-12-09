@@ -375,6 +375,9 @@ pub struct RemoteConnectionManager {
     /// takes longer than the reconnect budget; nobody should have to notice
     /// and press Reconnect. Their failures are toasted once, not per retry.
     retrying: std::collections::HashSet<String>,
+    /// Connections whose loss was announced with a toast, so that only those
+    /// announce coming back. A drop the first reconnect repairs is silent.
+    lost_announced: std::collections::HashSet<String>,
 }
 
 impl RemoteConnectionManager {
@@ -425,6 +428,7 @@ impl RemoteConnectionManager {
             activity_tx,
             connected_generations: HashMap::new(),
             retrying: std::collections::HashSet::new(),
+            lost_announced: std::collections::HashSet::new(),
         };
         manager.start_terminal_activity_pump(activity_rx, cx);
         manager
@@ -1180,21 +1184,31 @@ impl RemoteConnectionManager {
                             ToastManager::error(format!("{}: {}", name, msg), cx);
                         }
                         ConnectionStatus::Connected if self.retrying.remove(&connection_id) => {
+                            self.lost_announced.remove(&connection_id);
                             ToastManager::info(format!("{name}: Reconnected"), cx);
                         }
                         ConnectionStatus::Disconnected => {
                             self.retrying.remove(&connection_id);
+                            self.lost_announced.remove(&connection_id);
                         }
-                        ConnectionStatus::Reconnecting { attempt: 1 } => {
-                            ToastManager::warning(
-                                format!("{}: Connection lost, reconnecting...", name),
-                                cx,
-                            );
+                        // The first reconnect follows within a second and
+                        // usually works (a tailnet path change, a laptop
+                        // waking): say nothing unless it fails too. The
+                        // sidebar shows the state either way.
+                        ConnectionStatus::Reconnecting { attempt: 2 } => {
+                            if self.lost_announced.insert(connection_id.clone()) {
+                                ToastManager::warning(
+                                    format!("{}: Connection lost, reconnecting...", name),
+                                    cx,
+                                );
+                            }
                         }
                         ConnectionStatus::Connected
                             if matches!(prev, ConnectionStatus::Reconnecting { .. }) =>
                         {
-                            ToastManager::info(format!("{}: Reconnected", name), cx);
+                            if self.lost_announced.remove(&connection_id) {
+                                ToastManager::info(format!("{}: Reconnected", name), cx);
+                            }
                         }
                         _ => {}
                     }
