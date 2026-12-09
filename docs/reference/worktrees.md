@@ -128,7 +128,7 @@ worktree_setup:
 | `symlink` | Links each path to the main checkout's. A directory is one link |
 | `hardlink` | Hardlinks each path. A directory is created and its files linked one by one |
 | `ports` | Gives the worktree one port per entry and exports it as the variable `env` |
-| `secret_files` | `{vault, item, field, dest}`: the file `dest` holds one field of one item of a secret store |
+| `secret_files` | `{vault, item, field, dest}`: the file `dest` holds one field of one 1Password item. See [Secret files](#secret-files) |
 
 Every field is optional. Paths are relative to the repository root; an absolute
 path, or one with `..`, is refused. A source that the main checkout does not have
@@ -137,8 +137,85 @@ twice changes nothing; a copied or hardlinked directory is filled in around what
 the worktree already has. A destination that a link inside the worktree would
 carry outside it is refused.
 
-Okena has no secret provider: each `secret_files` entry is reported as
-`not fetched: no secret provider` and no file is written.
+### Secret files
+
+Env files that are not in Git (`.env.local` and the like) come from 1Password,
+so nobody copies them to a new machine by hand. Each `secret_files` entry is one
+file:
+
+| Key | Meaning |
+|-----|---------|
+| `vault` | The vault's name, or its ID |
+| `item` | The item's title, or its ID |
+| `field` | The field that holds the file's contents. Empty means the item's note body (`notesPlain`) |
+| `dest` | Where the file is written, relative to the repository root |
+
+**What a team keeps in 1Password.** One item per file, in a vault the team
+shares, with the whole file as the item's note body: a Secure Note whose text is
+the `.env.local`, line for line. An item can hold several files instead, one per
+custom text field, with `field` naming each. Okena reads
+`op://<vault>/<item>/<field>`, so a name with a `/` in it cannot be used: give
+the vault's or item's ID instead (other characters a 1Password secret reference
+does not accept need the ID too). The contents are written as they are; okena
+adds or strips nothing.
+
+**The token.** Okena reads 1Password as a
+[service account](https://developer.1password.com/docs/service-accounts/), with
+no desktop app and no interactive sign-in. Give the service account read access
+to the vault, then set its token on the machine that runs the daemon:
+
+```bash
+okena action '{"action":"automations_set_secret","name":"onepassword_token","value":"<token>"}'
+```
+
+An empty `value` removes it. The token is kept in
+`<profile>/automations_secrets.json` (mode 0600) beside the Slack bot token,
+never in settings; the reply, and `automations_integrations`, say only whether
+it is set. A person sets it themselves: it is not something to paste into a
+conversation with an agent.
+
+**What fetches.** The first of these the machine has:
+
+1. the `op` CLI, when it is on the daemon's `PATH`
+   (`op read --no-newline op://<vault>/<item>/<field>`);
+2. the 1Password Python SDK (`pip install onepassword-sdk`), through a helper
+   script okena carries and writes to `<profile>/secret_file_read.py`. It runs
+   with the first interpreter that can `import onepassword.client` within 2
+   seconds: the `secrets.python` setting when set
+   (`okena settings set secrets.python <path>`), then `/app/.venv/bin/python`
+   (the venv a cmd-twr devbox image ships), then `python3` on `PATH`.
+
+The token reaches either one in its environment (`OP_SERVICE_ACCOUNT_TOKEN`),
+never as an argument. Each secret has 15 seconds to arrive.
+
+**Where and when.**
+
+- **A new worktree** gets every secret file as part of its setup, after `copy`,
+  `symlink` and `hardlink`.
+- **The main checkout** gets them with
+  `okena project worktree-setup <project> --sync-secrets` (the
+  `worktree_setup_sync_secrets` action). That is where someone starting on a new
+  machine needs them first. It also runs once on its own after
+  `set_worktree_setup`, when the token is set and the effective setup names
+  secret files. List the same paths under `copy` and new worktrees take the main
+  checkout's files even when 1Password cannot be reached.
+
+`--sync-secrets` prints `state<TAB>path<TAB>detail` per file and exits 1 when
+one failed; `--json` prints the reply, `{project_id, path, items: [{kind,
+target, state, detail}]}`. The states:
+
+| State | Meaning |
+|-------|---------|
+| `done` | The file was written |
+| `skipped` | `unchanged`: the file already holds the same contents and was not touched. Or nothing could fetch it, and the detail says what is missing: the token, or a provider |
+| `failed` | The fetch or the write failed. The detail names `op://<vault>/<item>/<field>` and the reason the provider gave |
+
+A file is written through a temporary file beside it and a rename, with mode
+0600, and its parent directories are created. Unlike `copy`, a secret file that
+already exists is replaced when its contents differ, so a changed item reaches
+the checkout on the next sync. A destination that is a symbolic link, or that a
+link would carry outside the checkout, is refused. Contents are never logged or
+put in a reply, and neither is the token.
 
 ### Where a setup comes from
 
@@ -155,7 +232,8 @@ repository's. A project that sets only `copy` still gets the repository's
 parent project's.
 
 `okena project worktree-setup <project>` prints the effective setup, one field
-per line with its source (`project`, `repository` or `none`). `--json` prints the
+per line with its source (`project`, `repository` or `none`); a secret file is
+shown as `dest=vault/item/field`. `--json` prints the
 `get_worktree_setup` reply: `project`, `repository`, `effective`, `sources`,
 `ports` (of the project asked about) and `worktrees` (each worktree of the
 project with its ports).

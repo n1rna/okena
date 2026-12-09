@@ -266,3 +266,31 @@ Success looks like this:
   Discovered worktrees and `project add` of an existing checkout get no setup
   and no ports. The witness on devbox-nima (the nance repo dropping its hook)
   is not done.
+- 2026-12-09, WU4 (secret files). The `op` CLI is used when it is on `PATH`,
+  and the Python SDK only otherwise. This goes against the decision above
+  ("No `op` CLI"): that one is about what the devbox image ships, and a box
+  without `op` takes the SDK path as decided; a laptop or a box that has `op`
+  needs no Python.
+- 2026-12-09, WU4 (secret files). The helper is not a `secret_sync.py` shipped
+  beside the daemon: it is embedded in the binary (`secret_file_read.py`) and
+  written to the profile directory before it runs. It reads one field and
+  prints it; the daemon does the writing, so both providers write the same way.
+- 2026-12-09, WU4 (secret files). A failed fetch reports the provider's last
+  stderr line (the token cut out of it) after the `op://` reference, not only
+  the reference: without it "wrong token" and "no such item" read the same.
+  Stdout, where the contents are, is never reported.
+- 2026-12-09, WU4 (secret files). Unlike `copy`, a secret file that exists is
+  replaced when its contents differ. A destination that is a symbolic link is
+  refused, so a path under both `symlink` and `secret_files` fails in a
+  worktree.
+- 2026-12-09, WU4 (secret files). The checklist row is one `secrets` row for
+  the machine (present when any project names secret files), not a row per
+  project. No client has a field for the token yet: it is set with the
+  `automations_set_secret` action from a shell, which puts it in that shell's
+  argument list and history for the moment the command runs.
+- 2026-12-09, WU4 (secret files). Not verified against 1Password: no account
+  was available. Tests use fake `op` and Python executables, and the helper was
+  run against a stand-in `onepassword` module. The check for someone with a
+  token: set it, run `okena setup status` (the `secrets` row reads `done`),
+  then `okena project worktree-setup <project> --sync-secrets` on a project
+  whose setup names one item, and compare the file with the item.

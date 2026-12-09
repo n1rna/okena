@@ -179,6 +179,10 @@ in settings, which every client is sent:
 { "slack_bot_token": "xoxb-…" }
 ```
 
+The same file holds the `onepassword_token` secret, the 1Password
+service-account token [secret files](worktrees.md#secret-files) are fetched
+with. Both are set with the `automations_set_secret` action.
+
 The token needs `chat:write`. It also needs `users:read.email` to DM by email,
 and `im:write` to open the DM. Posting is outbound only; replies in Slack do
 not reach agents yet.
