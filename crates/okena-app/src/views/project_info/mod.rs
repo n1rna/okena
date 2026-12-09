@@ -7,9 +7,11 @@
 //! showed these facts in lanes of their own — away from the terminals they
 //! were about, and in a second place a project had to be looked for.
 
+mod chips;
 mod model;
 mod render;
 
+pub use chips::checkout_chips;
 pub use model::{GitFacts, ProjectInfo, ProjectInfoKind};
 
 use self::model::{

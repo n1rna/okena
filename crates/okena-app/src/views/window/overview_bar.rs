@@ -16,6 +16,7 @@ use crate::keybindings::{Cancel, shortcut_for_action};
 use crate::theme::theme;
 use crate::ui::tokens::{ui_text_md, ui_text_xl};
 use crate::views::components::SimpleInputState;
+use crate::views::components::agent_state::session_state;
 use crate::views::components::island::{
     island_anchor, island_bar, island_button, island_chip, island_close, island_count,
     island_filters_button, island_menu, island_menu_group, island_pill, island_search_box,
@@ -25,7 +26,6 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_component::v_flex;
 use okena_core::agent_activity::AgentActivity;
-use okena_views_sidebar::agent_card::card_state;
 
 use super::WindowView;
 use super::overview_filter::{
@@ -135,24 +135,11 @@ impl WindowView {
                     .remote_snapshot(&p.id)
                     .and_then(|s| s.git_status.as_ref())
                     .and_then(|g| g.branch.as_deref()),
-                agent: agents.then(|| {
+                agent: agents.then(|| AgentFacts {
                     // What the agent's card says: stopped when nothing runs,
                     // otherwise what the daemon decided.
-                    let live: Vec<String> = p
-                        .layout
-                        .as_ref()
-                        .map(|l| l.collect_terminal_ids())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|tid| registry.contains_key(tid))
-                        .collect();
-                    let activity = live
-                        .iter()
-                        .find_map(|tid| workspace.agent_activity(&p.id, tid));
-                    AgentFacts {
-                        state: card_state(!live.is_empty(), activity),
-                        role: p.agent_role(),
-                    }
+                    state: session_state(workspace, p, |tid| registry.contains_key(tid)),
+                    role: p.agent_role(),
                 }),
             })
             .collect();

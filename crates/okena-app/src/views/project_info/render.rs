@@ -110,29 +110,7 @@ impl ProjectInfoPanel {
     fn git_chips(&self, info: &ProjectInfo, cx: &App) -> Vec<AnyElement> {
         let t = theme(cx);
         let git = &info.git;
-        let mut chips = Vec::new();
-        if let Some(branch) = &git.branch {
-            chips.push(chip(branch.clone(), t.text_secondary, cx));
-        }
-        if git.has_changes() {
-            chips.push(chip(
-                format!("+{} −{}", git.lines_added, git.lines_removed),
-                t.text_muted,
-                cx,
-            ));
-        }
-        match (git.ahead, git.behind) {
-            (Some(a), Some(b)) if a > 0 && b > 0 => {
-                chips.push(chip(format!("↑{a} ↓{b}"), t.warning, cx));
-            }
-            (Some(a), _) if a > 0 => chips.push(chip(format!("↑{a}"), t.warning, cx)),
-            (_, Some(b)) if b > 0 => chips.push(chip(format!("↓{b}"), t.warning, cx)),
-            _ => {}
-        }
-        if let Some((number, state)) = &git.pr {
-            let (color, label) = pr_chip_style(*number, state, &t);
-            chips.push(chip(label, color, cx));
-        }
+        let mut chips = super::chips::checkout_chips(git, cx);
         if let Some((status, passed, failed, pending)) = &git.ci {
             let (color, label) = ci_chip_style(status, *passed, *failed, *pending, &t);
             chips.push(chip(label, color, cx));

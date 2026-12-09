@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::theme::{theme, with_alpha};
 use crate::ui::tokens::{ui_text, ui_text_md, ui_text_ms};
+use crate::views::components::agent_state::{session_state, state_color, state_rank};
 use crate::views::host_route;
 
 use super::{HarnessPane, HarnessSection};
@@ -213,15 +214,7 @@ impl HarnessPane {
             .iter()
             .filter(|p| p.agent_role().is_some() && !p.is_closed())
             .map(|p| {
-                let terminals = p
-                    .layout
-                    .as_ref()
-                    .map(|l| l.collect_terminal_ids())
-                    .unwrap_or_default();
-                let live: Vec<&String> =
-                    terminals.iter().filter(|t| registry.contains_key(*t)).collect();
-                let activity = live.iter().find_map(|t| ws.agent_activity(&p.id, t));
-                let state = okena_views_sidebar::agent_card::card_state(!live.is_empty(), activity);
+                let state = session_state(ws, p, |t| registry.contains_key(t));
                 AgentLine {
                     id: p.id.clone(),
                     name: p.name.clone(),
@@ -968,28 +961,6 @@ struct Schedule {
     next_run: Option<String>,
     last_run: Option<(String, String)>,
     problem: Option<String>,
-}
-
-/// Wanting you first, then working, then the rest.
-fn state_rank(state: AgentActivity) -> u8 {
-    if state.wants_attention() {
-        0
-    } else if state == AgentActivity::Working {
-        1
-    } else {
-        2
-    }
-}
-
-fn state_color(state: AgentActivity, t: &okena_ui::theme::ThemeColors) -> u32 {
-    match state {
-        AgentActivity::NeedsInput | AgentActivity::ReadyForReview | AgentActivity::Unknown => {
-            t.warning
-        }
-        AgentActivity::Blocked => t.error,
-        AgentActivity::Working => t.success,
-        AgentActivity::Waiting | AgentActivity::Done | AgentActivity::Stopped => t.text_muted,
-    }
 }
 
 /// What an auto-approve outcome says on a PR; `None` for one it was never
