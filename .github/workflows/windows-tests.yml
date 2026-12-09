@@ -7,6 +7,8 @@ on:
     branches: [main]
   schedule:
     - cron: '43 3 * * *'
+  # A branch that touches Windows behaviour can run it before it lands.
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -57,7 +57,9 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "4"
       CARGO_INCREMENTAL: "0"
-      OKENA_SIGNED: ${{ inputs.signed || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      # A main push signs only where the upload key is configured (a fork has none) and
+      # otherwise validates unsigned; a dispatch asking for `signed` still fails without it.
+      OKENA_SIGNED: ${{ inputs.signed || (github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 != '') }}
       OKENA_VERSION_CODE: ${{ inputs.version_code || '1' }}
       OKENA_APPLICATION_ID: ${{ inputs.application_id || vars.ANDROID_APPLICATION_ID || 'com.contember.okena' }}
     steps:

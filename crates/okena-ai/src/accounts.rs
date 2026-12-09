@@ -56,8 +56,9 @@ struct StoredAccounts {
 #[derive(Default)]
 struct Runtime {
     cooldown_until_ms: Option<i64>,
-    /// When the last 429 set the cooldown; a usage reading taken before it cannot end it.
-    cooldown_set_ms: i64,
+    /// 429s seen so far. A usage reading started before the latest one cannot end its
+    /// cooldown; a counter orders the two even when they share a millisecond.
+    cooldowns_set: u64,
     five_hour: Option<AiUsage>,
     seven_day: Option<AiUsage>,
     requests: u64,
@@ -82,12 +83,13 @@ impl Runtime {
 
     /// A 429 cooldown can last until a weekly reset days away; the provider can lift
     /// the limit sooner, so a reading taken after the 429 with room in every window ends it.
-    fn clear_cooldown_with_room(&mut self, now: i64, read_at: i64) {
+    /// `cooldowns_at_read` is `cooldowns_set` as it was when the reading started.
+    fn clear_cooldown_with_room(&mut self, now: i64, cooldowns_at_read: u64) {
         let exhausted = [self.five_hour.as_ref(), self.seven_day.as_ref()]
             .into_iter()
             .flatten()
             .any(|usage| usage.is_exhausted(now));
-        if !exhausted && self.cooldown_set_ms < read_at {
+        if !exhausted && self.cooldowns_set == cooldowns_at_read {
             self.cooldown_until_ms = None;
         }
     }
@@ -750,7 +752,7 @@ impl Accounts {
         }
         if status == 429 {
             account.runtime.cooldown_until_ms = Some(cooldown_until(headers, now));
-            account.runtime.cooldown_set_ms = now;
+            account.runtime.cooldowns_set += 1;
         }
     }
 
@@ -798,7 +800,15 @@ impl Accounts {
                 }
             };
             self.learn_plan(&id, &selected.access_token).await;
-            let read_at = now_ms();
+            let Some(cooldowns_at_read) = self
+                .state
+                .lock()
+                .account(&id)
+                .ok()
+                .map(|account| account.runtime.cooldowns_set)
+            else {
+                continue;
+            };
             match oauth::fetch_usage(&self.http, &self.upstream, &selected.access_token).await {
                 Ok(usage) if usage.five_hour.is_none() && usage.seven_day.is_none() => {
                     log::warn!("[ai-proxy] usage poll for {id} reported no window; kept the last");
@@ -811,7 +821,7 @@ impl Accounts {
                             // unchanged, so a 100 % left by a 429's headers cannot outlive it.
                             account.runtime.five_hour = usage.five_hour;
                             account.runtime.seven_day = usage.seven_day;
-                            account.runtime.clear_cooldown_with_room(now_ms(), read_at);
+                            account.runtime.clear_cooldown_with_room(now_ms(), cooldowns_at_read);
                             Some(usage_sample(account))
                         } else {
                             None
@@ -1025,12 +1035,12 @@ mod tests {
     fn a_reading_taken_before_the_429_keeps_its_cooldown() {
         let mut runtime = Runtime {
             cooldown_until_ms: Some(10_000),
-            cooldown_set_ms: 2_000,
+            cooldowns_set: 2,
             ..Runtime::default()
         };
-        runtime.clear_cooldown_with_room(3_000, 1_000);
+        runtime.clear_cooldown_with_room(3_000, 1);
         assert_eq!(runtime.cooldown_until_ms, Some(10_000));
-        runtime.clear_cooldown_with_room(3_000, 2_500);
+        runtime.clear_cooldown_with_room(3_000, 2);
         assert_eq!(runtime.cooldown_until_ms, None);
     }
 
