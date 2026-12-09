@@ -7182,6 +7182,7 @@ dependencies = [
  "okena-extensions",
  "okena-files",
  "okena-git",
+ "okena-knowledge",
  "okena-markdown",
  "okena-remote-client",
  "okena-remote-server",

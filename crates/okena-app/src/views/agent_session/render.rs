@@ -902,10 +902,11 @@ impl AgentSessionPanel {
             .flatten();
         for (i, asset) in info.assets.iter().enumerate() {
             let footer = (loop_on == Some(i)).then(|| self.render_pr_loop(info, cx));
-            body = body.child(crate::views::components::render_asset_row_with(
+            let agent = self.agent_asks(info.closed(), info.running, cx);
+            body = body.child(crate::views::components::render_asset_row_opts(
                 asset,
                 theme(cx).bg_primary,
-                footer,
+                crate::views::components::AssetRowOptions { footer, agent },
                 cx,
             ));
         }
@@ -1046,10 +1047,11 @@ impl AgentSessionPanel {
                 continue;
             }
             let footer = (loop_on == Some(i)).then(|| self.render_pr_loop(info, cx));
-            body = body.child(crate::views::components::render_asset_row_with(
+            let agent = self.agent_asks(info.closed(), info.running, cx);
+            body = body.child(crate::views::components::render_asset_row_opts(
                 asset,
                 t.bg_primary,
-                footer,
+                crate::views::components::AssetRowOptions { footer, agent },
                 cx,
             ));
         }

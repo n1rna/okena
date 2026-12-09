@@ -13,7 +13,7 @@ use crate::ui::tokens::ui_text_ms;
 use crate::views::agent_session::AgentSessionInfo;
 use crate::views::components::WorktreeSummary;
 use crate::views::components::asset_row::{
-    ChecksOnDemand, checks_left_out, ci_checks_chip_with, readiness_chips,
+    AgentAsks, ChecksOnDemand, checks_left_out, ci_checks_chip_with, readiness_chips,
 };
 use crate::views::components::worktree_card::{chip, ci_chip_style, pr_chip_style};
 use gpui::prelude::*;
@@ -452,6 +452,7 @@ impl ProjectInfoPanel {
                 Some(pr.pr.clone()),
                 checks,
                 on_open,
+                AgentAsks::None,
                 cx,
             ));
         }

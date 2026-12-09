@@ -93,3 +93,5 @@ windows-registry = "0.6"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+# Renders the built-in loop briefs in the PR chip tests.
+okena-knowledge = { path = "../okena-knowledge" }

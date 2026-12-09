@@ -11,6 +11,7 @@
 //! worktree, restart the agent, delete the workspace) need a workspace, a focus
 //! manager and a daemon client of their own.
 
+mod ask;
 mod detect;
 mod launch;
 pub(crate) mod model;
