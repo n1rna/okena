@@ -159,7 +159,7 @@ If the file contains invalid JSON, Okena recovers as many fields as possible and
 | `file_font_size` | float | `12.0` | Font size for file/diff viewer (8.0 - 24.0) |
 | `line_height` | float | `1.3` | Line height multiplier (1.0 - 3.0) |
 | `show_focused_border` | bool | `false` | Show a border around the focused terminal |
-| `hide_projects_without_terminals` | bool | `false` | Leave unpinned projects with no terminal out of the overview, e.g. once their last terminal closes. The sidebar still lists them, selecting one shows it with Start Terminal, and the per-window hidden set is unchanged. Desktop overview only |
+| `hide_projects_without_terminals` | bool | `false` | Leave unpinned projects with no terminal out of a focused project's group of columns, e.g. once their last terminal closes. The sidebar still lists them, selecting one shows it with Start Terminal, and the per-window hidden set is unchanged. The Projects overview's cards are not affected. Desktop only |
 | `show_whats_new_after_update` | bool | `true` | On the first start after an update, post a one-time toast whose button opens What's New (also in the View menu on macOS, the title-bar menu, the About dialog and the command palette: *What's New*) |
 | `whats_new_seen_version` | string | *(absent)* | The last version the app recorded as seen. Written by the app on the first start, when it posts the toast after an update, and whenever What's New opens; omitted until then |
 
@@ -672,7 +672,7 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `ShowAgentLauncher` | `Cmd+Shift+O` / `Ctrl+Shift+O` | Start an agent: pick a project and machine. Enter starts a bare agent (no opening prompt), Cmd/Ctrl+Enter opens the New agent dialog filled in, Alt+Enter picks a task to start work on there. The sidebar's + on the Agents tab opens it too. |
 | `ShowHome` | `Cmd+K Cmd+H` / `Ctrl+K Ctrl+H` | Open Home |
 | `ShowAgentsOverview` | `Cmd+K Cmd+G` / `Ctrl+K Ctrl+G` | Open the Agents overview: every agent session side by side |
-| `ShowProjectsOverview` | `Cmd+K Cmd+P` / `Ctrl+K Ctrl+P` | Open the Projects overview |
+| `ShowProjectsOverview` | `Cmd+K Cmd+P` / `Ctrl+K Ctrl+P` | Open the Projects overview: a card per repository ([projects-overview.md](projects-overview.md)) |
 | `ShowHarness` | `Cmd+K Cmd+A` / `Ctrl+K Ctrl+A` | Open Tasks |
 | `ShowLibrary` | `Cmd+K Cmd+L` / `Ctrl+K Ctrl+L` | Open the Library |
 | `NextView` | `Cmd+Alt+]` / `Ctrl+Alt+]` | Step to the next view in the sidebar's list (Home, Agents, Projects, Tasks, Library), wrapping. A focused project counts as the overview it was opened from. |
