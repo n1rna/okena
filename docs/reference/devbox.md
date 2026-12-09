@@ -26,8 +26,10 @@ it under `./.claude/skills/`, and `okena skill show setup-okena` prints it.
 What it does, each step checking first and changing only what is missing:
 
 1. **Finds out where it is:** on the box, or on a laptop with the box over SSH.
-   It reads what is there: the daemon, `gh`, git identity, the agent CLI, the
-   persistent disk, a cmd-twr config.
+   It reads what is there: the daemon, the persistent disk, and the
+   [setup checklist](#setup-checklist) (`okena setup status`) for GitHub, git
+   identity, the agent CLI, projects, the task tracker, Slack, automations and
+   a cmd-twr config.
 2. **Gets the daemon running** on the box.
 3. **Connects the clients** the person wants: web, desktop or both.
 4. **Interviews** the person: repositories, the agent and its permission mode,
@@ -35,12 +37,70 @@ What it does, each step checking first and changing only what is missing:
    what a fresh worktree of each repository needs, and which cmd-twr
    automations okena should take over.
 5. **Applies** the answers with the `okena` CLI on the box.
-6. **Proves it:** one agent session, one worktree with its hook, and
-   `okena automations status`.
+6. **Proves it:** one agent session, one worktree with its hook,
+   `okena automations status`, and `okena setup status` exiting 0.
 
 It never takes an API key or token through the conversation (the person enters
 those in a client's Settings or runs one command themselves), and it does not
 restart a running daemon without asking.
+
+## Setup checklist
+
+The daemon answers what is set up on its machine and what is left with one
+action, `machine_setup_status`. The CLI, the `setup-okena` skill and any client
+read the same rows.
+
+```bash
+okena setup status          # id<TAB>state<TAB>detail<TAB>hint, one line per row
+okena setup status --json   # the daemon's reply
+```
+
+It exits 0 when no row is `todo` or `error`, else 1, so a script can loop on
+it. The reply is `{"rows": [{"id", "title", "state", "detail", "hint"}]}`.
+`detail` is one line of what was found and never a secret's value; `hint` is
+the one thing to do next, a command or a place in Settings, and is empty when
+the row is `done`.
+
+| State | Meaning |
+|---|---|
+| `done` | nothing left to do |
+| `todo` | the person has to do what the hint says |
+| `error` | what the check needs is not installed, or the check could not be made |
+| `optional` | not set up, and okena works without it |
+
+The rows, in order:
+
+| Row | `done` when | Otherwise |
+|---|---|---|
+| `github` | `gh auth status` succeeds; the detail names the login | `todo` when not logged in; `error` when `gh` is not installed or does not answer in time |
+| `git_identity` | global `user.name` and `user.email` are set | `todo`, naming the missing one; `error` without `git` |
+| `agent` | the agent CLI of `harness.agent_command` (`claude` when unset) is installed and, for `claude`, logged in | `todo` when `claude` has no credentials; `error` when the CLI is not installed |
+| `projects` | the daemon has at least one project that is not a worktree, not counting the home directory a new profile starts with; the detail is the count | `todo` |
+| `tasks` | a task connection is signed in | `todo` when a connection has no credential; `optional` when there is none |
+| `slack` | the bot token secret is set and `automations.slack` has a `channel` or `dm_user` | `todo` when only one of the two is there; `optional` when neither |
+| `automations` | `automations.enabled` with at least one job, the intake or auto-approve; the detail counts the jobs and says whether intake, auto-approve and loops are on | `optional`: switched off, or on with none of the three (the switch and the loops are on in a new profile) |
+| `cmd_twr` | never: the row is there only on a box with a cmd-twr config | `todo`, with the hint `okena import cmd-twr --dry-run`; `optional` once okena has a project and a signed-in task connection |
+
+How each check is made:
+
+- **`agent`.** The CLI is looked up on the daemon's `PATH`, then in
+  `~/.local/bin`, `~/.claude/local`, `~/bin`, `/usr/local/bin` and
+  `/opt/homebrew/bin`, since a daemon started at boot has not read the
+  person's shell profile. `claude` counts as logged in when its credentials
+  exist: `.credentials.json` in its config directory (`~/.claude`, or the one
+  okena is configured with), or the macOS Keychain. An expired access token
+  still counts, because `claude` renews it when it next runs. For any other
+  agent only the install is checked, and the detail says its login was not.
+- **`github`** runs `gh auth status`, which asks GitHub, with a 6 s limit.
+  `gh` is found the way every other GitHub call finds it (`gh_path` in
+  settings, `PATH`, the usual install directories).
+- **`slack`** does not call Slack. Whether the token works is what the
+  `automations_integrations` action answers.
+- **`cmd_twr`** looks for `/data/.config/cmd-twr` (`OKENA_CMD_TWR_DIR` names
+  another directory) and counts `projects/*.toml` in it.
+
+The checks run off the daemon's command loop, `github` beside the others, so
+the action answers within a few seconds even when GitHub does not.
 
 ## By hand
 
