@@ -690,6 +690,31 @@ pub enum SetupCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Apply a team's setup file to the daemon's machine: its repositories,
+    /// agent settings, task tracker and automations
+    ///
+    /// One tab-separated line per step: state (`todo`, `done`, `blocked`,
+    /// `failed` or `skipped`), kind, title, and what it does or why not.
+    /// Applying twice changes nothing the second time. Exits 1 when a step
+    /// is `failed` or `blocked`.
+    Apply {
+        /// The file: a path, `-` for stdin, an https:// URL, or
+        /// gh:<owner>/<repo>/<path>[@ref] (fetched with this machine's gh)
+        source: String,
+        /// Only say what applying would do
+        #[arg(long)]
+        dry_run: bool,
+        /// Output the daemon's reply as JSON instead
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write this machine's setup as a setup file for a teammate, without
+    /// keys, tokens or anything personal
+    Export {
+        /// Write the YAML to this file instead of stdout
+        #[arg(long, short, value_name = "PATH")]
+        output: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
