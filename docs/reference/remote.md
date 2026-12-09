@@ -78,6 +78,13 @@ Requires `Authorization: Bearer <token>`.
 
 Returns the workspace state with a monotonic `state_version` counter. Clients can detect missed updates by comparing versions.
 
+`supports_git_status_deltas: true` says the daemon sends git status as deltas
+to a stream that asks (see [Git status](#git-status)); a daemon that predates
+them omits it. With `?pr_checks=on_demand` the CI rollups in
+`git_status.repo_pull_requests` come without their `checks`, for a client that
+reads them with [`git_pr_checks`](#git_pr_checks); a daemon that predates the
+option ignores it.
+
 The example below is a subset of the full project shape. One field worth calling
 out: `terminal_agent_status` maps terminal id → `{ "lifecycle", "custom"?,
 "labels"? }` for panes running an AI agent (see [Agent Status](agent-status.md)).
@@ -239,6 +246,31 @@ it with `422`.
 { "content": "user@host:~$ ls\nfile1  file2\nuser@host:~$ " }
 ```
 
+#### `git_pr_checks`
+
+The checks of one open pull request in the project's GitHub repository: what
+a `repo_pull_requests` entry's `ci` leaves out for a client that takes git
+status deltas or fetched the state with `pr_checks=on_demand`. Answered from
+the daemon's last list of the repository when it holds the pull request,
+else with one GitHub request.
+
+```json
+{ "action": "git_pr_checks", "project_id": "uuid", "number": 128 }
+```
+
+**Response:** a CI rollup with its checks, or `null` for a pull request
+without checks.
+
+```json
+{
+  "status": "Failure", "passed": 11, "failed": 1, "pending": 0, "total": 12,
+  "checks": [
+    { "name": "test", "workflow": "CI", "status": "Failure", "is_skipped": false,
+      "link": "https://github.com/acme/widgets/actions/runs/1/job/2", "elapsed_ms": 84000 }
+  ]
+}
+```
+
 ### `GET /v1/usage`
 
 Claude Code / Codex / Grok rate-limit usage measured on the daemon's machine,
@@ -342,6 +374,7 @@ Real-time PTY output and state change notifications.
 |------|--------|-------------|
 | `subscribe` | `terminal_ids: string[]` | Start receiving PTY output |
 | `unsubscribe` | `terminal_ids: string[]` | Stop receiving PTY output |
+| `set_git_status_deltas` | `enabled: bool` | Take git status as deltas (see [Git status](#git-status)) |
 | `send_text` | `terminal_id`, `text` | Write text to terminal |
 | `send_special_key` | `terminal_id`, `key` | Send named key |
 | `ping` | — | Keepalive |
@@ -356,6 +389,8 @@ Real-time PTY output and state change notifications.
 | `auth_failed` | `error` | Authentication failed |
 | `subscribed` | `mappings: {terminal_id: stream_id}` | Subscription confirmed with numeric stream IDs |
 | `state_changed` | `state_version: u64` | Workspace state changed — refetch via `GET /v1/state` |
+| `git_status_changed` | `projects: {project_id: ApiGitStatus}` | Every project's git status (see [Git status](#git-status)) |
+| `git_status_delta` | `changed?: {project_id: ApiGitStatus}`, `removed?: string[]` | What changed since the last git status message, for a client that asked |
 | `usage_changed` | `usage: ApiUsage` | Full agent usage snapshot (same as `GET /v1/usage`); sent right after `auth_ok` and on every change |
 | `dropped` | `count: u64` | Subscriber fell behind, N events were dropped |
 | `pong` | — | Keepalive response |
@@ -367,6 +402,51 @@ Real-time PTY output and state change notifications.
 ```
 
 The `stream_id` maps to terminal UUIDs via the `subscribed` response, avoiding UUID overhead in every frame.
+
+#### Git status
+
+A project's git status (branch, diff stat, ahead/behind, its pull request and
+CI, its repository's open pull requests) is in `GET /v1/state` as
+`projects[].git_status` and is pushed on the stream when it changes. A change
+does not bump `state_version`.
+
+By default every change sends `git_status_changed` with the status of every
+project. A project missing from the map has no status.
+
+A client can take deltas instead, from a daemon whose state says
+`supports_git_status_deltas`:
+
+1. It sends `{"type":"set_git_status_deltas","enabled":true}`. A daemon that
+   predates the message answers `error` and goes on sending whole maps, so
+   the client checks the flag first and must accept `git_status_changed` at
+   any time.
+2. The daemon answers at once with `git_status_changed`: the whole map, the
+   baseline.
+3. From then on each change sends `git_status_delta`: `changed` holds the
+   projects whose status differs from what this connection was last sent
+   (new ones included), `removed` the ids that no longer have one. An empty
+   part is left out. Nothing is sent when nothing differs.
+
+The daemon keeps what it sent per connection. A new connection starts
+without deltas, so a client asks again after every reconnect. When the
+connection falls behind (`dropped`), the daemon sends a whole
+`git_status_changed` again and continues with deltas from there. Sending
+`set_git_status_deltas` again asks for a new baseline; `enabled: false`
+returns to whole maps.
+
+**Shared pull request lists.** Every checkout of a repository shows the same
+`repo_pull_requests`. On the wire the list is on one project and the others
+carry `repo_pull_requests_from: "<that project's id>"` instead. A client
+keeps the statuses as received and reads a pointer through to the list each
+time it applies a message: a delta that changes the list re-sends only the
+project carrying it, and when that project goes or stops showing the list,
+the delta re-sends every project whose pointer moved.
+
+**Checks of listed pull requests.** For a client that takes deltas, the `ci`
+of a `repo_pull_requests` entry has the counts and status and an empty
+`checks`; it reads one pull request's checks with
+[`git_pr_checks`](#git_pr_checks) when it shows them. Without deltas each
+entry carries its checks. A project's own `ci_checks` always carries them.
 
 #### Backpressure
 
