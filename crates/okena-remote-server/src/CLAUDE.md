@@ -44,7 +44,11 @@ logic lives in `crates/okena-remote-client/` (desktop) and `okena-transport`
 - **Discovery file**: `remote.json` (in config dir) contains the port and auth info so clients can auto-discover the running instance.
 - **Push cadence**: `state_changed` makes clients refetch the whole `/v1/state`, so bump
   `state_version` only for changes that live in the state. Git status has its own
-  `git_status_changed` push and does not bump it. `system_stats_changed` goes out every 2 s
+  push and does not bump it: `git_status_changed` with the whole map on every change, or, for a
+  connection that sent `set_git_status_deltas`, one whole map and then `git_status_delta`
+  (`GitStatusFeed` in `routes/stream.rs` keeps what each connection was sent, and sends those
+  clients the repository PR lists without check details; `GET /v1/state?pr_checks=on_demand`
+  does the same for the state). Details in `docs/reference/remote.md` § Git status. `system_stats_changed` goes out every 2 s
   unless the client sent `set_system_stats` with `enabled: false`.
 - **PTY fan-out**: `PtyBroadcaster` uses tokio's `broadcast` channel so multiple WebSocket clients can subscribe to the same terminal's output independently.
 - **Window model**: `GET /v1/state` returns `windows` (`ApiWindow[]`). The daemon serves a **single synthetic main window** (`command_loop.rs`, `GetState` arm) with `visible_project_ids` populated and the presentation fields (`focused_project_id`, `focused_terminal_id`, `fullscreen`, `bounds`, `folder_filter`, `sidebar_open`) left `None` — those are client-owned by design, not missing. Once a desktop declares its windows (`WsInbound::SetWindows`: id, kind, active, visible projects; kept per connection in `AppState::remote_windows`, dropped on close), `routes/state.rs` lists those instead, in connection order — so `okena ls` and `--window` see the desktop's real windows. The flat `focused_project_id`/`fullscreen_terminal` stay for backward compatibility.

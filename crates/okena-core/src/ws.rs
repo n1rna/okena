@@ -2,6 +2,7 @@ use crate::api::{
     ApiAppRestartRequest, ApiFullscreenRequest, ApiGitStatus, ApiOverviewStatusLanesRequest,
     ApiProjectLayoutRequest, ApiProjectPlacementRequest, ApiProjectVisibilityRequest,
     ApiStatusLanesRequest, ApiSystemStats, ApiTerminalFocusRequest, ApiToast, ApiUsage, ApiWindow,
+    GitStatusDelta,
 };
 use crate::keys::SpecialKey;
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,18 @@ pub enum WsInbound {
     /// push (on by default). A client that never shows host metrics turns it
     /// off; on a phone the 2 s cadence adds up to megabytes a day.
     SetSystemStats {
+        enabled: bool,
+    },
+    /// Whether this connection takes git status as deltas (off by default).
+    ///
+    /// On: the server answers at once with a whole `git_status_changed` map,
+    /// the baseline, and from then on sends `git_status_delta` with only the
+    /// projects whose status changed and the ids that went. Its repository
+    /// pull request lists carry CI counts without each check
+    /// (`ActionRequest::GitPrChecks` reads them). Sending it again asks for a
+    /// new baseline. A server that predates it answers `error` and keeps
+    /// sending whole maps, which a client must go on accepting.
+    SetGitStatusDeltas {
         enabled: bool,
     },
     SendText {
@@ -91,6 +104,10 @@ pub enum WsOutbound {
     GitStatusChanged {
         projects: std::collections::HashMap<String, ApiGitStatus>,
     },
+    /// Git status changes since the last `git_status_changed` or
+    /// `git_status_delta` on this connection. Only sent to a connection that
+    /// asked with `set_git_status_deltas`, and only after a whole map.
+    GitStatusDelta(GitStatusDelta),
     SystemStatsChanged {
         stats: ApiSystemStats,
     },
@@ -275,6 +292,26 @@ mod tests {
             let json = serde_json::to_string(&msg).unwrap();
             let _parsed: WsInbound = serde_json::from_str(&json).unwrap();
         }
+    }
+
+    #[test]
+    fn git_status_deltas_are_asked_for_and_sent_under_their_own_types() {
+        let ask: WsInbound =
+            serde_json::from_str(r#"{"type":"set_git_status_deltas","enabled":true}"#).unwrap();
+        assert!(matches!(ask, WsInbound::SetGitStatusDeltas { enabled: true }));
+
+        let delta = WsOutbound::GitStatusDelta(GitStatusDelta {
+            changed: [("p1".to_string(), ApiGitStatus::default())].into(),
+            removed: vec!["p2".to_string()],
+        });
+        let json: serde_json::Value = serde_json::to_value(&delta).unwrap();
+        assert_eq!(json["type"], "git_status_delta");
+        assert_eq!(json["removed"], serde_json::json!(["p2"]));
+        assert!(json["changed"]["p1"].is_object());
+        assert!(matches!(
+            serde_json::from_value::<WsOutbound>(json).unwrap(),
+            WsOutbound::GitStatusDelta(_)
+        ));
     }
 
     #[test]

@@ -79,6 +79,11 @@ export class WsManager {
     this.sendJson({ type: "unsubscribe", terminal_ids: terminalIds });
   }
 
+  /** Ask for git status as deltas; the daemon answers with a whole map. */
+  requestGitStatusDeltas(): void {
+    this.sendJson({ type: "set_git_status_deltas", enabled: true });
+  }
+
   sendText(terminalId: string, text: string): void {
     this.sendJson({ type: "send_text", terminal_id: terminalId, text });
   }

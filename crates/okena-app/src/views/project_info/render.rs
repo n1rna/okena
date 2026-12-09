@@ -5,12 +5,16 @@
 //! terminals.
 
 use super::model::{compact_links, pr_caption};
-use super::{ProjectInfo, ProjectInfoKind, ProjectInfoPanel};
+use super::{
+    PrChecks, ProjectInfo, ProjectInfoKind, ProjectInfoPanel, ci_rollup, stale_pr_checks,
+};
 use crate::theme::theme;
 use crate::ui::tokens::ui_text_ms;
 use crate::views::agent_session::AgentSessionInfo;
 use crate::views::components::WorktreeSummary;
-use crate::views::components::asset_row::{ci_checks_chip, readiness_chips};
+use crate::views::components::asset_row::{
+    ChecksOnDemand, checks_left_out, ci_checks_chip_with, readiness_chips,
+};
 use crate::views::components::worktree_card::{chip, ci_chip_style, pr_chip_style};
 use gpui::prelude::*;
 use gpui::*;
@@ -412,16 +416,42 @@ impl ProjectInfoPanel {
     /// card's chips, with who opened it and where it merges. The title line
     /// opens it on GitHub; the chips below keep their own clicks, so the CI
     /// chip still opens its checks.
-    fn render_pull_request(&self, pr: &RepoPullRequest, cx: &App) -> AnyElement {
+    fn render_pull_request(&self, pr: &RepoPullRequest, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let (color, label) = pr_chip_style(pr.pr.number, &pr.pr.state, &t);
         let mut chips = vec![chip(label, color, cx)];
         chips.extend(readiness_chips(&pr.pr, cx));
-        if let Some(summary) = pr.ci.clone() {
-            chips.push(ci_checks_chip(
+        if let Some(mut summary) = pr.ci.clone() {
+            // The list brings counts; the checks are read when the chip
+            // opens. A daemon that predates that sends them with the list.
+            let number = pr.pr.number;
+            let (checks, on_open) = if checks_left_out(&summary) {
+                let rollup = ci_rollup(&summary);
+                let checks = match self.pr_checks.get(&number) {
+                    Some(PrChecks::Loaded { checks, .. }) => {
+                        summary.checks = checks.clone();
+                        ChecksOnDemand::Held
+                    }
+                    Some(PrChecks::Failed) => ChecksOnDemand::Failed,
+                    Some(PrChecks::Loading) | None => ChecksOnDemand::Loading,
+                };
+                let panel = cx.entity().downgrade();
+                let on_open: std::rc::Rc<dyn Fn(&mut Window, &mut App)> =
+                    std::rc::Rc::new(move |_window, cx| {
+                        let _ = panel.update(cx, |panel, cx| {
+                            panel.read_pr_checks(number, rollup.clone(), cx)
+                        });
+                    });
+                (checks, Some(on_open))
+            } else {
+                (ChecksOnDemand::Held, None)
+            };
+            chips.push(ci_checks_chip_with(
                 SharedString::from(format!("project-info-pr-ci-{}", pr.pr.url)),
                 summary,
                 Some(pr.pr.clone()),
+                checks,
+                on_open,
                 cx,
             ));
         }
@@ -704,6 +734,12 @@ impl Render for ProjectInfoPanel {
         // Every open PR in the repository, from anyone; a worktree shows its
         // repository's. No list — not on github.com, or no token — no section.
         if let Some(prs) = &info.pull_requests {
+            // Checks read for a rollup the list has since moved past are read
+            // again, so an open popover follows the run.
+            let stale = stale_pr_checks(prs, &self.pr_checks, &self.pr_checks_reading);
+            for (number, rollup) in stale {
+                self.read_pr_checks(number, rollup, cx);
+            }
             body = body.child(self.section_heading("PULL REQUESTS", Some(prs.len()), cx));
             if prs.is_empty() {
                 body = body.child(self.note("None open.", cx));

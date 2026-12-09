@@ -59,7 +59,9 @@ export async function pair(code: string): Promise<PairResponse> {
 }
 
 export async function getState(): Promise<StateResponse> {
-  const res = await fetch(`${baseUrl()}/v1/state`, {
+  // Nothing here lists a pull request's checks, so they are left out of the
+  // repository lists. A daemon that predates the option ignores it.
+  const res = await fetch(`${baseUrl()}/v1/state?pr_checks=on_demand`, {
     headers: authHeaders(),
   });
   if (res.status === 401) throw new AuthError(res.status);

@@ -546,7 +546,9 @@ async fn fetch_state(
     accept_gzip: bool,
 ) -> Result<(StateResponse, usize), StateFetchError> {
     let mut request = client
-        .get(format!("{base_url}/v1/state"))
+        // Checks of listed pull requests are read with `git_pr_checks` when
+        // shown; a daemon that predates the option ignores it.
+        .get(format!("{base_url}/v1/state?pr_checks=on_demand"))
         .header("Authorization", format!("Bearer {token}"))
         .timeout(Duration::from_secs(10));
     if accept_gzip {
@@ -574,6 +576,61 @@ async fn fetch_state(
     let state =
         parse_state_body(&body, gzipped, MAX_STATE_JSON_BYTES).map_err(StateFetchError::Other)?;
     Ok((state, body.len()))
+}
+
+/// The git statuses of one WebSocket session, kept as the daemon sent them:
+/// a shared pull request list on one project and pointers on the others.
+/// Every update hands out the whole map with the lists put back, so nothing
+/// above the transport knows whether the daemon sent a map or a delta.
+///
+/// Kept unresolved because a delta may change only the project carrying a
+/// list, and the projects pointing at it must then show the new one.
+#[derive(Default)]
+struct GitStatusMirror {
+    /// `None` until a whole map arrived on this session.
+    raw: Option<HashMap<String, okena_core::api::ApiGitStatus>>,
+}
+
+/// What a git status message meant.
+enum GitStatusUpdate {
+    /// Every project's status as of this message.
+    Statuses(HashMap<String, okena_core::api::ApiGitStatus>),
+    /// A delta arrived before any whole map.
+    NeedsBaseline,
+    Unreadable,
+}
+
+impl GitStatusMirror {
+    /// Take a `git_status_changed` (a whole map: from a daemon without
+    /// deltas on every change, from one with them as the baseline and after a
+    /// resync) or a `git_status_delta`.
+    fn receive(&mut self, msg_type: &str, message: &serde_json::Value) -> GitStatusUpdate {
+        if msg_type == "git_status_delta" {
+            let Ok(delta) =
+                serde_json::from_value::<okena_core::api::GitStatusDelta>(message.clone())
+            else {
+                return GitStatusUpdate::Unreadable;
+            };
+            let Some(raw) = self.raw.as_mut() else {
+                return GitStatusUpdate::NeedsBaseline;
+            };
+            delta.apply_to(raw);
+        } else {
+            let Some(Ok(projects)) = message.get("projects").map(|projects| {
+                serde_json::from_value::<HashMap<String, okena_core::api::ApiGitStatus>>(
+                    projects.clone(),
+                )
+            }) else {
+                return GitStatusUpdate::Unreadable;
+            };
+            self.raw = Some(projects);
+        }
+        let mut statuses = self.raw.clone().unwrap_or_default();
+        okena_core::api::resolve_repo_pull_requests(
+            statuses.iter_mut().map(|(id, s)| (id.as_str(), s)),
+        );
+        GitStatusUpdate::Statuses(statuses)
+    }
 }
 
 /// Largest WebSocket message accepted from a daemon. tungstenite's default of
@@ -2116,6 +2173,18 @@ impl<H: ConnectionHandler> RemoteClient<H> {
                 })?;
         }
 
+        // Git status as deltas, from a daemon that says it sends them. Its
+        // answer is the whole map every later delta builds on. Anything else
+        // keeps sending whole maps, which the reader takes either way.
+        if state.supports_git_status_deltas {
+            let msg = serde_json::json!({ "type": "set_git_status_deltas", "enabled": true });
+            futures::SinkExt::send(&mut ws_write, tungstenite::Message::Text(msg.to_string()))
+                .await
+                .map_err(|e| {
+                    SessionError::Transient(format!("Failed to ask for git status deltas: {e}"))
+                })?;
+        }
+
         // Notify connected
         *reached_connected = true;
         log::info!(
@@ -2137,6 +2206,9 @@ impl<H: ConnectionHandler> RemoteClient<H> {
         let event_tx_clone = event_tx.clone();
         let handler_clone = handler.clone();
         let ws_tx_clone = ws_tx.clone();
+        // Starts empty with every session, so a reconnect builds on the whole
+        // map the daemon answers the request above with.
+        let mut git_statuses = GitStatusMirror::default();
 
         // Spawn writer task
         let ws_rx_clone = ws_rx.clone();
@@ -2222,6 +2294,12 @@ impl<H: ConnectionHandler> RemoteClient<H> {
                         serde_json::json!({
                             "type": "set_system_stats",
                             "enabled": enabled,
+                        })
+                    }
+                    WsClientMessage::SetGitStatusDeltas => {
+                        serde_json::json!({
+                            "type": "set_git_status_deltas",
+                            "enabled": true,
                         })
                     }
                     WsClientMessage::Ping => serde_json::json!({ "type": "ping" }),
@@ -2550,23 +2628,23 @@ impl<H: ConnectionHandler> RemoteClient<H> {
                                         );
                                     }
                                 }
-                                "git_status_changed" => {
-                                    if let Some(projects) = value.get("projects")
-                                        && let Ok(mut statuses) = serde_json::from_value::<
-                                            HashMap<String, okena_core::api::ApiGitStatus>,
-                                        >(
-                                            projects.clone()
-                                        )
-                                    {
-                                        okena_core::api::resolve_repo_pull_requests(
-                                            statuses.iter_mut().map(|(id, s)| (id.as_str(), s)),
-                                        );
-                                        let _ = event_tx_clone
-                                            .send(ConnectionEvent::GitStatusChanged {
-                                                connection_id: config_id.clone(),
-                                                statuses,
-                                            })
-                                            .await;
+                                "git_status_changed" | "git_status_delta" => {
+                                    match git_statuses.receive(msg_type, &value) {
+                                        GitStatusUpdate::Statuses(statuses) => {
+                                            let _ = event_tx_clone
+                                                .send(ConnectionEvent::GitStatusChanged {
+                                                    connection_id: config_id.clone(),
+                                                    statuses,
+                                                })
+                                                .await;
+                                        }
+                                        // A delta with nothing to build on:
+                                        // ask for a whole map again.
+                                        GitStatusUpdate::NeedsBaseline => {
+                                            let _ = ws_tx_clone
+                                                .try_send(WsClientMessage::SetGitStatusDeltas);
+                                        }
+                                        GitStatusUpdate::Unreadable => {}
                                     }
                                 }
                                 "system_stats_changed" => {
@@ -2885,6 +2963,126 @@ pub async fn try_refresh_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── Git status: whole maps and deltas ─────────────────────────────
+
+    fn git_status(branch: &str, prs: Option<&[u32]>) -> serde_json::Value {
+        let mut status = serde_json::json!({
+            "branch": branch, "lines_added": 0, "lines_removed": 0,
+        });
+        if let Some(prs) = prs {
+            status["repo_pull_requests"] = prs
+                .iter()
+                .map(|n| {
+                    serde_json::json!({
+                        "pr": {"number": n, "url": format!("https://github.com/o/r/pull/{n}"), "state": "Open"},
+                        "title": "t", "head": "b",
+                    })
+                })
+                .collect();
+        }
+        status
+    }
+
+    fn pointing_at(branch: &str, carrier: &str) -> serde_json::Value {
+        let mut status = git_status(branch, None);
+        status["repo_pull_requests_from"] = carrier.into();
+        status
+    }
+
+    fn statuses_of(update: GitStatusUpdate) -> HashMap<String, okena_core::api::ApiGitStatus> {
+        match update {
+            GitStatusUpdate::Statuses(statuses) => statuses,
+            _ => panic!("expected statuses"),
+        }
+    }
+
+    fn pr_numbers(status: &okena_core::api::ApiGitStatus) -> Option<Vec<u32>> {
+        status
+            .repo_pull_requests
+            .as_ref()
+            .map(|prs| prs.iter().map(|pr| pr.pr.number).collect())
+    }
+
+    #[test]
+    fn a_daemon_without_deltas_keeps_sending_whole_maps_and_each_replaces_the_last() {
+        let mut mirror = GitStatusMirror::default();
+        let first = serde_json::json!({ "type": "git_status_changed", "projects": {
+            "a": git_status("main", Some(&[1])),
+            "b": pointing_at("feat", "a"),
+        }});
+        let statuses = statuses_of(mirror.receive("git_status_changed", &first));
+        assert_eq!(pr_numbers(&statuses["b"]), Some(vec![1]), "pointers are resolved");
+
+        let second = serde_json::json!({ "type": "git_status_changed", "projects": {
+            "a": git_status("main", Some(&[2])),
+        }});
+        let statuses = statuses_of(mirror.receive("git_status_changed", &second));
+        assert_eq!(statuses.len(), 1, "a whole map replaces, it does not merge");
+        assert_eq!(pr_numbers(&statuses["a"]), Some(vec![2]));
+    }
+
+    #[test]
+    fn a_delta_merges_into_the_last_whole_map() {
+        let mut mirror = GitStatusMirror::default();
+        let baseline = serde_json::json!({ "type": "git_status_changed", "projects": {
+            "a": git_status("main", Some(&[1])),
+            "b": pointing_at("feat", "a"),
+            "c": pointing_at("fix", "a"),
+        }});
+        mirror.receive("git_status_changed", &baseline);
+
+        // Only the carrier is re-sent when the list changes.
+        let list_changed = serde_json::json!({ "type": "git_status_delta",
+            "changed": { "a": git_status("main", Some(&[1, 2])) } });
+        let statuses = statuses_of(mirror.receive("git_status_delta", &list_changed));
+        for id in ["a", "b", "c"] {
+            assert_eq!(pr_numbers(&statuses[id]), Some(vec![1, 2]), "{id}");
+        }
+
+        // The carrier goes; the list moves to `b` and `c` is re-pointed.
+        let carrier_gone = serde_json::json!({ "type": "git_status_delta",
+            "changed": {
+                "b": git_status("feat", Some(&[1, 2])),
+                "c": pointing_at("fix", "b"),
+            },
+            "removed": ["a"] });
+        let statuses = statuses_of(mirror.receive("git_status_delta", &carrier_gone));
+        assert!(!statuses.contains_key("a"));
+        assert_eq!(pr_numbers(&statuses["b"]), Some(vec![1, 2]));
+        assert_eq!(pr_numbers(&statuses["c"]), Some(vec![1, 2]));
+        assert_eq!(statuses["c"].branch.as_deref(), Some("fix"));
+
+        // One project's own status, nothing else.
+        let one = serde_json::json!({ "type": "git_status_delta",
+            "changed": { "c": pointing_at("fix-2", "b") } });
+        let statuses = statuses_of(mirror.receive("git_status_delta", &one));
+        assert_eq!(statuses["c"].branch.as_deref(), Some("fix-2"));
+        assert_eq!(statuses["b"].branch.as_deref(), Some("feat"), "untouched");
+
+        // After a lag or a reconnect the daemon sends a whole map again.
+        let resync = serde_json::json!({ "type": "git_status_changed", "projects": {
+            "z": git_status("main", None),
+        }});
+        let statuses = statuses_of(mirror.receive("git_status_changed", &resync));
+        assert_eq!(statuses.keys().collect::<Vec<_>>(), ["z"]);
+    }
+
+    #[test]
+    fn a_delta_with_nothing_to_build_on_asks_for_a_whole_map() {
+        let mut mirror = GitStatusMirror::default();
+        let delta = serde_json::json!({ "type": "git_status_delta",
+            "changed": { "a": git_status("main", None) } });
+        assert!(matches!(
+            mirror.receive("git_status_delta", &delta),
+            GitStatusUpdate::NeedsBaseline
+        ));
+        assert!(matches!(
+            mirror.receive("git_status_changed", &serde_json::json!({ "projects": 3 })),
+            GitStatusUpdate::Unreadable
+        ));
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn state_with_terminals(projects: &[(&str, &str)]) -> StateResponse {
@@ -3612,6 +3810,7 @@ mod tests {
             state_version: 1,
             supports_start_page: false,
             supports_command_tabs: false,
+            supports_git_status_deltas: false,
             projects: Vec::new(),
             focused_project_id: None,
             fullscreen_terminal: None,

@@ -89,6 +89,63 @@ pub async fn ws_handler(
     ws.on_upgrade(move |socket| handle_ws(socket, state, query.token, peer))
 }
 
+/// What one connection has been sent of the git statuses, and how it takes
+/// them.
+///
+/// By default every change sends the whole map, with each repository pull
+/// request's checks: what clients that predate deltas expect. A client that
+/// sent `set_git_status_deltas` gets one whole map as a baseline, then only
+/// what changed against the last thing it was sent, and its lists carry CI
+/// counts without the checks.
+#[derive(Default)]
+struct GitStatusFeed {
+    deltas: bool,
+    /// The statuses as last sent, as they went over the wire. `None` until a
+    /// whole map went: the next message is one.
+    sent: Option<HashMap<String, okena_core::api::ApiGitStatus>>,
+}
+
+impl GitStatusFeed {
+    fn set_deltas(&mut self, enabled: bool) {
+        self.deltas = enabled;
+        self.sent = None;
+    }
+
+    /// Forget what was sent, so the next message is a whole map. Returns
+    /// whether that changes anything: a client without deltas always gets
+    /// whole maps.
+    fn resync(&mut self) -> bool {
+        self.sent = None;
+        self.deltas
+    }
+
+    /// The message that brings the client to `current`, the map as the poller
+    /// published it. `None` when the client already holds it.
+    fn next(
+        &mut self,
+        current: &HashMap<String, okena_core::api::ApiGitStatus>,
+    ) -> Option<WsOutbound> {
+        if !self.deltas {
+            return Some(WsOutbound::GitStatusChanged {
+                projects: current.clone(),
+            });
+        }
+        let mut slim = current.clone();
+        okena_core::api::strip_repo_pr_check_details(slim.values_mut());
+        let message = match &self.sent {
+            None => Some(WsOutbound::GitStatusChanged {
+                projects: slim.clone(),
+            }),
+            Some(sent) => {
+                let delta = okena_core::api::GitStatusDelta::between(sent, &slim);
+                (!delta.is_empty()).then_some(WsOutbound::GitStatusDelta(delta))
+            }
+        };
+        self.sent = Some(slim);
+        message
+    }
+}
+
 async fn handle_ws(
     mut socket: WebSocket,
     state: AppState,
@@ -166,6 +223,7 @@ async fn handle_ws(
     // Subscribe to state_version and git status changes
     let mut state_rx = state.state_version.subscribe();
     let mut git_rx = state.git_status.subscribe();
+    let mut git_feed = GitStatusFeed::default();
     // Subscribe to daemon-originated toasts (fire-and-forget broadcast).
     let mut toast_rx = state.toast_tx.subscribe();
     let mut presentation_rx = state.presentation_tx.subscribe();
@@ -296,6 +354,23 @@ async fn handle_ws(
                             }
                             Ok(WsInbound::SetSystemStats { enabled }) => {
                                 system_stats_enabled = enabled;
+                            }
+                            Ok(WsInbound::SetGitStatusDeltas { enabled }) => {
+                                // The answer is the baseline every later
+                                // delta builds on, so it goes out now, even
+                                // when the client holds the same statuses
+                                // from `/v1/state`.
+                                git_feed.set_deltas(enabled);
+                                if enabled {
+                                    let statuses = git_rx.borrow_and_update().clone();
+                                    if let Some(message) = git_feed.next(&statuses) {
+                                        let resp = serde_json::to_string(&message)
+                                            .expect("BUG: WsOutbound must serialize");
+                                        if out_tx.send(Message::Text(resp.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                             Ok(WsInbound::SetVisibleProjects { project_ids }) => {
                                 // Full replacement set, kept even when empty: the git
@@ -585,6 +660,19 @@ async fn handle_ws(
                         if out_tx.send(Message::Text(resp.into())).await.is_err() {
                             break;
                         }
+                        // A client that fell behind starts over from a whole
+                        // git status map too, not from deltas on a copy it
+                        // may have given up on.
+                        if git_feed.resync() {
+                            let statuses = git_rx.borrow_and_update().clone();
+                            if let Some(message) = git_feed.next(&statuses) {
+                                let resp = serde_json::to_string(&message)
+                                    .expect("BUG: WsOutbound must serialize");
+                                if out_tx.send(Message::Text(resp.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
 
                         // Auto-resync: send fresh snapshot for all subscribed terminals
                         let ids: Vec<String> = subscribed_ids.keys().cloned().collect();
@@ -622,15 +710,17 @@ async fn handle_ws(
                 }
             }
 
-            // Git status changes push
+            // Git status changes push: the whole map, or for a client that
+            // asked, what changed since it was last sent.
             result = git_rx.changed() => {
                 if result.is_ok() {
                     let statuses = git_rx.borrow_and_update().clone();
-                    let resp = serde_json::to_string(&WsOutbound::GitStatusChanged {
-                        projects: statuses,
-                    }).expect("BUG: WsOutbound must serialize");
-                    if out_tx.send(Message::Text(resp.into())).await.is_err() {
-                        break;
+                    if let Some(message) = git_feed.next(&statuses) {
+                        let resp = serde_json::to_string(&message)
+                            .expect("BUG: WsOutbound must serialize");
+                        if out_tx.send(Message::Text(resp.into())).await.is_err() {
+                            break;
+                        }
                     }
                 }
             }
@@ -1097,6 +1187,282 @@ async fn send_snapshots_and_reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── Git status feed ───────────────────────────────────────────────
+
+    use okena_core::api::{ApiGitStatus, CiCheck, CiCheckSummary, CiStatus, RepoPullRequest};
+
+    fn listed_pr(number: u32, checks: usize) -> RepoPullRequest {
+        let check = |i: usize| CiCheck {
+            name: format!("check {i}"),
+            workflow: Some("CI".into()),
+            status: CiStatus::Success,
+            is_skipped: false,
+            link: Some(format!("https://github.com/o/r/actions/runs/{number}/job/{i}")),
+            description: None,
+            elapsed_ms: 1000,
+        };
+        serde_json::from_value(serde_json::json!({
+            "pr": {"number": number, "url": format!("https://github.com/o/r/pull/{number}"), "state": "Open"},
+            "title": format!("PR {number}"),
+            "head": format!("feat/{number}"),
+            "ci": CiCheckSummary {
+                status: CiStatus::Success,
+                passed: checks,
+                failed: 0,
+                pending: 0,
+                total: checks,
+                checks: (0..checks).map(check).collect(),
+            },
+        }))
+        .expect("a listed PR")
+    }
+
+    fn on_branch(branch: &str, lines_added: usize) -> ApiGitStatus {
+        ApiGitStatus {
+            branch: Some(branch.into()),
+            lines_added,
+            ..Default::default()
+        }
+    }
+
+    /// Three checkouts of one repository as the poller publishes them: the
+    /// list on the smallest id, pointers on the others.
+    fn published(list: Vec<RepoPullRequest>) -> HashMap<String, ApiGitStatus> {
+        let mut statuses: HashMap<String, ApiGitStatus> = ["a", "b", "c"]
+            .iter()
+            .map(|id| {
+                let mut status = on_branch(id, 0);
+                status.repo_pull_requests = Some(list.clone());
+                (id.to_string(), status)
+            })
+            .collect();
+        okena_core::api::share_repo_pull_requests(&mut statuses);
+        statuses
+    }
+
+    /// What a client holds after `messages`, resolved as it shows them.
+    fn client_view(messages: &[WsOutbound]) -> HashMap<String, ApiGitStatus> {
+        let mut raw = HashMap::new();
+        for message in messages {
+            // Through JSON, as on the socket.
+            let json = serde_json::to_string(message).expect("serializes");
+            match serde_json::from_str::<WsOutbound>(&json).expect("parses") {
+                WsOutbound::GitStatusChanged { projects } => raw = projects,
+                WsOutbound::GitStatusDelta(delta) => delta.apply_to(&mut raw),
+                _ => panic!("not a git status message"),
+            }
+        }
+        okena_core::api::resolve_repo_pull_requests(
+            raw.iter_mut().map(|(id, s)| (id.as_str(), s)),
+        );
+        raw
+    }
+
+    fn slim(mut statuses: HashMap<String, ApiGitStatus>) -> HashMap<String, ApiGitStatus> {
+        okena_core::api::resolve_repo_pull_requests(
+            statuses.iter_mut().map(|(id, s)| (id.as_str(), s)),
+        );
+        okena_core::api::strip_repo_pr_check_details(statuses.values_mut());
+        statuses
+    }
+
+    #[test]
+    fn a_client_that_never_asked_for_deltas_gets_whole_maps_with_every_check() {
+        let mut feed = GitStatusFeed::default();
+        let statuses = published(vec![listed_pr(1, 3)]);
+        for _ in 0..2 {
+            let Some(WsOutbound::GitStatusChanged { projects }) = feed.next(&statuses) else {
+                panic!("an old client is sent the whole map on every change");
+            };
+            assert_eq!(projects, statuses, "exactly what the poller published");
+            let checks = &projects["a"].repo_pull_requests.as_ref().expect("list")[0]
+                .ci
+                .as_ref()
+                .expect("ci")
+                .checks;
+            assert_eq!(checks.len(), 3, "check details included, as before");
+        }
+        assert!(!feed.resync(), "nothing to resynchronize: it gets whole maps");
+    }
+
+    #[test]
+    fn deltas_carry_only_what_changed_and_what_went() {
+        let mut feed = GitStatusFeed::default();
+        feed.set_deltas(true);
+        let mut statuses = published(vec![listed_pr(1, 3)]);
+        let mut sent = Vec::new();
+
+        // The baseline: a whole map, lists without their checks.
+        let baseline = feed.next(&statuses).expect("a baseline");
+        let WsOutbound::GitStatusChanged { projects } = &baseline else {
+            panic!("the first message is a whole map");
+        };
+        let ci = projects["a"].repo_pull_requests.as_ref().expect("list")[0]
+            .ci
+            .clone()
+            .expect("ci");
+        assert!(ci.checks.is_empty(), "no check details in a list");
+        assert_eq!((ci.passed, ci.total), (3, 3), "counts and status stay");
+        sent.push(baseline);
+
+        // Nothing changed: nothing sent.
+        assert!(feed.next(&statuses).is_none());
+
+        // Only a list's check details changed: still nothing for this client.
+        let mut detail_only = published(vec![listed_pr(1, 3)]);
+        detail_only.get_mut("a").expect("a").repo_pull_requests.as_mut().expect("list")[0]
+            .ci
+            .as_mut()
+            .expect("ci")
+            .checks[0]
+            .elapsed_ms = 2000;
+        assert!(feed.next(&detail_only).is_none());
+
+        // One project changed, one went.
+        statuses.insert("b".into(), {
+            let mut status = statuses["b"].clone();
+            status.lines_added = 7;
+            status
+        });
+        statuses.remove("c");
+        let delta = feed.next(&statuses).expect("a delta");
+        let WsOutbound::GitStatusDelta(inner) = &delta else {
+            panic!("a delta after the baseline");
+        };
+        assert_eq!(inner.changed.keys().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(inner.removed, ["c"]);
+        sent.push(delta);
+
+        assert_eq!(client_view(&sent), slim(statuses));
+    }
+
+    #[test]
+    fn a_list_that_changes_or_moves_reaches_every_project_that_shows_it() {
+        let mut feed = GitStatusFeed::default();
+        feed.set_deltas(true);
+        let mut statuses = published(vec![listed_pr(1, 1)]);
+        let mut sent = vec![feed.next(&statuses).expect("a baseline")];
+
+        // The list changes: only its carrier is sent, and the projects
+        // pointing at it show the new list all the same.
+        statuses = published(vec![listed_pr(1, 1), listed_pr(2, 1)]);
+        let delta = feed.next(&statuses).expect("a delta");
+        let WsOutbound::GitStatusDelta(inner) = &delta else {
+            panic!("a delta");
+        };
+        assert_eq!(inner.changed.keys().collect::<Vec<_>>(), ["a"]);
+        sent.push(delta);
+        let view = client_view(&sent);
+        for id in ["a", "b", "c"] {
+            assert_eq!(
+                view[id].repo_pull_requests.as_ref().map(Vec::len),
+                Some(2),
+                "{id} shows the new list"
+            );
+        }
+
+        // The carrier goes: the list moves to `b`, and `c` is re-pointed.
+        statuses.remove("a");
+        for status in statuses.values_mut() {
+            status.repo_pull_requests_from = None;
+            status.repo_pull_requests = Some(vec![listed_pr(1, 1), listed_pr(2, 1)]);
+        }
+        okena_core::api::share_repo_pull_requests(&mut statuses);
+        let delta = feed.next(&statuses).expect("a delta");
+        let WsOutbound::GitStatusDelta(inner) = &delta else {
+            panic!("a delta");
+        };
+        let mut changed: Vec<_> = inner.changed.keys().cloned().collect();
+        changed.sort();
+        assert_eq!(changed, ["b", "c"], "the new carrier and its pointer");
+        assert_eq!(inner.removed, ["a"]);
+        sent.push(delta);
+        assert_eq!(client_view(&sent), slim(statuses));
+    }
+
+    #[test]
+    fn a_resync_starts_over_from_a_whole_map() {
+        let mut feed = GitStatusFeed::default();
+        feed.set_deltas(true);
+        let statuses = published(vec![listed_pr(1, 1)]);
+        assert!(matches!(
+            feed.next(&statuses),
+            Some(WsOutbound::GitStatusChanged { .. })
+        ));
+        assert!(feed.next(&statuses).is_none());
+
+        // The stream lagged.
+        assert!(feed.resync());
+        assert!(
+            matches!(feed.next(&statuses), Some(WsOutbound::GitStatusChanged { .. })),
+            "a whole map even though nothing changed"
+        );
+
+        // Asking again is asking for a new baseline; turning it off goes
+        // back to whole maps with every check.
+        feed.set_deltas(true);
+        assert!(matches!(
+            feed.next(&statuses),
+            Some(WsOutbound::GitStatusChanged { .. })
+        ));
+        feed.set_deltas(false);
+        let Some(WsOutbound::GitStatusChanged { projects }) = feed.next(&statuses) else {
+            panic!("a whole map");
+        };
+        assert_eq!(projects, statuses);
+    }
+
+    /// The case that made a 22 MB push: one repository, 40 checkouts, 55
+    /// open PRs with about 20 checks each. Prints the sizes; the assertions
+    /// only pin the order of magnitude.
+    #[test]
+    fn push_sizes_for_a_busy_repository() {
+        let list: Vec<RepoPullRequest> = (1..=55).map(|n| listed_pr(n, 20)).collect();
+        let mut statuses: HashMap<String, ApiGitStatus> = (0..40)
+            .map(|i| {
+                let mut status = on_branch(&format!("feat/{i}"), i);
+                status.repo_pull_requests = Some(list.clone());
+                // Each checkout's own PR, with its checks.
+                status.pr_info = Some(list[i].pr.clone());
+                status.ci_checks = list[i].ci.clone();
+                (format!("project-{i:02}"), status)
+            })
+            .collect();
+        let size = |message: &WsOutbound| serde_json::to_string(message).expect("json").len();
+
+        let unshared = size(&WsOutbound::GitStatusChanged {
+            projects: statuses.clone(),
+        });
+        okena_core::api::share_repo_pull_requests(&mut statuses);
+
+        let mut old = GitStatusFeed::default();
+        let whole = size(&old.next(&statuses).expect("whole"));
+
+        let mut new = GitStatusFeed::default();
+        new.set_deltas(true);
+        let baseline = size(&new.next(&statuses).expect("baseline"));
+
+        // One checkout's diff stat moves: what every 5 s cycle may bring.
+        statuses.get_mut("project-07").expect("p").lines_added += 1;
+        let whole_again = size(&old.next(&statuses).expect("whole"));
+        let delta = size(&new.next(&statuses).expect("delta"));
+        // The carrier of the list moves.
+        statuses.get_mut("project-00").expect("p").lines_added += 1;
+        let carrier_delta = size(&new.next(&statuses).expect("delta"));
+
+        println!("git status push, 40 projects / 55 PRs / 20 checks each:");
+        println!("  list on every project (before the list was shared): {unshared} bytes");
+        println!("  whole map, every change (client without deltas):     {whole} bytes");
+        println!("  baseline whole map (client with deltas):             {baseline} bytes");
+        println!("  one project changed, whole map:                      {whole_again} bytes");
+        println!("  one project changed, delta:                          {delta} bytes");
+        println!("  the list's carrier changed, delta:                   {carrier_delta} bytes");
+
+        assert!(baseline * 2 < whole, "lists without checks are much smaller");
+        assert!(delta * 20 < whole_again, "a delta is a small part of the map");
+        assert!(carrier_delta < baseline);
+    }
 
     fn resized_server_owns(
         server_owns: bool,

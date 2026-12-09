@@ -1026,6 +1026,10 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         ActionRequest::GitStatus { project_id } => ActionRequest::GitStatus {
             project_id: s(&project_id),
         },
+        ActionRequest::GitPrChecks { project_id, number } => ActionRequest::GitPrChecks {
+            project_id: s(&project_id),
+            number,
+        },
         ActionRequest::GitDiffSummary { project_id } => ActionRequest::GitDiffSummary {
             project_id: s(&project_id),
         },

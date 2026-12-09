@@ -2970,6 +2970,8 @@ pub async fn daemon_command_loop(
     claude_hub: Weak<ClaudeRemoteHub>,
     ai_proxy_poll: crate::ai_proxy::AiProxyPoll,
     inspect_compose_containers: ComposeContainerInspection,
+    // Every listed pull request's checks, as the git poller last read them.
+    pr_checks: crate::git_poll::PrChecksCache,
 ) {
     // Single dormant "main" FocusManager. The loop is single-threaded, so it
     // owns the FM directly instead of resolving a per-window entity like the
@@ -3109,6 +3111,26 @@ pub async fn daemon_command_loop(
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
+            // One pull request's checks: from the poller's last list, else a
+            // GitHub request, so off the loop.
+            RemoteCommand::Action(ActionRequest::GitPrChecks { project_id, number }) => {
+                let path = workspace
+                    .lock()
+                    .project(&project_id)
+                    .map(|project| project.path.clone());
+                let pr_checks = pr_checks.clone();
+                runtime.spawn(async move {
+                    let result =
+                        crate::git_poll::pr_checks(&pr_checks, &project_id, path, number).await;
                     if let Some(reply) = reply {
                         let _ = reply.send(match result {
                             Ok(value) => CommandResult::Ok(Some(value)),
@@ -6240,6 +6262,7 @@ mod tests {
                 Weak::new(),
                 crate::ai_proxy::AiProxyPoll::default(),
                 self.inspect_compose_containers,
+                crate::git_poll::PrChecksCache::default(),
             ))
         }
     }

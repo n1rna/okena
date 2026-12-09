@@ -804,12 +804,80 @@ fn apply_github_result(
     publish(last, &enriched, git_status_tx);
 }
 
-/// Change signals for the walk schedule besides HEAD triggers.
+/// Change signals for the walk schedule besides HEAD triggers, and where the
+/// loop leaves what the command loop answers from.
 pub struct GitChangeSignals {
     /// Read for terminal output: each terminal's content generation.
     pub terminals: TerminalsRegistry,
     /// Index rewrites reported by [`run_git_head_poll`].
     pub index_change_rx: mpsc::UnboundedReceiver<String>,
+    /// Written with each repository list: every open PR's checks.
+    pub pr_checks: PrChecksCache,
+}
+
+/// A repository's open PRs by number, each with its checks (`None`: it has
+/// none).
+type RepoChecks = HashMap<u32, Option<git::CiCheckSummary>>;
+
+/// The checks of every open pull request the poller last listed, by project:
+/// what `GitPrChecks` answers from. A client that takes git status deltas is
+/// sent the lists without them.
+#[derive(Clone, Default)]
+pub struct PrChecksCache(Arc<Mutex<HashMap<String, Arc<RepoChecks>>>>);
+
+impl PrChecksCache {
+    /// The checks of PR `number` in `project_id`'s repository, when the last
+    /// list holds that PR. `Some(None)` is a PR without checks.
+    pub fn get(&self, project_id: &str, number: u32) -> Option<Option<git::CiCheckSummary>> {
+        self.0.lock().get(project_id)?.get(&number).cloned()
+    }
+
+    fn replace(&self, by_project: HashMap<String, Arc<RepoChecks>>) {
+        *self.0.lock() = by_project;
+    }
+}
+
+/// One repository list's checks, by PR number.
+fn checks_of(list: &[git::RepoPullRequest]) -> Arc<RepoChecks> {
+    Arc::new(list.iter().map(|pr| (pr.pr.number, pr.ci.clone())).collect())
+}
+
+/// Hand the command loop each project's repository checks.
+fn share_pr_checks(
+    cache: &PrChecksCache,
+    repo_keys: &HashMap<String, Option<String>>,
+    repo_checks: &HashMap<String, Arc<RepoChecks>>,
+) {
+    cache.replace(
+        repo_keys
+            .iter()
+            .filter_map(|(id, repo)| Some((id.clone(), repo_checks.get(repo.as_ref()?)?.clone())))
+            .collect(),
+    );
+}
+
+/// Answer `GitPrChecks`: from the poller's last list when it holds the PR,
+/// else by asking GitHub through the project's checkout at `path`.
+pub async fn pr_checks(
+    cache: &PrChecksCache,
+    project_id: &str,
+    path: Option<String>,
+    number: u32,
+) -> Result<serde_json::Value, String> {
+    let summary = match cache.get(project_id, number) {
+        Some(summary) => summary,
+        None => {
+            let path = path.ok_or_else(|| format!("project not found: {project_id}"))?;
+            tokio::task::spawn_blocking(move || {
+                with_lane(Lane::Poll, || {
+                    git::repository::fetch_pr_checks_by_number(Path::new(&path), number)
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())??
+        }
+    };
+    serde_json::to_value(summary).map_err(|e| e.to_string())
 }
 
 /// Schedule key of a removed worktree's PR. Keyed by URL, so two sessions
@@ -1942,7 +2010,10 @@ pub async fn run_git_poll(
     let GitChangeSignals {
         terminals,
         mut index_change_rx,
+        pr_checks,
     } = signals;
+    // Each repository's checks as last listed, shared with the command loop.
+    let mut repo_checks: HashMap<String, Arc<RepoChecks>> = HashMap::new();
     // Last-published per-project statuses, kept across cycles so we only
     // re-broadcast + bump on real change. Keyed by the richer `GitStatus`
     // (which derives `PartialEq`) — the GUI's `commit_statuses` compares the
@@ -2123,6 +2194,7 @@ pub async fn run_git_poll(
         let live_repos: HashSet<String> = repo_keys.values().flatten().cloned().collect();
         repo_prs.retain(|repo, _| live_repos.contains(repo));
         repo_prs_fetched.retain(|repo, _| live_repos.contains(repo));
+        repo_checks.retain(|repo, _| live_repos.contains(repo));
         // Tracked PRs, branch lookups and repository lists have no project of
         // their own; their keys keep their slot, and with it their cadence.
         let scheduled_ids: HashSet<String> = active_ids
@@ -2250,6 +2322,8 @@ pub async fn run_git_poll(
                 schedule.force(id);
             }
         }
+
+        share_pr_checks(&pr_checks, &repo_keys, &repo_checks);
 
         // A checkout whose branch has an open PR in a fresh list of its
         // repository reads its PR and checks off that list: here, so a branch
@@ -2512,6 +2586,17 @@ pub async fn run_git_poll(
                                 &mut last,
                                 &git_status_tx,
                             );
+                            if let Some(repo) = key.strip_prefix(REPO_PRS_KEY_PREFIX) {
+                                match repo_prs.get(repo).and_then(Option::as_ref) {
+                                    Some(list) => {
+                                        repo_checks.insert(repo.to_string(), checks_of(list));
+                                    }
+                                    None => {
+                                        repo_checks.remove(repo);
+                                    }
+                                }
+                                share_pr_checks(&pr_checks, &repo_keys, &repo_checks);
+                            }
                             // The list is no longer on its way, so nothing
                             // holds its projects back: let the ones it does
                             // not cover ask for themselves now.
@@ -2656,6 +2741,7 @@ mod tests {
                 GitChangeSignals {
                     terminals: Arc::new(Mutex::new(HashMap::new())),
                     index_change_rx,
+                    pr_checks: PrChecksCache::default(),
                 },
             ) => panic!("git poll loop exited while no client was subscribed"),
             _ = tokio::time::sleep(GIT_POLL_INTERVAL * 3) => {}
@@ -3137,6 +3223,7 @@ mod tests {
             GitChangeSignals {
                 terminals,
                 index_change_rx,
+                pr_checks: PrChecksCache::default(),
             },
         ));
         PollHarness {
@@ -3968,6 +4055,56 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_listed_prs_checks_are_answered_from_the_last_list() {
+        let mut with_checks = repo_pr(2);
+        let mut summary = pending_checks();
+        summary.checks = vec![git::CiCheck {
+            name: "test".to_string(),
+            workflow: Some("CI".to_string()),
+            status: git::CiStatus::Pending,
+            is_skipped: false,
+            link: None,
+            description: None,
+            elapsed_ms: 0,
+        }];
+        with_checks.ci = Some(summary.clone());
+        let list = vec![repo_pr(1), with_checks];
+
+        let cache = PrChecksCache::default();
+        let repo_checks = HashMap::from([("o/r".to_string(), checks_of(&list))]);
+        share_pr_checks(&cache, &repo_key_map(), &repo_checks);
+
+        // What a client with deltas is sent holds the counts only...
+        let mut wire = ApiGitStatus {
+            repo_pull_requests: Some(list),
+            ..ApiGitStatus::default()
+        };
+        okena_core::api::strip_repo_pr_check_details([&mut wire]);
+        let listed = wire.repo_pull_requests.as_ref().expect("list")[1]
+            .ci
+            .as_ref()
+            .expect("ci");
+        assert!(listed.checks.is_empty());
+        assert_eq!(listed.total, 2);
+
+        // ...and the action gives the checks, for any checkout of the
+        // repository, without a path to ask GitHub through.
+        for project in ["repo", "worktree"] {
+            let answer = pr_checks(&cache, project, None, 2).await.expect("answered");
+            let answered: git::CiCheckSummary = serde_json::from_value(answer).expect("a summary");
+            assert_eq!(answered, summary);
+        }
+        assert_eq!(
+            pr_checks(&cache, "repo", None, 1).await.expect("answered"),
+            serde_json::Value::Null,
+            "a listed PR without checks"
+        );
+        // Not in the list, and no project to ask through.
+        assert!(pr_checks(&cache, "other", None, 2).await.is_err());
+        assert!(pr_checks(&cache, "repo", None, 99).await.is_err());
     }
 
     #[test]

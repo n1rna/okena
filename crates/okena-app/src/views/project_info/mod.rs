@@ -27,6 +27,7 @@ use okena_core::library::LibraryOrigins;
 use okena_core::project_map::{ProjectLinks, ProjectMapReport};
 use okena_terminal::TerminalsRegistry;
 use okena_ui::chip_search::{ChipGroup, ChipItem, ChipSearch, ChipSearchEvent};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// How often an open panel re-reads its project's map. A scan writes the
@@ -77,7 +78,59 @@ pub struct ProjectInfoPanel {
     /// The Library's origins: which stores the project follows, and which
     /// origin a picked file opens in.
     origins: Option<LibraryOrigins>,
+    /// The checks of listed pull requests, by number: read when a PR's CI
+    /// chip opens, since the list itself brings only counts.
+    pr_checks: HashMap<u32, PrChecks>,
+    /// Pull requests whose checks are being read now.
+    pr_checks_reading: HashSet<u32>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// One listed pull request's checks, as far as they have been read.
+pub(super) enum PrChecks {
+    Loading,
+    Loaded {
+        checks: Vec<okena_core::api::CiCheck>,
+        /// The list's rollup when they were asked for. When the list's
+        /// rollup moves on, they are read again, so an open popover follows
+        /// a run as it did when the list carried every check.
+        read_for: CiRollup,
+    },
+    Failed,
+}
+
+/// A CI rollup without its checks: what the list says of a pull request.
+pub(super) type CiRollup = (okena_core::api::CiStatus, usize, usize, usize, usize);
+
+pub(super) fn ci_rollup(summary: &okena_core::api::CiCheckSummary) -> CiRollup {
+    (
+        summary.status.clone(),
+        summary.passed,
+        summary.failed,
+        summary.pending,
+        summary.total,
+    )
+}
+
+/// The pull requests whose checks were read for a rollup the list has since
+/// moved past, and are not being read again already.
+pub(super) fn stale_pr_checks(
+    listed: &[okena_core::api::RepoPullRequest],
+    read: &HashMap<u32, PrChecks>,
+    reading: &HashSet<u32>,
+) -> Vec<(u32, CiRollup)> {
+    listed
+        .iter()
+        .filter(|pr| !reading.contains(&pr.pr.number))
+        .filter_map(|pr| {
+            let summary = pr.ci.as_ref()?;
+            let now = ci_rollup(summary);
+            match read.get(&pr.pr.number)? {
+                PrChecks::Loaded { read_for, .. } if *read_for != now => Some((pr.pr.number, now)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 impl ProjectInfoPanel {
@@ -131,6 +184,8 @@ impl ProjectInfoPanel {
             context_items: Vec::new(),
             context_reading: false,
             origins: None,
+            pr_checks: HashMap::new(),
+            pr_checks_reading: HashSet::new(),
             _subscriptions: subscriptions,
         };
         panel.refresh_map(cx);
@@ -387,6 +442,67 @@ impl ProjectInfoPanel {
         });
     }
 
+    /// Read one listed pull request's checks from the daemon: its CI chip
+    /// just opened. Checks already shown stay up while the read runs, so a
+    /// second look refreshes them without a flash of "Loading".
+    ///
+    /// `read_for` is the list's rollup of the pull request as it stands now.
+    pub(super) fn read_pr_checks(
+        &mut self,
+        number: u32,
+        read_for: CiRollup,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pr_checks_reading.insert(number) {
+            return;
+        }
+        if !matches!(self.pr_checks.get(&number), Some(PrChecks::Loaded { .. })) {
+            self.pr_checks.insert(number, PrChecks::Loading);
+            cx.notify();
+        }
+        let client = self.client.clone();
+        let project_id = self.daemon_project_id();
+        cx.spawn(async move |this, cx| {
+            let result = crate::blocking::unblock(move || {
+                client
+                    .post_action(ActionRequest::GitPrChecks { project_id, number })
+                    .and_then(|value| {
+                        serde_json::from_value::<Option<okena_core::api::CiCheckSummary>>(
+                            value.unwrap_or_default(),
+                        )
+                        .map_err(|e| e.to_string())
+                    })
+            })
+            .await;
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.pr_checks_reading.remove(&number);
+                    let read = match result {
+                        Ok(summary) => PrChecks::Loaded {
+                            checks: summary.map(|s| s.checks).unwrap_or_default(),
+                            read_for,
+                        },
+                        Err(e) => {
+                            log::warn!("[project-info] could not read the checks of #{number}: {e}");
+                            // Checks read earlier are better than none.
+                            if let Some(PrChecks::Loaded { read_for: held, .. }) =
+                                this.pr_checks.get_mut(&number)
+                            {
+                                // Not read again until the list moves on.
+                                *held = read_for;
+                                return;
+                            }
+                            PrChecks::Failed
+                        }
+                    };
+                    this.pr_checks.insert(number, read);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     /// Read the project's map from the daemon, which reads the checkout — so a
     /// remote project's map reads the same as a local one's.
     fn refresh_map(&mut self, cx: &mut Context<Self>) {
@@ -615,4 +731,63 @@ fn menu_item(entry: &MenuEntry) -> ChipItem {
         item = item.tag(tag.clone());
     }
     item
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `use super::*`: the gpui glob would shadow `#[test]`.
+    use super::{PrChecks, ci_rollup, stale_pr_checks};
+    use okena_core::api::{CiCheckSummary, CiStatus, RepoPullRequest};
+    use std::collections::{HashMap, HashSet};
+
+    fn listed(number: u32, status: CiStatus, pending: usize) -> RepoPullRequest {
+        serde_json::from_value(serde_json::json!({
+            "pr": {"number": number, "url": format!("https://github.com/o/r/pull/{number}"), "state": "Open"},
+            "title": "t",
+            "head": "b",
+            "ci": CiCheckSummary {
+                status,
+                passed: 2 - pending,
+                failed: 0,
+                pending,
+                total: 2,
+                checks: Vec::new(),
+            },
+        }))
+        .expect("a listed PR")
+    }
+
+    #[test]
+    fn checks_read_for_an_older_rollup_are_read_again_once() {
+        let running = listed(1, CiStatus::Pending, 1);
+        let done = listed(1, CiStatus::Success, 0);
+        let mut read = HashMap::from([(
+            1,
+            PrChecks::Loaded {
+                checks: Vec::new(),
+                read_for: ci_rollup(running.ci.as_ref().expect("ci")),
+            },
+        )]);
+        let mut reading = HashSet::new();
+
+        assert!(
+            stale_pr_checks(std::slice::from_ref(&running), &read, &reading).is_empty(),
+            "the list has not moved"
+        );
+        let stale = stale_pr_checks(std::slice::from_ref(&done), &read, &reading);
+        assert_eq!(stale, [(1, ci_rollup(done.ci.as_ref().expect("ci")))]);
+
+        reading.insert(1);
+        assert!(
+            stale_pr_checks(std::slice::from_ref(&done), &read, &reading).is_empty(),
+            "not asked twice while a read runs"
+        );
+
+        // Never opened, still loading, or failed: nothing to follow.
+        reading.clear();
+        read.insert(1, PrChecks::Loading);
+        assert!(stale_pr_checks(std::slice::from_ref(&done), &read, &reading).is_empty());
+        read.clear();
+        assert!(stale_pr_checks(std::slice::from_ref(&done), &read, &reading).is_empty());
+    }
 }

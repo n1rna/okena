@@ -492,6 +492,9 @@ pub fn execute_action(
 
         // ── Git ops ──────────────────────────────────────────────────
         ActionRequest::GitStatus { project_id } => git::status(ws, project_id),
+        ActionRequest::GitPrChecks { .. } => {
+            ActionResult::Err("pull request checks are handled by the daemon".to_string())
+        }
         ActionRequest::GitDiffSummary { project_id } => git::diff_summary(ws, project_id),
         ActionRequest::GitDiff {
             project_id,
