@@ -688,7 +688,7 @@ export type ActionRequest =
   /** `provider` is a connection id. Replies `{status, task_count}`. */
   | { action: "tasks_connect_api_key"; provider: string; api_key: string; organization_url?: string }
   /** An empty `value` removes the secret. Replies which secrets are set, never their values. */
-  | { action: "automations_set_secret"; name: "slack_bot_token"; value: string }
+  | { action: "automations_set_secret"; name: "slack_bot_token" | "onepassword_token"; value: string }
   | { action: "automations_integrations" };
 
 // ── Setup checklist (okena-core setup.rs) ──────────────────────────────────
@@ -696,7 +696,7 @@ export type ActionRequest =
 // serde(rename_all = "snake_case")
 export type SetupState = "done" | "todo" | "error" | "optional";
 
-/** `github`, `git_identity`, `agent`, `projects`, `tasks`, `slack`, `automations`, `cmd_twr`. */
+/** `github`, `git_identity`, `agent`, `projects`, `tasks`, `slack`, `automations`, `secrets`, `cmd_twr`. */
 export interface SetupRow {
   id: string;
   title: string;

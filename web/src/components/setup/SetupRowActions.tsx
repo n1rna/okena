@@ -12,6 +12,7 @@ import {
   cloneState,
   connectTasks,
   gitIdentityCommand,
+  saveOnePasswordToken,
   saveSlackToken,
   slackTargetPatch,
   startedClone,
@@ -490,6 +491,54 @@ export function AutomationsAction({ context }: { context: SetupContext }) {
       })}
       <OutcomeLine outcome={outcome} />
     </div>
+  );
+}
+
+// ── Secret files ───────────────────────────────────────────────────────────
+
+/**
+ * The 1Password service-account token that secret files are fetched with.
+ * Kept on the box, write-only, and handled like the other secrets: an
+ * uncontrolled field emptied on submit. Which files, and fetching them, is
+ * the project's worktree setup.
+ */
+export function SecretsAction({ context }: { context: SetupContext }) {
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const tokenRef = useRef<HTMLInputElement>(null);
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !tokenRef.current) return;
+    const token = takeSecret(tokenRef.current);
+    setBusy(true);
+    setOutcome(null);
+    const result = await saveOnePasswordToken(context.post, token);
+    setBusy(false);
+    setOutcome(result);
+    if (result.ok) context.onChanged();
+  };
+
+  return (
+    <form className="flex flex-col gap-2" onSubmit={save}>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="1Password service-account token">
+          <input
+            ref={tokenRef}
+            className={TEXT_INPUT_CLASS}
+            type="password"
+            name="onepassword-token"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="ops_…"
+          />
+        </Field>
+        <button className={SMALL_PRIMARY_BUTTON_CLASS} disabled={busy}>
+          {busy ? "Saving…" : "Save token"}
+        </button>
+      </div>
+      <OutcomeLine outcome={outcome} />
+    </form>
   );
 }
 

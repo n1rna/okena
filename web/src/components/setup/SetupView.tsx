@@ -9,6 +9,7 @@ import {
   GitIdentityAction,
   LoginAction,
   ProjectsAction,
+  SecretsAction,
   SlackAction,
   TasksAction,
 } from "./SetupRowActions";
@@ -210,6 +211,12 @@ function RowAction({ row, context }: { row: SetupRow; context: SetupContext }) {
       return (
         <Controls row={row}>
           <AutomationsAction context={context} />
+        </Controls>
+      );
+    case "secrets":
+      return (
+        <Controls row={row}>
+          <SecretsAction context={context} />
         </Controls>
       );
     case "cmd_twr":

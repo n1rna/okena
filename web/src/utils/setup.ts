@@ -346,6 +346,20 @@ export async function saveSlackToken(post: Post, token: string): Promise<Outcome
   }
 }
 
+/**
+ * Store the 1Password service-account token secret files are fetched with.
+ * Write-only: the daemon answers which secrets are set, never a value.
+ */
+export async function saveOnePasswordToken(post: Post, token: string): Promise<Outcome> {
+  if (!token) return { ok: false, message: "Paste the service-account token first." };
+  try {
+    await post({ action: "automations_set_secret", name: "onepassword_token", value: token });
+    return { ok: true, message: "The token is saved." };
+  } catch (e) {
+    return { ok: false, message: withoutSecret(errorMessage(e), token) };
+  }
+}
+
 /** Where Slack posts go: a channel id, else a DM to a member id or an email. */
 export function slackTargetPatch(dmUser: string, channel: string): JsonValue {
   return { automations: { slack: { dm_user: dmUser.trim(), channel: channel.trim() } } };

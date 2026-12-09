@@ -124,6 +124,7 @@ reads nobody asked for at most once per 15 s.
 | `tasks` | Linear and its API key. The first Linear connection is used, added when there is none (`task_connection_add`), then the key is checked and stored by the daemon (`tasks_connect_api_key`). A key that is refused leaves the added connection, so the row then reads `todo` until a key is accepted. |
 | `slack` | The bot token goes to `automations_set_secret`, after which `automations_integrations` says whether Slack accepts it. A DM user (member id or email) and a channel id are a `set_settings` patch on `automations.slack`. |
 | `automations` | Four switches, each a `set_settings` patch: `automations.enabled`; the Linear intake (`automations.intake`: `enabled`, every team mapped to the project picked, `require_assigned_to_me`, and a `build` trigger when the intake has none); `automations.loops.enabled`; `automations.main_pull.enabled`. They show what `get_settings` says. |
+| `secrets` | The 1Password service-account token, sent to `automations_set_secret` (`onepassword_token`). With the token set and no provider, the row's hint says what to install. Fetching the files stays `okena project worktree-setup <project> --sync-secrets`. |
 | `cmd_twr` | Text only: the row's detail and hint. |
 
 A terminal opens in the daemon's project with the shortest path that is not a
@@ -133,8 +134,8 @@ is left. The command is sent once the page has attached to the terminal, and
 the row is read again when the terminal closes. With no such project the page
 shows the command to run instead of the button.
 
-The API key and the bot token are password fields that are emptied when
-submitted. Each is sent in one request and kept nowhere in the page, and a
+The API key, the bot token and the 1Password token are password fields that
+are emptied when submitted. Each is sent in one request and kept nowhere in the page, and a
 message from the daemon that repeats one is shown with it masked. Of
 `get_settings` the page keeps the fields above and `harness.agent_command`,
 nothing else.

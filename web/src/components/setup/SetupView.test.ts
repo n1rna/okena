@@ -104,9 +104,10 @@ describe("SetupView", () => {
   });
 
   test("the key and the token are password fields that hold no value", () => {
-    const html = render([row("tasks", "optional"), row("slack", "optional")]);
+    const html = render([row("tasks", "optional"), row("slack", "optional"), row("secrets", "todo")]);
     const passwords = html.match(/<input[^>]*type="password"[^>]*>/g) ?? [];
-    expect(passwords).toHaveLength(2);
+    expect(passwords).toHaveLength(3);
+    expect(card(html, "secrets")).toContain("1Password service-account token");
     for (const input of passwords) expect(input).not.toContain("value=");
     expect(card(html, "tasks")).toContain("Linear");
   });

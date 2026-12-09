@@ -69,7 +69,7 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
     by itself and its dismissal (`okena_setup_dismissed` in localStorage, which is per origin
     and so per daemon, like the token), `mayPoll`, the command and request of every row, the
     action sequences (`openSetupTerminal` then `runInSetupTerminal`, `connectTasks`,
-    `saveSlackToken`), how a background clone is followed in the state (`cloneState`), the
+    `saveSlackToken`, `saveOnePasswordToken`), how a background clone is followed in the state (`cloneState`), the
     settings the page reads (`readSetupSettings`) and the patches it writes (`automationPatch`).
   - A row's command is sent only after the page has attached to its terminal (`SetupPage`), and
     `gh` is run with its prompts off (`GITHUB_LOGIN_COMMAND`): its menus fail in this client's
@@ -82,7 +82,8 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
     `renderToStaticMarkup`); `SetupRowActions.tsx` has one component per row.
   - The page shows in place of the projects while `setupOpen`. Picking a project or a session
     closes it; the app's own first pick on load (`select_project` with `auto`) does not.
-  - **Secrets.** The API key and the bot token are uncontrolled password fields emptied by
+  - **Secrets.** The API key, the Slack bot token and the 1Password token are uncontrolled
+    password fields emptied by
     `takeSecret` on submit. Never put one in React state, a log or a message: `Outcome`
     messages go through `withoutSecret`. `get_settings` returns every setting, so only
     `readSetupSettings`'s fields are kept.

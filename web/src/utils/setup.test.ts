@@ -17,6 +17,7 @@ import {
   mayPoll,
   openSetupTerminal,
   runInSetupTerminal,
+  saveOnePasswordToken,
   readSetupSettings,
   repoDirectory,
   saveSlackToken,
@@ -356,6 +357,18 @@ describe("secrets", () => {
     });
     const outcome = await saveSlackToken(d.post, TOKEN);
     expect(outcome).toEqual({ ok: false, message: "The token is saved, but Slack says: invalid_auth for •••" });
+  });
+
+  test("1Password: the token is set as the onepassword_token secret and never shown", async () => {
+    const OP = "ops_NOTAREALTOKEN456";
+    const d = daemon({ automations_set_secret: { secrets: { onepassword_token: true } } });
+    expect(await saveOnePasswordToken(d.post, OP)).toEqual({ ok: true, message: "The token is saved." });
+    expect(d.sent).toEqual([{ action: "automations_set_secret", name: "onepassword_token", value: OP }]);
+    const refused = daemon({ automations_set_secret: new Error(`could not write ${OP}`) });
+    expect(await saveOnePasswordToken(refused.post, OP)).toEqual({ ok: false, message: "could not write •••" });
+    const empty = daemon();
+    expect((await saveOnePasswordToken(empty.post, "")).ok).toBe(false);
+    expect(empty.sent).toEqual([]);
   });
 
   test("slack: where posts go is a settings patch of the two fields", () => {
