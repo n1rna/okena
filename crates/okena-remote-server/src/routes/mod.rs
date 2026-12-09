@@ -516,6 +516,20 @@ mod tests {
         local_bootstrap: bool,
         usage: crate::usage::UsageHub,
     ) -> Router {
+        router_with_git_status(
+            auth_store,
+            local_bootstrap,
+            usage,
+            Arc::new(tokio::sync::watch::channel(HashMap::new()).0),
+        )
+    }
+
+    fn router_with_git_status(
+        auth_store: Arc<AuthStore>,
+        local_bootstrap: bool,
+        usage: crate::usage::UsageHub,
+        git_status: Arc<tokio::sync::watch::Sender<HashMap<String, ApiGitStatus>>>,
+    ) -> Router {
         // Dropping the bridge receiver makes authorized calls fail at the
         // bridge instead of hanging on a reply that never comes.
         let (bridge_tx, _) = crate::bridge::bridge_channel();
@@ -530,7 +544,7 @@ mod tests {
             Arc::new(PtyBroadcaster::new()),
             Arc::new(tokio::sync::watch::channel(0).0),
             Instant::now(),
-            Arc::new(tokio::sync::watch::channel(HashMap::new()).0),
+            git_status,
             Arc::new(tokio::sync::watch::channel(None).0),
             Arc::new(tokio::sync::broadcast::channel(8).0),
             Arc::new(tokio::sync::broadcast::channel(8).0),
@@ -1185,6 +1199,97 @@ mod tests {
         })
         .await;
         assert!(quiet.is_err(), "the stream must stay open");
+    }
+
+    /// The next git status frame on the socket, parsed.
+    async fn next_git_frame<S>(socket: &mut S) -> serde_json::Value
+    where
+        S: futures::Stream<Item = Result<TestFrame, TestFrameError>> + Unpin,
+    {
+        use futures::StreamExt as _;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match tokio::time::timeout_at(deadline, socket.next()).await {
+                Ok(Some(Ok(TestFrame::Text(text)))) => {
+                    let frame: serde_json::Value =
+                        serde_json::from_str(&text).expect("a JSON frame");
+                    if frame["type"]
+                        .as_str()
+                        .is_some_and(|kind| kind.starts_with("git_status"))
+                    {
+                        return frame;
+                    }
+                }
+                Ok(Some(Ok(_))) => continue,
+                other => panic!("no git status frame: {other:?}"),
+            }
+        }
+    }
+
+    /// Two clients on one daemon: one that predates deltas and one that asks
+    /// for them. The first keeps getting the whole map on every change; the
+    /// second gets one whole map, then only what changed.
+    #[tokio::test]
+    async fn git_status_goes_whole_to_an_old_client_and_as_deltas_to_one_that_asked() {
+        let status = |branch: &str| ApiGitStatus {
+            branch: Some(branch.to_string()),
+            ..ApiGitStatus::default()
+        };
+        let git_status = Arc::new(
+            tokio::sync::watch::channel(HashMap::from([
+                ("a".to_string(), status("main")),
+                ("b".to_string(), status("feat")),
+            ]))
+            .0,
+        );
+        let store = Arc::new(AuthStore::with_secret(vec![7u8; 32]));
+        let token = paired_token(&store);
+        let router = router_with_git_status(
+            store,
+            true,
+            crate::usage::UsageHub::detached(),
+            git_status.clone(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind a loopback listener");
+        let addr = listener.local_addr().expect("listener address");
+        tokio::spawn(async move {
+            let _ = crate::serve::serve_plain(listener, router, std::future::pending::<()>()).await;
+        });
+
+        let mut old = connect_stream(addr).await;
+        let mut new = connect_stream(addr).await;
+        for socket in [&mut old, &mut new] {
+            send_frame(socket, serde_json::json!({ "type": "auth", "token": token })).await;
+            assert_eq!(next_frame_type(socket).await.as_deref(), Some("auth_ok"));
+        }
+
+        // Asking is answered with the whole map, changed or not.
+        send_frame(
+            &mut new,
+            serde_json::json!({ "type": "set_git_status_deltas", "enabled": true }),
+        )
+        .await;
+        let baseline = next_git_frame(&mut new).await;
+        assert_eq!(baseline["type"], "git_status_changed");
+        assert_eq!(baseline["projects"]["a"]["branch"], "main");
+        assert_eq!(baseline["projects"]["b"]["branch"], "feat");
+
+        // One project changes, one goes.
+        git_status.send_replace(HashMap::from([("a".to_string(), status("main-2"))]));
+
+        let whole = next_git_frame(&mut old).await;
+        assert_eq!(whole["type"], "git_status_changed", "an old client: the whole map");
+        assert_eq!(whole["projects"]["a"]["branch"], "main-2");
+        assert!(whole["projects"].get("b").is_none());
+
+        let delta = next_git_frame(&mut new).await;
+        assert_eq!(delta["type"], "git_status_delta");
+        assert_eq!(delta["changed"]["a"]["branch"], "main-2");
+        assert_eq!(delta["removed"], serde_json::json!(["b"]));
+        assert!(delta.get("projects").is_none());
     }
 
     /// Revocation must end the established stream, not merely refuse the next
