@@ -7,11 +7,14 @@
 //! path and branch or by any of its worktrees'.
 
 use super::WindowView;
+use super::handlers::project_action_client;
 use super::overview_bar::NarrowedOverview;
 use crate::views::layout::navigation::prune_pane_map;
-use crate::views::projects_overview::{ProjectsOverview, card_members};
+use crate::views::projects_overview::{ProjectClient, ProjectsOverview, card_members};
 use gpui::*;
+use okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 /// Whether the main area shows the project cards: on the Projects overview
 /// (`shown_overview` is `Some(false)`; `Some(true)` is Agents, `None` a
@@ -51,6 +54,21 @@ impl WindowView {
             && let Ok(client) = self.local_daemon_action_client(cx)
         {
             entity.update(cx, |page, cx| page.set_client(client, cx));
+        }
+        if entity.read(cx).wants_project_client()
+            && let Some(manager) = self.remote_manager.clone()
+        {
+            let workspace = self.workspace.clone();
+            let resolve: ProjectClient = Rc::new(move |project_id, cx| {
+                let connection_id = workspace
+                    .read(cx)
+                    .project(project_id)?
+                    .connection_id
+                    .clone()
+                    .unwrap_or_else(|| LOCAL_DAEMON_CONNECTION_ID.to_string());
+                project_action_client(manager.read(cx), project_id, &connection_id)
+            });
+            entity.update(cx, |page, _| page.set_project_client(resolve));
         }
         entity
     }

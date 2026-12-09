@@ -11,9 +11,12 @@ use super::model::{
 use crate::theme::{theme, with_alpha};
 use crate::ui::tokens::{ui_text, ui_text_md, ui_text_ms, ui_text_xl};
 use crate::views::components::agent_state::state_color;
-use crate::views::components::asset_row::{ci_checks_chip, readiness_chips};
+use crate::views::components::asset_row::{
+    AgentAsks, ChecksOnDemand, OnChecksOpen, checks_left_out, ci_checks_chip, ci_checks_chip_with,
+    readiness_chips,
+};
 use crate::views::components::worktree_card::{PushState, chip, ci_chip_style, pr_chip_style};
-use crate::views::project_info::checkout_chips;
+use crate::views::project_info::{PrChecks, checkout_chips, ci_rollup, stale_pr_checks};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
@@ -58,6 +61,20 @@ impl Render for ProjectsOverview {
             None => cards,
         };
         let columns = card_columns(f32::from(self.bounds.borrow().size.width));
+
+        // Checks read for a rollup the list has since moved past are read
+        // again, so an open popover follows the run.
+        for card in &cards {
+            let (Some(prs), Some(repo)) =
+                (&card.pull_requests, self.pr_checks.get(&card.project_id))
+            else {
+                continue;
+            };
+            let stale = stale_pr_checks(prs.iter().map(|p| &p.pr), &repo.read, &repo.reading);
+            for (number, rollup) in stale {
+                self.read_pr_checks(card.project_id.clone(), number, rollup, cx);
+            }
+        }
 
         let body = if total == 0 {
             self.render_empty(cx)
@@ -592,11 +609,42 @@ impl ProjectsOverview {
             chips.push(chip("from a worktree".into(), t.term_cyan, cx));
         }
         chips.extend(readiness_chips(&pr.pr, cx));
-        if let Some(summary) = pr.ci.clone() {
-            chips.push(stop_clicks(ci_checks_chip(
+        if let Some(mut summary) = pr.ci.clone() {
+            // The list brings counts; the checks are read when the chip
+            // opens. A daemon that predates that sends them with the list.
+            let number = pr.pr.number;
+            let (checks, on_open) = if checks_left_out(&summary) {
+                let rollup = ci_rollup(&summary);
+                let read = self
+                    .pr_checks
+                    .get(card_id)
+                    .and_then(|r| r.read.get(&number));
+                let checks = match read {
+                    Some(PrChecks::Loaded { checks, .. }) => {
+                        summary.checks = checks.clone();
+                        ChecksOnDemand::Held
+                    }
+                    Some(PrChecks::Failed) => ChecksOnDemand::Failed,
+                    Some(PrChecks::Loading) | None => ChecksOnDemand::Loading,
+                };
+                let page = cx.entity().downgrade();
+                let repo_id = card_id.to_string();
+                let on_open: OnChecksOpen = std::rc::Rc::new(move |_window, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.read_pr_checks(repo_id.clone(), number, rollup.clone(), cx)
+                    });
+                });
+                (checks, Some(on_open))
+            } else {
+                (ChecksOnDemand::Held, None)
+            };
+            chips.push(stop_clicks(ci_checks_chip_with(
                 SharedString::from(format!("project-card-pr-ci-{card_id}-{}", pr.pr.url)),
                 summary,
                 Some(pr.pr.clone()),
+                checks,
+                on_open,
+                AgentAsks::None,
                 cx,
             )));
         }

@@ -10,13 +10,16 @@
 //! Hosted by the window, which keeps the search island under it and decides
 //! when it shows (`views/window/render.rs`). Reads only the workspace mirror
 //! the daemon keeps up to date, plus the GitHub login, asked of the local
-//! daemon once, that tells your own pull requests apart.
+//! daemon once, that tells your own pull requests apart. A listed pull
+//! request's CI checks are read from its daemon when its chip opens, since
+//! the list brings only their counts (as in the project info panel).
 
 mod model;
 mod render;
 
 pub use model::{CardMembers, card_members};
 
+use crate::views::project_info::{CiRollup, PrChecks};
 use crate::workspace::focus::FocusManager;
 use crate::workspace::state::{WindowId, Workspace};
 use gpui::*;
@@ -24,7 +27,7 @@ use okena_core::api::ActionRequest;
 use okena_terminal::TerminalsRegistry;
 use okena_transport::remote_action::RemoteActionClient;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub struct ProjectsOverview {
@@ -42,7 +45,25 @@ pub struct ProjectsOverview {
     /// The page's size as last laid out, for how many columns of cards fit.
     bounds: Rc<RefCell<Bounds<Pixels>>>,
     scroll: ScrollHandle,
+    /// The client of the daemon a project lives on, with the project's id
+    /// there; set by the window. Without it a listed pull request's checks
+    /// cannot be read.
+    project_client: Option<ProjectClient>,
+    /// The checks of listed pull requests, by repository id: read when a
+    /// PR's CI chip opens, since the list itself brings only counts.
+    pr_checks: HashMap<String, RepoPrChecks>,
     _observe: Subscription,
+}
+
+/// The client of the daemon that owns a project, and the project's id there.
+pub type ProjectClient = Rc<dyn Fn(&str, &App) -> Option<(RemoteActionClient, String)>>;
+
+/// One repository's listed pull requests' checks, as far as they were read.
+#[derive(Default)]
+pub(super) struct RepoPrChecks {
+    pub(super) read: HashMap<u32, PrChecks>,
+    /// Pull requests whose checks are being read now.
+    pub(super) reading: HashSet<u32>,
 }
 
 impl ProjectsOverview {
@@ -64,6 +85,8 @@ impl ProjectsOverview {
             filter: None,
             bounds: Rc::new(RefCell::new(Bounds::default())),
             scroll: ScrollHandle::new(),
+            project_client: None,
+            pr_checks: HashMap::new(),
             _observe: observe,
         }
     }
@@ -98,6 +121,92 @@ impl ProjectsOverview {
     /// Whether the page still wants a client.
     pub fn wants_client(&self) -> bool {
         !self.login_asked
+    }
+
+    /// Whether the page still wants a way to reach each project's daemon.
+    pub fn wants_project_client(&self) -> bool {
+        self.project_client.is_none()
+    }
+
+    /// Hand over how to reach the daemon a project lives on, for reading a
+    /// listed pull request's checks.
+    pub fn set_project_client(&mut self, client: ProjectClient) {
+        self.project_client = Some(client);
+    }
+
+    /// Read one listed pull request's checks from the repository's daemon:
+    /// its CI chip just opened, or the list's rollup moved past the checks
+    /// read. Checks already shown stay up while the read runs.
+    ///
+    /// `read_for` is the list's rollup of the pull request as it stands now.
+    fn read_pr_checks(
+        &mut self,
+        repo_id: String,
+        number: u32,
+        read_for: CiRollup,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((client, project_id)) = self
+            .project_client
+            .as_ref()
+            .and_then(|resolve| resolve(&repo_id, cx))
+        else {
+            self.pr_checks
+                .entry(repo_id)
+                .or_default()
+                .read
+                .insert(number, PrChecks::Failed);
+            cx.notify();
+            return;
+        };
+        let repo = self.pr_checks.entry(repo_id.clone()).or_default();
+        if !repo.reading.insert(number) {
+            return;
+        }
+        if !matches!(repo.read.get(&number), Some(PrChecks::Loaded { .. })) {
+            repo.read.insert(number, PrChecks::Loading);
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let result = crate::blocking::unblock(move || {
+                client
+                    .post_action(ActionRequest::GitPrChecks { project_id, number })
+                    .and_then(|value| {
+                        serde_json::from_value::<Option<okena_core::api::CiCheckSummary>>(
+                            value.unwrap_or_default(),
+                        )
+                        .map_err(|e| e.to_string())
+                    })
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                let repo = this.pr_checks.entry(repo_id).or_default();
+                repo.reading.remove(&number);
+                let read = match result {
+                    Ok(summary) => PrChecks::Loaded {
+                        checks: summary.map(|s| s.checks).unwrap_or_default(),
+                        read_for,
+                    },
+                    Err(e) => {
+                        log::warn!(
+                            "[projects-overview] could not read the checks of #{number}: {e}"
+                        );
+                        // Checks read earlier are better than none; not read
+                        // again until the list moves on.
+                        if let Some(PrChecks::Loaded { read_for: held, .. }) =
+                            repo.read.get_mut(&number)
+                        {
+                            *held = read_for;
+                            return;
+                        }
+                        PrChecks::Failed
+                    }
+                };
+                repo.read.insert(number, read);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Show only the cards of these repositories, or every card with `None`.

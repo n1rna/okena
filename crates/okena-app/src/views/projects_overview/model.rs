@@ -550,6 +550,7 @@ mod tests {
             title: format!("Change {number}"),
             author: Some(author.into()),
             head: head.into(),
+            head_repo: None,
             ci: None,
         }
     }

@@ -84,6 +84,9 @@ is rolled back the same way.
 - **An agent or worktree row**, or an agent under *Needs attention*, focuses
   that session or worktree on its own.
 - **A pull request row** opens it on GitHub; its CI chip opens the checks.
+  The repository's pull request list carries only the counts, so the chip
+  reads the checks from the repository's daemon (`git_pr_checks`) when it
+  opens, and again when the counts change, as the project info panel does.
 
 The way back is the nav's Projects entry.
 

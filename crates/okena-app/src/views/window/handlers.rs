@@ -321,15 +321,11 @@ impl WindowView {
         connection_id: &str,
         cx: &Context<Self>,
     ) -> Option<(okena_transport::remote_action::RemoteActionClient, String)> {
-        let rm = self.remote_manager.as_ref()?.read(cx);
-        let connections = rm.connections();
-        let (config, _, _) = connections
-            .into_iter()
-            .find(|(config, _, _)| config.id == connection_id)?;
-        let token = config.effective_auth_token()?;
-        let actual_id = okena_transport::client::strip_prefix(project_id, connection_id);
-        let client = okena_transport::remote_action::RemoteActionClient::new(config.clone(), token);
-        Some((client, actual_id))
+        project_action_client(
+            self.remote_manager.as_ref()?.read(cx),
+            project_id,
+            connection_id,
+        )
     }
 
     /// Build a GitProvider for the given project (served by the local daemon).
@@ -2045,6 +2041,23 @@ fn collect_tab_pane_ids(
         LayoutNode::Terminal { .. } => vec![node.collect_pane_ids().into_iter().next()],
         _ => Vec::new(),
     }
+}
+
+/// The client of the connection `connection_id`, and `project_id` as that
+/// daemon knows it.
+pub(super) fn project_action_client(
+    manager: &crate::remote_client::manager::RemoteConnectionManager,
+    project_id: &str,
+    connection_id: &str,
+) -> Option<(okena_transport::remote_action::RemoteActionClient, String)> {
+    let connections = manager.connections();
+    let (config, _, _) = connections
+        .into_iter()
+        .find(|(config, _, _)| config.id == connection_id)?;
+    let token = config.effective_auth_token()?;
+    let actual_id = okena_transport::client::strip_prefix(project_id, connection_id);
+    let client = okena_transport::remote_action::RemoteActionClient::new(config.clone(), token);
+    Some((client, actual_id))
 }
 
 #[cfg(test)]
