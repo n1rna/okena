@@ -445,6 +445,9 @@ pub enum ChecksOnDemand {
     Failed,
 }
 
+/// What a [`ci_checks_chip_with`] runs each time its list opens.
+pub type OnChecksOpen = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Whether a CI rollup came without its checks: it counts some and lists none.
 pub fn checks_left_out(summary: &CiCheckSummary) -> bool {
     summary.checks.is_empty() && summary.total > 0
@@ -459,7 +462,7 @@ pub fn ci_checks_chip_with(
     summary: CiCheckSummary,
     pr: Option<PrInfo>,
     checks: ChecksOnDemand,
-    on_open: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_open: Option<OnChecksOpen>,
     agent: AgentAsks,
     cx: &App,
 ) -> AnyElement {

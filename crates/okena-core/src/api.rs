@@ -3617,8 +3617,10 @@ mod tests {
         ]);
         assert!(GitStatusDelta::between(&sent, &sent).is_empty(), "unchanged");
 
-        let mut c = ApiGitStatus::default();
-        c.lines_added = 4;
+        let c = ApiGitStatus {
+            lines_added: 4,
+            ..Default::default()
+        };
         let current = shared(&[
             ("a", status_with_prs(&[1])),
             ("b", status_with_prs(&[1])),
