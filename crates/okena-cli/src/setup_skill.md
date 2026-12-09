@@ -193,23 +193,55 @@ Prove each with its dry run before leaving it on:
 `okena action '{"action":"automations_integrations"}'` for whether GitHub, the
 tracker and Slack answer.
 
-**Per-repository setup.** A worktree gets what it needs from a hook that runs
-after okena creates it, with `OKENA_PROJECT_PATH` (the worktree) and
-`OKENA_BRANCH` in its environment; the main checkout is the parent of
+**Per-repository setup.** Start with a `worktree_setup`: okena applies it to
+every worktree it creates, before any hook runs. It covers files brought over
+from the main checkout and a port per worktree:
+```yaml
+# okena.yaml at the repository root
+worktree_setup:
+  copy: [".env"]              # copied from the main checkout
+  symlink: ["node_modules"]   # one link to the main checkout's
+  hardlink: ["vendor/cache"]  # files linked one by one
+  ports:
+    - name: web
+      env: PORT               # exported to the worktree's terminals, services and hooks
+```
+Paths are relative to the repository root. Commit `okena.yaml` when the team
+wants everyone to get the setup. Otherwise set the same fields on the project
+alone, which also overrides the file field by field:
+```bash
+okena project worktree-setup <project> --set '{"copy":[".env"],"ports":[{"name":"web","env":"PORT"}]}'
+okena project worktree-setup <project>        # the effective setup and where each field comes from
+```
+Ports come from the `worktree_ports` setting (default 41000-49999); check the
+person can reach that range from their laptop, or change it with
+`okena settings set worktree_ports '{"start":<n>,"end":<n>}'`.
+`okena project worktree-setup <worktree>` prints the ports a worktree got.
+`secret_files` entries are recorded but not fetched: okena has no secret
+provider.
+
+A hook is for what a setup cannot express: installing dependencies, running
+migrations, generating files. It runs after the setup, with
+`OKENA_PROJECT_PATH` (the worktree), `OKENA_BRANCH` and the setup's port
+variables in its environment; the main checkout is the parent of
 `git rev-parse --path-format=absolute --git-common-dir`. Write a script under the box's
 okena config directory (`<config>/<repo>/on-worktree-create.sh`), make it safe
-to run twice, run it once by hand on a scratch worktree
-(`okena worktree add <project> <branch> --new-branch --wait`), then set it:
+to run twice, then set it:
 ```bash
 okena settings set hooks.on_worktree_create '<path to the script>'
 ```
 That is the global hook: with more than one repository, have the script
 branch on the repository, or set the hook per project in the project's
-settings. Dev servers go in an `okena.yaml` at the repository root
-(`services:` with `name`, `command`, `cwd`, `env`, `auto_start`); keep it out
-of git with `.git/info/exclude` unless the team wants it committed. Give each
-worktree its own ports (an offset from the branch name works) inside a range
-the person can reach from their laptop.
+settings.
+
+Dev servers go under `services:` in the same `okena.yaml` (`name`, `command`,
+`cwd`, `env`, `auto_start`); a service reads its port from the variable the
+setup exports. Keep the file out of git with `.git/info/exclude` unless the
+team wants it committed.
+
+Try it on a scratch worktree
+(`okena worktree add <project> <branch> --new-branch --wait`) and look at the
+result before leaving it.
 
 **cmd-twr.** For each automation okena now owns: back up
 `/data/.config/cmd-twr` first, then switch the cmd-twr one off in its
@@ -220,7 +252,8 @@ enabled = false`, crons). Leave everything they did not ask to move.
 
 1. Start one agent session from a client on a small real question in one of
    the repositories, and see it answer.
-2. Create one worktree and see the hook's result in it.
+2. Create one worktree and see its setup (files, ports) and the hook's result
+   in it.
 3. `okena automations status` shows every job with a next run and no config
    problem.
 4. `okena setup status` exits 0. A row still `todo` or `error` is not done:
