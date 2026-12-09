@@ -338,3 +338,33 @@ Success looks like this:
 - 2026-12-09, WU3. Web tests stay in the client's style: pure functions under
   bun, and the page rendered to a string. There is no DOM in the test runner,
   so a click and what follows it is tested as the function the click calls.
+- 2026-12-09, setup file (not a planned WU; the from-scratch path beside
+  WU5's import, which is to produce the same structure). One YAML document a
+  team shares: `okena setup apply <file> [--dry-run]`, `okena setup export`,
+  actions `machine_setup_apply {file, dry_run}` / `machine_setup_export`.
+  Now in `docs/reference/devbox.md` § Setup file.
+- 2026-12-09, setup file. Apply is one long request, not a job with a status
+  action: it sits in the transport's eleven-minute bucket and stops waiting
+  for clones after nine. A clone still running then goes on in the daemon;
+  its step ends `failed` saying so, and applying again waits for it. A job
+  would be needed for progress in a UI.
+- 2026-12-09, setup file. There is no `harness` setting for a default model,
+  so `agent.model` is written as `--model <model>` in
+  `harness.agents.<agent>.extra_args` (`claude`, `codex`, `copilot`), and is
+  `skipped` for any other agent. `agent.permission_mode` is Claude Code's
+  and is `skipped` for another agent.
+- 2026-12-09, setup file. Local clone sources are accepted outside tests
+  (`file://` and absolute paths: a mirror on the box's disk); `http://`,
+  `git://`, URLs with a user or password, relative paths and git's remote
+  helpers (`ext::` runs a command) are refused. An export leaves out a
+  project whose `origin` is a path.
+- 2026-12-09, setup file. Beyond "arrays are unioned": list items with a
+  `name` (intake triggers) are matched by name and merged, and strings in a
+  list are compared without case, since GitHub logins are. A key under
+  `automations` that the settings do not have fails the file instead of
+  being dropped, as does `null`.
+- 2026-12-09, setup file. Found by running it on two throwaway daemons: an
+  export wrote the person's git name inside a job's prompt. The email is
+  now replaced wherever it appears, the name too when it is more than one
+  word. A single-word name inside a longer text is left; the docs tell the
+  person to read the export before sharing it.

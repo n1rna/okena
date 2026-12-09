@@ -15,7 +15,7 @@ behaviour.
 - [`configuration.md`](configuration.md) — settings file, keybindings, per-project config.
 - [`hooks.md`](hooks.md) — lifecycle hooks: events, config shape, execution.
 - [`agent-status.md`](agent-status.md) — agent lifecycle, conversation identities, Claude Code hooks and resume.
-- [`devbox.md`](devbox.md) — starting on a devbox: the daemon, a client, the work environment, and the `setup-okena` skill that does it through an interview.
+- [`devbox.md`](devbox.md) — starting on a devbox: the daemon, a client, the work environment, the `setup-okena` skill that does it through an interview, and the setup file a team shares so the next person answers less.
 - [`handover.md`](handover.md) — moving a running agent session to another machine (a devbox): branch, uncommitted changes and conversation go along.
 - [`home.md`](home.md) — the Home page: agents at work per machine, what needs you, background work, schedules, your pull requests.
 - [`automations.md`](automations.md) — agents started by a schedule, a GitHub workflow run or a Linear label; PR auto-approve; Slack posts.

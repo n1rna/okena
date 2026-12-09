@@ -105,9 +105,49 @@ Do not run a join against a box whose daemon runs from an install under
 `~/.okena` at another version without asking first: the join restarts that
 daemon.
 
-## 4. Interview
+## 4. The team's setup file, then the interview
 
-Now ask what they work on. Ask in this order, skip what the checks already
+**Ask first: does your team have an okena setup file?** It is one YAML
+document a teammate exported, with the team's repositories, agent settings,
+task tracker and automations, and no keys. It may be a file they were sent, an
+`https://` URL, or a file in a repository: `gh:<owner>/<repo>/<path>[@ref]` is
+fetched with the box's own `gh` login, so a private repository works once
+`gh auth status` passes.
+
+When there is one, on the box:
+
+```bash
+okena setup apply <file> --dry-run
+```
+
+One line per step, `state<TAB>kind<TAB>title<TAB>detail`. Show the person the
+plan as a short list: what will be cloned and where, which settings change and
+what each replaces, which jobs are added. Say plainly what any job with a
+`command` run would execute later. Get a yes, then:
+
+```bash
+okena setup apply <file>
+```
+
+- `done` needs nothing. Applying twice changes nothing the second time.
+- `blocked` needs the person: the detail says what (`gh auth login` for
+  `{github_login}`, `git config --global user.email` for `{git_email}`, a
+  folder in the way of a clone). Clear it and apply again.
+- `failed` is an error: read the detail, fix the cause, apply again. A clone
+  that is still running after nine minutes is reported this way and goes on
+  in the background.
+- `skipped` is something the file asks for that this box cannot have.
+
+A setup file never holds a key and never signs anything in. After applying,
+the person still enters their own: the tracker's key (Settings → Tasks), the
+Slack bot token, the agent's login. `okena setup status` lists them.
+
+Then interview **only for what is left**: what the file did not cover, what
+ended `blocked` or `skipped`, and what is this person's own (which
+repositories beyond the team's, their notifications, the worktree hook).
+Without a setup file, interview for all of it.
+
+Ask in this order, skip what the checks or the setup file already
 answered, and offer what you found as options (their `gh repo list`, the
 repositories already under the persistent disk, the teams their tracker shows).
 
@@ -289,3 +329,17 @@ enabled = false`, crons). Leave everything they did not ask to move.
 
 Finish with three short lists: what is set up, what the person still has to do
 themselves (logins, keys, a label), and what you left alone and why.
+
+Then offer the next teammate a head start:
+
+```bash
+okena setup export --output okena-setup.yaml
+```
+
+It writes this box's repositories, agent settings, tracker and automations as
+a setup file, with no keys and with what is personal (their email, their
+GitHub login) replaced by placeholders. Have the person read it before they
+share it or commit it to a team repository: a job's prompt may say something
+only they should see. When the team already has a setup file, offer to
+compare instead (`okena setup apply <team file> --dry-run` shows what this box
+has that differs) and let them decide whether the team's file should change.

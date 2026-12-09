@@ -32,13 +32,16 @@ What it does, each step checking first and changing only what is missing:
    a cmd-twr config.
 2. **Gets the daemon running** on the box.
 3. **Connects the clients** the person wants: web, desktop or both.
-4. **Interviews** the person: repositories, the agent and its permission mode,
-   the task tracker and intake, PR loops and auto-approve, schedules, Slack,
-   what a fresh worktree of each repository needs, and which cmd-twr
-   automations okena should take over.
+4. **Asks for the team's [setup file](#setup-file)** and, when there is one,
+   shows its plan and applies it. Then it **interviews** the person only for
+   what is left: repositories, the agent and its permission mode, the task
+   tracker and intake, PR loops and auto-approve, schedules, Slack, what a
+   fresh worktree of each repository needs, and which cmd-twr automations
+   okena should take over.
 5. **Applies** the answers with the `okena` CLI on the box.
 6. **Proves it:** one agent session, one worktree with its setup and hook,
-   `okena automations status`, and `okena setup status` exiting 0.
+   `okena automations status`, and `okena setup status` exiting 0. It offers
+   `okena setup export` at the end, so the next teammate has a setup file.
 
 It never takes an API key or token through the conversation (the person enters
 those in a client's Settings or runs one command themselves), and it does not
@@ -143,6 +146,163 @@ nothing else.
 Azure DevOps, a second connection of one tracker, auto-approve, jobs and the
 rest of `automations` are set from the desktop's Settings or the CLI.
 
+## Setup file
+
+A team's machines have most of their setup in common: the same repositories,
+the same agent and tracker, the same automations. A **setup file** is that
+common part as one YAML document. A team keeps it in a repository or passes it
+around, and a new person applies it and then enters only their own keys.
+
+```bash
+okena setup apply team.yaml --dry-run   # the plan; changes nothing
+okena setup apply team.yaml             # do it
+okena setup export -o team.yaml         # this machine's setup, for the next person
+```
+
+A setup file is data. It holds no key or token, nothing in it runs a command
+when it is applied, and it has no `hooks`: a file with a `hooks` key, a key
+okena does not know, or a key named like a credential (`token`, `secret`,
+`password`, `api_key`) is refused whole. A job under `automations.jobs` may
+still run a command later, as that job, on its trigger; read the plan before
+applying a file from someone else.
+
+### Format
+
+```yaml
+version: 1
+
+# Where clones go. Left out, the machine decides: /data/repos when /data
+# exists and is writable, else ~/repos.
+repos_dir: ~/code
+
+repositories:
+  - url: git@example.com:acme/app.git
+    worktree_setup:              # set on the project; leave it out when the
+      copy: [".env"]             # repository's own okena.yaml carries it
+      ports:
+        - name: web
+          env: PORT
+  - url: https://example.com/acme/handbook.git
+    name: Handbook               # the project's name; default: the folder's
+    dir: handbook-main           # the folder under repos_dir; default: git's
+
+agent:
+  command: claude                # harness.agent_command
+  permission_mode: auto          # harness.agents.claude.permission_mode
+  model: sonnet                  # --model, in harness.agents.<agent>.extra_args
+
+tasks:
+  provider: linear               # a connection of this kind, not signed in
+
+automations:                     # a patch for settings.automations
+  enabled: true
+  intake:
+    enabled: true
+    label_prefix: okena
+    require_assigned_to_me: true
+    projects: { ACME: app }
+    triggers:
+      - name: build
+  auto_approve:
+    enabled: true
+    authors: [bob, carol]
+  loops:
+    enabled: true
+    default_goal: reviewed
+    merge:
+      method: squash
+      reviewers: ["{github_login}"]
+  main_pull:
+    enabled: true
+  slack:
+    dm_user: "{git_email}"
+  jobs:
+    - name: Morning brief
+      project: app
+      trigger: { kind: schedule, cron: "30 8 * * mon-fri", timezone: Europe/Amsterdam }
+      run: { kind: prompt, prompt: "{>morning-brief}" }
+      on_conflict: restart
+```
+
+| Key | Meaning |
+|---|---|
+| `version` | `1`. Required |
+| `repos_dir` | Folder the clones go into; `~` is the home directory of the machine |
+| `repositories[].url` | `https://`, `ssh://`, `user@host:path`, `file://` or an absolute path on the machine (a mirror on its disk). Refused: `http://` and `git://`, a URL with a user, token or password in it, a relative path, and git's remote helpers (`ext::…`), which run a command |
+| `repositories[].name`, `.dir` | The project's name and the checkout's folder name (one name, no `/`) |
+| `repositories[].worktree_setup` | A [worktree setup](worktrees.md#worktree-setup), set on the project |
+| `agent` | `command` is one program without arguments. `permission_mode` is Claude Code's and is skipped for another agent. `model` goes into the agent's `extra_args` as `--model <model>`, for `claude`, `codex` and `copilot` |
+| `tasks.provider` | The tracker the team uses. Applying adds a connection of that kind when there is none; the person signs it in |
+| `automations` | Any key of [`settings.automations`](automations.md). Checked against the settings it would become: a key the settings do not have, or a value they refuse, fails the whole file. `null` is refused |
+
+**Per-person values.** A string under `automations` may carry `{github_login}`
+(from the machine's `gh`), `{git_email}` and `{git_name}` (git's global
+`user.email` and `user.name`). A placeholder the machine has no value for
+blocks that step, with the reason; it is never written to the settings as
+`{…}`. `{{` and `}}` are literal braces. Any other `{name}` is left as written,
+so a job's own `{project}` or `{>partial}` needs no escaping.
+
+### The plan
+
+Applying turns the file into steps, in this order: each repository and its
+worktree setup, the agent settings, the tracker, each `automations` key, each
+job. `--dry-run` computes them and changes nothing.
+
+| State | Meaning |
+|---|---|
+| `todo` | applying will do it (only a dry run ends with these) |
+| `done` | the machine already has it, or applying did it |
+| `blocked` | it cannot be done until the person does what the detail says |
+| `failed` | applying tried and it did not work; the detail is the error |
+| `skipped` | not done and nothing to do about it; the detail says why |
+
+`okena setup apply` prints one `state<TAB>kind<TAB>title<TAB>detail` line per
+step and exits 1 when a step is `failed` or `blocked`; `--json` prints the
+reply, `{"steps": [{"id", "kind", "title", "detail", "state"}]}`. A failed step
+does not stop the ones after it. Applying twice changes nothing the second
+time.
+
+What counts as already there, and how a file meets what the machine has:
+
+- **A repository** is `done` when a project is at its path, or when any project's
+  `origin` is the same repository (`git@example.com:acme/app.git` and
+  `https://example.com/acme/app` are the same). A checkout of it that is
+  already at the path is added as a project instead of cloned. A path that
+  holds something else blocks the step.
+- **A setting** is `done` when it already reads that way. Otherwise the file's
+  value wins and the detail says what it replaces.
+- **Lists** are unioned: `auto_approve.authors` keeps the logins it has and
+  gains the file's. Items with a `name` (intake triggers) are matched by name
+  and the file's fields merged into them.
+- **Jobs** go by `name`: one the machine lacks is added, one of the same name
+  is replaced only when it differs, and a job the file does not mention is
+  never removed.
+
+The file is read on the machine the command runs on and sent to the daemon as
+JSON (`machine_setup_apply`, `{file, dry_run}`). The source is a path, `-` for
+standard input, an `https://` URL (`http://` is refused), or
+`gh:<owner>/<repo>/<path>[@ref]`, which is fetched with the machine's `gh` and
+so reaches a private repository with the login it already has.
+
+One apply is one request, and it waits for its clones: nine minutes for all of
+them together. A clone still running then goes on in the daemon and its step
+ends `failed` saying so; apply again to wait for it.
+
+### Export
+
+`okena setup export` (`machine_setup_export`) writes a setup file from the
+machine: its projects that have an `origin` another machine can clone (not
+worktrees, agent sessions or paths on its own disk) with their own worktree
+setup, the agent settings, the kind of its first task connection, and the
+automations that differ from a new profile's. No credential is read to make
+it. A user or token inside an `https://` origin is dropped, `slack.dm_user`
+becomes `{git_email}`, a value equal to the person's GitHub login or git name
+becomes `{github_login}` or `{git_name}`, their email becomes `{git_email}`
+wherever it appears (their name too, when it is more than one word), and a
+job's project is written by name. Read the file
+before sharing it: a prompt may still say something only its author should
+see.
+
 ## By hand
 
 ### 1. The daemon
@@ -184,6 +344,7 @@ box picked.
 
 | What | How |
 |---|---|
+| Everything the team shares | `okena setup apply <file>` with the team's [setup file](#setup-file); the rows below are what it does not cover, or what to do without one |
 | GitHub | `gh auth login`, `gh auth setup-git`; okena uses `gh`'s login and stores none of its own |
 | Agent CLI | log in once (`claude`), and start it once in each repository to answer its trust question |
 | Repositories | `okena project clone <url> --into <dir>` or `okena project add <path>` |
