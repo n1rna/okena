@@ -109,7 +109,8 @@ impl SetupReport {
 pub enum SecretFetch {
     /// The provider wrote the file.
     Written,
-    /// Nothing was fetched, and that is not an error (the reason).
+    /// Nothing was written, and that is not an error (the reason): the file
+    /// already holds the secret, or nothing here can fetch it.
     NotFetched(String),
     /// The provider tried and failed (the reason).
     Failed(String),
@@ -117,12 +118,13 @@ pub enum SecretFetch {
 
 /// The seam secret-file fetching plugs into. [`apply_files`] calls it once per
 /// `secret_files` entry whose `dest` is valid, with the absolute destination
-/// inside the new worktree; the parent directory may not exist yet.
+/// inside the checkout; the parent directory may not exist yet. The daemon's
+/// provider reads 1Password (`okena-daemon-core/src/secret_files.rs`).
 pub trait SecretFileProvider: Send + Sync {
     fn fetch(&self, secret: &SecretFile, dest: &Path) -> SecretFetch;
 }
 
-/// The provider used while okena has none: fetches nothing.
+/// A provider that fetches nothing, for callers with no secret store.
 pub struct NoSecretProvider;
 
 /// What [`NoSecretProvider`] reports for every secret file.
@@ -132,11 +134,6 @@ impl SecretFileProvider for NoSecretProvider {
     fn fetch(&self, _secret: &SecretFile, _dest: &Path) -> SecretFetch {
         SecretFetch::NotFetched(NO_SECRET_PROVIDER.to_string())
     }
-}
-
-/// The provider a worktree setup is applied with.
-pub fn secret_file_provider() -> Box<dyn SecretFileProvider> {
-    Box::new(NoSecretProvider)
 }
 
 // ── Files ────────────────────────────────────────────────────────────────
@@ -161,7 +158,8 @@ impl FileOp {
 /// Apply the file part of `setup`: bring `copy` / `symlink` / `hardlink` paths
 /// over from `main_root` to the same relative path under `worktree_root`, then
 /// hand each secret file to `secrets`. A missing source is skipped, an existing
-/// destination is left alone, so a second run changes nothing.
+/// destination is left alone, so a second run changes nothing; what happens to
+/// an existing secret file is the provider's to decide.
 pub fn apply_files(
     setup: &WorktreeSetup,
     main_root: &Path,
@@ -713,8 +711,7 @@ mod tests {
             secret_files: vec![secret("apps/api/.env"), secret("../.env")],
             ..Default::default()
         };
-        let provider = secret_file_provider();
-        let report = apply_files(&setup, &r.main, &r.worktree, provider.as_ref());
+        let report = apply_files(&setup, &r.main, &r.worktree, &NoSecretProvider);
         assert_eq!(
             states(&report),
             vec![

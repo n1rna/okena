@@ -56,6 +56,7 @@ pub mod usage_poll;
 pub mod workspace_cx;
 pub mod worktree_close_watchdog;
 pub mod worktree_discovery;
+pub mod secret_files;
 mod worktree_setup;
 pub mod worktree_stale_sweep;
 

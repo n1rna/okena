@@ -91,6 +91,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         }
         // The setup checklist waits on `gh auth status`, which asks GitHub.
         ActionRequest::MachineSetupStatus => ActionClientKind::LongMutation,
+        // Each secret file is a call to 1Password, up to 15 s.
+        ActionRequest::WorktreeSetupSyncSecrets { .. } => ActionClientKind::LongMutation,
         // Drafting in the Library — a spec change, a knowledge entry — creates
         // a project, which runs the user's project-creation hooks, and
         // launches an agent. Hooks are arbitrary shell with no bound, so the

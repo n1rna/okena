@@ -3118,6 +3118,23 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
+            // Fetching secret files waits on 1Password once per file, so it
+            // runs off the loop.
+            RemoteCommand::Action(ActionRequest::WorktreeSetupSyncSecrets { project_id }) => {
+                let workspace = workspace.clone();
+                let secrets = settings.lock().secrets.clone();
+                runtime.spawn(async move {
+                    let result =
+                        crate::worktree_setup::sync_secrets(&workspace, &project_id, secrets).await;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // A handover runs git and HTTP for a while, and its last step
             // comes back through this loop, so it is awaited off it.
             RemoteCommand::Action(
@@ -3585,7 +3602,19 @@ pub async fn daemon_command_loop(
                             &mut cx,
                         );
                         match result {
-                            Ok(value) => CommandResult::Ok(Some(value)),
+                            Ok(value) => {
+                                // The new setup's secret files, into the main
+                                // checkout, when there is a token to fetch
+                                // them with. Off the loop; the reply does
+                                // not wait for it.
+                                runtime.spawn(crate::worktree_setup::sync_secrets_after_set(
+                                    workspace.clone(),
+                                    project_id,
+                                    settings.lock().secrets.clone(),
+                                    hook_monitor.clone(),
+                                ));
+                                CommandResult::Ok(Some(value))
+                            }
                             Err(error) => CommandResult::Err(error),
                         }
                     }
@@ -4588,11 +4617,13 @@ pub async fn daemon_command_loop(
                                                 let main_root = git_root.clone();
                                                 let worktree_root =
                                                     std::path::PathBuf::from(&worktree_path);
+                                                let secrets = app_settings.secrets.clone();
                                                 tokio::task::spawn_blocking(move || {
-                                                    crate::worktree_setup::apply_files_blocking(
+                                                    crate::worktree_setup::apply_files_with_system_secrets(
                                                         &project_setup,
                                                         &main_root,
                                                         &worktree_root,
+                                                        &secrets,
                                                     )
                                                 })
                                                 .await
@@ -12401,6 +12432,27 @@ worktree_setup:
                 assert_eq!(setup["effective"]["hardlink"], serde_json::json!(["mine.bin"]));
                 assert_eq!(setup["ports"][0]["port"], second_port);
                 assert_eq!(setup["worktrees"].as_array().expect("worktrees").len(), 2);
+
+                // Syncing secrets answers for the parent's main checkout. No
+                // token is set here, so the file is reported, not fetched.
+                let sync = RemoteCommand::Action(ActionRequest::WorktreeSetupSyncSecrets {
+                    project_id: second_id.clone(),
+                });
+                let CommandResult::Ok(Some(synced)) = request(&bridge_tx, sync, "sync").await
+                else {
+                    panic!("expected the sync report");
+                };
+                assert_eq!(synced["project_id"], "p1");
+                assert_eq!(synced["items"].as_array().expect("items").len(), 1);
+                assert_eq!(synced["items"][0]["target"], ".env.secret");
+                assert_eq!(synced["items"][0]["state"], "skipped");
+                assert!(
+                    synced["items"][0]["detail"]
+                        .as_str()
+                        .expect("detail")
+                        .contains("no 1Password service-account token")
+                );
+                assert!(!repo.0.join(".env.secret").exists());
 
                 for id in [&first_id, &second_id] {
                     let ws = workspace.lock();

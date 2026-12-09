@@ -11,7 +11,11 @@ use super::slack;
 
 /// The secrets Settings may write. A closed set, so a typo is refused rather
 /// than kept in a file nothing reads.
-pub const SECRET_NAMES: &[&str] = &["slack_bot_token"];
+pub const SECRET_NAMES: &[&str] = &["slack_bot_token", ONEPASSWORD_TOKEN];
+
+/// The 1Password service-account token secret files are fetched with
+/// (`crate::secret_files`).
+pub const ONEPASSWORD_TOKEN: &str = "onepassword_token";
 
 /// Write `name`, or remove it when `value` is empty. Replies with which
 /// secrets are set, never their values.
@@ -33,6 +37,18 @@ pub fn set_secret(name: &str, value: &str) -> Result<Value, String> {
         &serde_json::to_vec_pretty(&Value::Object(secrets)).map_err(|e| e.to_string())?,
     )?;
     Ok(json!({ "secrets": secrets_set() }))
+}
+
+/// The value of the secret `name`, when it is set. For the daemon's own use:
+/// never put it in a reply, a log line or an argument list.
+pub fn secret(name: &str) -> Option<String> {
+    let profile = okena_core::profiles::try_current()?;
+    read(&profile.root.join(slack::SECRETS_FILE))
+        .get(name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 /// Which secrets have a value.
