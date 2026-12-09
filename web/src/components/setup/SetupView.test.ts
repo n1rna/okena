@@ -130,13 +130,22 @@ describe("SetupView", () => {
     expect(html).toContain('<option value="widgets"');
   });
 
-  test("the cmd-twr row is text only", () => {
+  test("the cmd-twr row offers a preview of the import, and the import only after it", () => {
     const html = card(
       render([row("cmd_twr", "todo", "3 project files in /data/.config/cmd-twr", "okena import cmd-twr --dry-run")]),
       "cmd_twr",
     );
     expect(html).toContain("okena import cmd-twr --dry-run");
-    expect(html).not.toContain("<button");
+    expect(html).toContain(">Preview import<");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Import</);
+    expect(html).not.toContain("Switch these off in cmd-twr");
+  });
+
+  test("the header opens the setup file panel, which starts closed and empty", () => {
+    const html = render([row("github", "done")]);
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>Setup file</);
+    expect(html).not.toContain('data-testid="setup-file-panel"');
+    expect(html).not.toContain("<textarea");
   });
 
   test("a row this client does not know shows its detail and hint", () => {

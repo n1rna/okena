@@ -689,7 +689,36 @@ export type ActionRequest =
   | { action: "tasks_connect_api_key"; provider: string; api_key: string; organization_url?: string }
   /** An empty `value` removes the secret. Replies which secrets are set, never their values. */
   | { action: "automations_set_secret"; name: "slack_bot_token" | "onepassword_token"; value: string }
-  | { action: "automations_integrations" };
+  | { action: "automations_integrations" }
+  // Setup file and import (docs/reference/devbox.md § Setup file). Both reply a `SetupPlan`.
+  /** `file` is a setup file as JSON. One long request: it answers when every step ended. */
+  | { action: "machine_setup_apply"; file: JsonValue; dry_run: boolean }
+  /** Replies this machine's setup as a setup file (JSON). */
+  | { action: "machine_setup_export" }
+  /** `disable_source` also switches off in the source what okena took over. */
+  | { action: "machine_import"; source: "cmd-twr"; dry_run: boolean; disable_source: boolean };
+
+// ── Setup plan (okena-core setup_file.rs) ──────────────────────────────────
+
+// serde(rename_all = "snake_case")
+export type SetupStepState = "todo" | "done" | "blocked" | "failed" | "skipped";
+
+/** One step of applying a setup file or of an import. */
+export interface SetupStep {
+  /** Stable within a plan. */
+  id: string;
+  /** What sort of step it is. A newer daemon may send kinds this client has not seen. */
+  kind: string;
+  title: string;
+  /** What it does, what it replaces, or why it cannot be done. */
+  detail?: string;
+  state: SetupStepState;
+}
+
+/** The reply of `machine_setup_apply` and `machine_import`: the steps in the order they run. */
+export interface SetupPlan {
+  steps: SetupStep[];
+}
 
 // ── Setup checklist (okena-core setup.rs) ──────────────────────────────────
 

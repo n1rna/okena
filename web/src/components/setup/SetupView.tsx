@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
+import { useReducer, type ReactNode } from "react";
 import type { ApiProject, SetupRow, SetupState, SetupStatus } from "../../api/types";
 import type { Post, SetupSettings } from "../../utils/setup";
 import { blockingCount, blocks } from "../../utils/setup";
+import { CLOSED_FILE_PANEL, filePanelReducer } from "../../utils/setupFile";
 import { SMALL_BUTTON_CLASS } from "../agents/agentStyles";
+import { SetupFileButton, SetupFilePanel } from "./SetupFile";
 import {
   AutomationsAction,
   CmdTwrAction,
@@ -68,6 +70,8 @@ export interface SetupViewProps extends SetupContext {
 export function SetupView(props: SetupViewProps) {
   const { status, error, refreshing, dismissed } = props;
   const left = blockingCount(status);
+  // The setup file panel's text and plan live here and are dropped when it closes.
+  const [file, dispatchFile] = useReducer(filePanelReducer, CLOSED_FILE_PANEL);
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--ok-panel)]" data-testid="setup-page">
       <header className="project-header flex flex-shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
@@ -81,7 +85,7 @@ export function SetupView(props: SetupViewProps) {
                 : `${left} left to do`}
           </div>
         </div>
-        <SetupFileSlot />
+        <SetupFileButton open={file.open} onToggle={() => dispatchFile({ type: file.open ? "close" : "open" })} />
         <button className={SMALL_BUTTON_CLASS} disabled={refreshing} onClick={props.onRefresh}>
           {refreshing ? "Checking…" : "Refresh"}
         </button>
@@ -102,6 +106,7 @@ export function SetupView(props: SetupViewProps) {
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[820px] flex-col gap-2 p-3">
+          <SetupFilePanel state={file} dispatch={dispatchFile} post={props.post} onChanged={props.onChanged} />
           {error && (
             <div className="rounded-[3px] border border-[var(--ok-red)]/60 px-3 py-2 text-[12px] text-[var(--ok-red)]">
               The checklist could not be read: {error}
@@ -222,21 +227,11 @@ function RowAction({ row, context }: { row: SetupRow; context: SetupContext }) {
     case "cmd_twr":
       return (
         <Controls row={row}>
-          <CmdTwrAction row={row} context={context} />
+          <CmdTwrAction context={context} />
         </Controls>
       );
     default:
       // A row from a newer daemon: its detail and hint are all there is.
       return null;
   }
-}
-
-/**
- * Where "Apply a setup file" goes: a control in the page's header that sends
- * a team's setup file to the daemon (`machine_setup_apply`) and one that saves
- * this machine's (`machine_setup_export`). Those actions are not in the daemon
- * yet, so this renders nothing.
- */
-export function SetupFileSlot() {
-  return null;
 }
