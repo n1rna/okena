@@ -452,6 +452,10 @@ pub fn fetch_pr_by_number_with_head(repo_path: &Path, number: u32) -> (PrFetch, 
 /// Every open pull request of a repository, drafts included, a page at a time:
 /// each with its head commit's checks and, when the repo serves them, its
 /// readiness. Checks share [`PR_CHECKS_QUERY`]'s selection.
+///
+/// It asks everything [`PR_LOOKUP_QUERY`] and [`PR_CHECKS_QUERY`] ask about one
+/// PR, plus the repository its head lives in, so the poller can read a
+/// checkout's own PR and checks off the list instead of asking for them.
 const OPEN_PRS_QUERY: &str = r#"
 query OpenPullRequests($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {
@@ -464,6 +468,9 @@ query OpenPullRequests($owner: String!, $repo: String!, $after: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         url state isDraft number title baseRefName headRefName
+        headRepositoryOwner { login }
+        headRepository { name }
+        mergeQueueEntry { position state estimatedTimeToMerge }
         author { login }
         commits(last: 1) {
           nodes {
@@ -506,6 +513,8 @@ struct OpenPrNode {
     pr: PrNode,
     title: String,
     author: Option<HeadOwner>,
+    head_repository_owner: Option<HeadOwner>,
+    head_repository: Option<HeadRepository>,
     commits: Option<RollupCommits>,
 }
 
@@ -572,9 +581,17 @@ fn open_pr_of(node: OpenPrNode, readiness_withheld: bool) -> Option<OpenPrRead> 
         pr,
         title,
         author,
+        head_repository_owner,
+        head_repository,
         commits,
     } = node;
     let head = pr.head_ref_name.clone().unwrap_or_default();
+    let head_repo = match (head_repository_owner, head_repository) {
+        (Some(owner), Some(repo)) if !owner.login.is_empty() && !repo.name.is_empty() => {
+            Some(format!("{}/{}", owner.login, repo.name))
+        }
+        _ => None,
+    };
     let checks = commits
         .and_then(|commits| commits.nodes.into_iter().next())
         .and_then(|node| node.commit)
@@ -595,6 +612,7 @@ fn open_pr_of(node: OpenPrNode, readiness_withheld: bool) -> Option<OpenPrRead> 
                 .map(|author| author.login)
                 .filter(|login| !login.is_empty()),
             head,
+            head_repo,
             ci: None,
         },
         contexts: checks.nodes,
@@ -1165,6 +1183,24 @@ fn fetch_pr_checks(path: &Path, pr_number: u32, sha: Option<String>) -> CiFetch 
         },
         Err(ApiError::RateLimited) => CiFetch::RateLimited,
         Err(ApiError::Failed | ApiError::NotFound) => failed(),
+    }
+}
+
+/// One PR's checks by number, in the base repository of the checkout at
+/// `repo_path`: what a repository list's entry leaves out. `Err` when GitHub
+/// gave no answer.
+pub fn fetch_pr_checks_by_number(
+    repo_path: &Path,
+    number: u32,
+) -> Result<Option<crate::CiCheckSummary>, String> {
+    let Some((mut client, repo)) = github_client(repo_path) else {
+        return Err("No GitHub remote or token for this project".to_string());
+    };
+    match pr_check_contexts(&mut client, &repo, number, None) {
+        Ok(contexts) => Ok(summarize_checks(aggregate_checks(contexts))),
+        Err(ApiError::RateLimited) => Err("GitHub API rate limit reached".to_string()),
+        Err(ApiError::NotFound) => Ok(None),
+        Err(ApiError::Failed) => Err("GitHub did not answer".to_string()),
     }
 }
 
@@ -2702,6 +2738,47 @@ mod tests {
     fn list(repo_owner: &str) -> super::RepoPrsFetch {
         let mut client = super::GithubClient::with_token("github.com", "tok");
         super::open_pull_requests(&mut client, &repo(repo_owner, "r"))
+    }
+
+    #[test]
+    fn a_listed_pr_says_where_its_head_lives_and_its_place_in_the_merge_queue() {
+        let _guard = crate::repository::github::tests::mock_guard();
+        let (_mock, _asked) = answer(|_, _| {
+            let page = prs_page(
+                vec![
+                    listed_pr(
+                        2,
+                        serde_json::json!({
+                            "headRepositoryOwner": { "login": "Someone" },
+                            "headRepository": { "name": "r" },
+                        }),
+                    ),
+                    listed_pr(
+                        1,
+                        serde_json::json!({
+                            "headRepositoryOwner": { "login": "o" },
+                            "headRepository": { "name": "r" },
+                            "mergeQueueEntry": { "position": 2, "state": "QUEUED",
+                                "estimatedTimeToMerge": 90 },
+                        }),
+                    ),
+                    // A fork since deleted.
+                    listed_pr(0, serde_json::json!({ "headRepository": null })),
+                ],
+                None,
+            );
+            (200, page)
+        });
+        let super::RepoPrsFetch::Fetched(Some(prs)) = list("o") else {
+            panic!("expected a list");
+        };
+        assert_eq!(prs[0].head_repo.as_deref(), Some("Someone/r"));
+        assert_eq!(prs[1].head_repo.as_deref(), Some("o/r"));
+        assert_eq!(prs[2].head_repo, None);
+        let queued = prs[1].pr.merge_queue.as_ref().expect("queued");
+        assert_eq!(queued.position, 2);
+        assert_eq!(queued.estimated_secs, Some(90));
+        assert!(prs[0].pr.merge_queue.is_none());
     }
 
     #[test]
