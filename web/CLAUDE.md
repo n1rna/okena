@@ -31,6 +31,11 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
 - **Tests:** `bun run test` (bun's runner, `src/**/*.test.ts`, kept out of `tsc -b`)
 - **REST API:** `/v1/pair`, `/v1/state`, `/v1/actions`, `/v1/refresh`, `/v1/usage` (+ `/v1/usage/refresh`), `/v1/claude/terminals/*` (Claude chat, see `docs/reference/claude-remote.md`)
 - **WebSocket** (`/v1/stream`): binary frame protocol for PTY I/O, JSON for control messages, auto-reconnect with exponential backoff
+- **Git status:** pushed on the stream, not refetched with the state. Once per connection, after
+  a state that says `supports_git_status_deltas`, `App.tsx` sends `set_git_status_deltas`; the
+  daemon answers with a whole `git_status_changed` map and then `git_status_delta`s, which the
+  store merges into `gitStatuses` (`apply_git_status_delta`). A daemon without the flag keeps
+  sending whole maps. See `docs/reference/remote.md` § Git status.
 - **Layout:** recursive tree of splits/tabs/terminals, mirroring desktop's `LayoutNode`
 - **Spaces:** the daemon sends `spaces` / `active_space` and a `space_id` on every project and
   folder; `utils/sidebar.ts` lists only the active space's and `components/SpaceSelector.tsx`

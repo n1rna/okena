@@ -145,6 +145,7 @@ function withGitStatuses(
 export type AppAction =
   | { type: "set_workspace"; workspace: StateResponse }
   | { type: "set_git_statuses"; statuses: Record<string, ApiGitStatus> }
+  | { type: "apply_git_status_delta"; changed: Record<string, ApiGitStatus>; removed: string[] }
   /** `auto`: the app picked it on load, nobody clicked; the Setup page stays open. */
   | { type: "select_project"; projectId: string; auto?: boolean }
   | { type: "select_terminal"; terminalId: string | null }
@@ -187,6 +188,22 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           ? withGitStatuses(state.workspace, action.statuses, false)
           : null,
       };
+    case "apply_git_status_delta": {
+      // What changed since the last git status message of this connection.
+      // The daemon sends a whole map before any delta, so without one there
+      // is nothing to build on and the delta is dropped: the next state
+      // fetch or whole map brings the statuses.
+      if (!state.gitStatuses) return state;
+      const statuses = { ...state.gitStatuses, ...action.changed };
+      for (const id of action.removed) delete statuses[id];
+      return {
+        ...state,
+        gitStatuses: statuses,
+        workspace: state.workspace
+          ? withGitStatuses(state.workspace, statuses, false)
+          : null,
+      };
+    }
     case "select_project":
       return {
         ...state,

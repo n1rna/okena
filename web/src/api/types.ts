@@ -10,6 +10,8 @@ export interface HealthResponse {
 
 export interface StateResponse {
   state_version: number;
+  /** The daemon sends git status as deltas to a stream that asks. */
+  supports_git_status_deltas?: boolean;
   projects: ApiProject[];
   focused_project_id: string | null;
   fullscreen_terminal: ApiFullscreen | null;
@@ -856,6 +858,12 @@ export type WsInbound =
   | { type: "send_text"; terminal_id: string; text: string }
   | { type: "send_special_key"; terminal_id: string; key: SpecialKey }
   | { type: "resize"; terminal_id: string; cols: number; rows: number }
+  /**
+   * Take git status as deltas: answered with a whole `git_status_changed`
+   * map, then `git_status_delta`. Only sent to a daemon whose state says
+   * `supports_git_status_deltas`.
+   */
+  | { type: "set_git_status_deltas"; enabled: boolean }
   | { type: "ping" };
 
 // serde(tag = "type", rename_all = "snake_case")
@@ -868,6 +876,8 @@ export type WsOutbound =
   | { type: "pong" }
   | { type: "error"; error: string }
   | { type: "git_status_changed"; projects: Record<string, ApiGitStatus> }
+  /** What changed since the last git status message; empty parts are left out. */
+  | { type: "git_status_delta"; changed?: Record<string, ApiGitStatus>; removed?: string[] }
   | { type: "toast"; id: string; level: string; message: string; detail?: string | null; ttl_ms: number; actions?: ApiToastAction[] }
   | { type: "terminal_resized"; terminal_id: string; cols: number; rows: number; server_owns?: boolean };
 

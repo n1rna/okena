@@ -21,6 +21,7 @@ export function App() {
   // One fetch at a time. Agents change state many times a second and a
   // snapshot is large, so changes that arrive during a fetch are answered by
   // a single fetch after it instead of one each.
+  const gitDeltasAsked = useRef(false);
   const fetching = useRef(false);
   const fetchAgain = useRef(false);
   const selectedProjectIdRef = useRef(state.selectedProjectId);
@@ -37,6 +38,11 @@ export function App() {
         fetchAgain.current = false;
         const ws = await getState();
         dispatch({ type: "set_workspace", workspace: ws });
+        // Once per connection, and only of a daemon that sends them.
+        if (ws.supports_git_status_deltas && !gitDeltasAsked.current) {
+          gitDeltasAsked.current = true;
+          wsRef.current.requestGitStatusDeltas();
+        }
         // Auto-select focused project or first project
         if (!selectedProjectIdRef.current) {
           const projectId = ws.focused_project_id ?? ws.projects[0]?.id ?? null;
@@ -59,9 +65,13 @@ export function App() {
         case "subscribed":
           dispatch({ type: "set_stream_mappings", mappings: msg.mappings });
           break;
-        case "state_changed":
-        // Nothing is replayed after a reconnect, so what changed meanwhile has to be fetched.
         case "auth_ok":
+          // A new connection: git status deltas have to be asked for again.
+          gitDeltasAsked.current = false;
+          fetchState();
+          break;
+        case "state_changed":
+          // Nothing is replayed after a reconnect, so what changed meanwhile has to be fetched.
           fetchState();
           break;
         case "toast":
@@ -72,6 +82,13 @@ export function App() {
           break;
         case "git_status_changed":
           dispatch({ type: "set_git_statuses", statuses: msg.projects });
+          break;
+        case "git_status_delta":
+          dispatch({
+            type: "apply_git_status_delta",
+            changed: msg.changed ?? {},
+            removed: msg.removed ?? [],
+          });
           break;
         case "auth_failed":
           clearToken();
