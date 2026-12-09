@@ -93,6 +93,12 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::MachineSetupStatus => ActionClientKind::LongMutation,
         // Each secret file is a call to 1Password, up to 15 s.
         ActionRequest::WorktreeSetupSyncSecrets { .. } => ActionClientKind::LongMutation,
+        // Applying a setup file waits for its clones (the daemon stops
+        // waiting after nine minutes); a dry run and an export run `gh` and
+        // `git` like the checklist.
+        ActionRequest::MachineSetupApply { .. } | ActionRequest::MachineSetupExport => {
+            ActionClientKind::LongMutation
+        }
         // Drafting in the Library — a spec change, a knowledge entry — creates
         // a project, which runs the user's project-creation hooks, and
         // launches an agent. Hooks are arbitrary shell with no bound, so the

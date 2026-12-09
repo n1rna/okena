@@ -227,7 +227,7 @@ pub(super) async fn handle(
 
 /// Whether a project at `path` is one the person added. A new profile starts
 /// with a project at the home directory, which is no repository to work in.
-fn counts_as_project(path: &str, home: Option<&Path>) -> bool {
+pub(super) fn counts_as_project(path: &str, home: Option<&Path>) -> bool {
     home.is_none_or(|home| Path::new(path) != home)
 }
 
@@ -320,7 +320,7 @@ fn github(runner: &dyn Runner) -> SetupRow {
 
 /// The account in `gh auth status` output: `Logged in to github.com account
 /// alice (keyring)`, or `… as alice (…)` from an older gh.
-fn gh_login(text: &str) -> Option<String> {
+pub(super) fn gh_login(text: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let rest = line.split_once("Logged in to ")?.1;
         let after = rest

@@ -3279,6 +3279,22 @@ pub enum ActionRequest {
     /// Replies a [`crate::setup::SetupStatus`]: `{rows: [{id, title, state,
     /// detail, hint}]}`. See `docs/reference/devbox.md` § Setup checklist.
     MachineSetupStatus,
+    /// Apply a setup file to this machine, or with `dry_run` only say what
+    /// applying would do. `file` is a [`crate::setup_file::SetupFile`] as
+    /// JSON. Replies a [`crate::setup_file::SetupPlan`]: `{steps: [{id, kind,
+    /// title, detail, state}]}`, in the order the steps run. One request: it
+    /// answers when every step ended, so a clone is waited for. See
+    /// `docs/reference/devbox.md` § Setup file.
+    MachineSetupApply {
+        file: serde_json::Value,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
+    /// This machine's setup as a setup file: its repositories, the agent
+    /// settings, the task tracker's kind and the automations, with what is
+    /// personal replaced by a placeholder. Replies the
+    /// [`crate::setup_file::SetupFile`].
+    MachineSetupExport,
 
     // ── Worktree setup (handled by the daemon) ──────────────────────────
     /// What a new worktree of this project's repository is set up with.
