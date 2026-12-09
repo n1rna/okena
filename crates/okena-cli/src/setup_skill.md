@@ -1,0 +1,216 @@
+---
+name: setup-okena
+description: Set up Okena on a devbox or other always-on Linux box and the person's work environment on it, through an interview - the daemon, the web and desktop clients, GitHub and agent logins, repositories, the task tracker, automations and per-repository worktree setup. Use when someone says "set up okena", "get me started with okena", "move me to okena", "connect my devbox", or runs /setup-okena.
+---
+
+# Set up Okena
+
+Okena runs as a daemon on a box that stays on (a devbox) and as clients that
+only show it: the web client, the desktop app, the phone. Agents, worktrees,
+schedules and the task intake live in the daemon, so they keep going while the
+laptop sleeps. Your job is to get this person from wherever they are to a
+working setup, and to leave nothing half done without saying so.
+
+How to work:
+
+- **Check before you change.** Every step starts with a check; do only what is
+  missing. Running this skill twice must change nothing the second time.
+- **Ask, do not guess.** Use the question tool for the interview (step 4), a
+  few questions at a time, with what you found as the options. Never invent a
+  repository, a team key or a colleague's GitHub login.
+- **Secrets stay out of the conversation.** Never ask the person to paste an
+  API key or token to you. They enter it in the web or desktop client's
+  Settings, or run the one command you give them in their own shell.
+- **Never restart a running daemon without asking.** The tmux session
+  `okena-daemon` may be holding live agent sessions.
+- Run `okena <command> --help` when a flag is in doubt, and `okena skill show`
+  for the CLI reference.
+
+## 1. Where are you?
+
+Find out which of these you are in. They decide how every later command runs.
+
+| You are | How to tell | Commands for the box run |
+|---|---|---|
+| **On the box** | Linux, and `command -v okena-daemon` or `okena health` answers | directly |
+| **On the laptop** | macOS or a desktop, the box is elsewhere | as `ssh <destination> '<command>'` |
+
+On the laptop, ask for the box's SSH destination. A cmd-twr devbox is
+`root@devbox-<name>-code` over Tailscale SSH. The desktop's CLI on macOS is
+`/Applications/Okena.app/Contents/MacOS/okena` when `okena` is not on `PATH`.
+
+Then read the box: `uname -sm`, `okena-daemon --version`, `okena health --port`,
+`gh auth status`, `git config --global user.name`, whether `claude` (or the
+agent CLI they use) is installed and logged in, which directory is the
+persistent disk (`/data` on a cmd-twr devbox, else `$HOME`), and whether
+`/data/.config/cmd-twr` exists. Tell the person what you found in a short list.
+
+## 2. The daemon runs on the box
+
+`okena health --port` printing a port means it runs. Skip to step 3.
+
+Otherwise:
+
+- **A cmd-twr devbox** (the image ships `okena-daemon` and `okena` in
+  `/usr/local/bin`): opt in once, then start it the way the image does on boot.
+  ```bash
+  mkdir -p /data/.config/okena /data/okena
+  tmux new-session -d -s okena-daemon \
+    "OKENA_REMOTE_PORT=44100 exec okena-daemon >>/data/okena/daemon.log 2>&1"
+  ```
+  From then on the container starts it on every boot. If `okena-daemon` is
+  missing, the box runs an old image: the person updates the devbox first.
+- **Any other Linux box:** run the join from the laptop (step 3, desktop). It
+  installs the daemon into `~/.okena`, starts it and pairs.
+
+Check again with `okena health --port`, and read the end of the log if it does
+not answer.
+
+## 3. The clients reach it
+
+Ask which clients they want. Most people want both.
+
+- **Web**, nothing to install:
+  - On a cmd-twr devbox, the **okena** button at the foot of cmd-twr's sidebar
+    opens the web client already paired.
+  - Anywhere else: run `okena pair` on the box and give them
+    `http://<host>:<port>/#pair=<code>`. The code is single use and lasts a
+    minute, so make it when they are ready to click. Use a host name their
+    browser resolves and reaches over plain http (on a tailnet the short
+    MagicDNS name, never the `*.ts.net` one, which browsers force to https).
+- **Desktop:** they install it from the releases page of the repository their
+  team builds okena from, then join the box:
+  - In the app: sidebar → REMOTE → **Add Connection** → **Add machine over
+    SSH…**; destination as above; reach **Directly (tailnet)** for a box on a
+    tailnet, else **SSH tunnel**.
+  - Or from a laptop shell: `okena machine join <destination> --direct`
+    (drop `--direct` for a tunnel). On a box that already runs the daemon this
+    builds nothing and only pairs.
+  - `okena machine ls` shows it. A machine joined from the CLI appears in the
+    desktop when it next starts.
+
+Do not run a join against a box whose daemon runs from an install under
+`~/.okena` at another version without asking first: the join restarts that
+daemon.
+
+## 4. Interview
+
+Now ask what they work on. Ask in this order, skip what the checks already
+answered, and offer what you found as options (their `gh repo list`, the
+repositories already under the persistent disk, the teams their tracker shows).
+
+1. **Repositories.** Which repositories do they work on here? Where should
+   clones go (default `<persistent disk>/repos`)?
+2. **Agent.** Which agent CLI (`claude` by default), and how much may it do
+   unattended? The permission mode is `manual`, `acceptEdits`, `auto`, `plan`,
+   `dontAsk` or `bypassPermissions`. For a box that runs agents with nobody
+   watching, `auto` keeps runs from stalling on a prompt; say that, and let them
+   choose.
+3. **Tasks.** Do they use Linear (or another tracker okena connects to)?
+   Should tickets start agents by themselves when labelled (the intake)? Which
+   team goes to which repository? Only tickets assigned to them?
+4. **Pull requests.** Should a session's PR be looped until reviewed or
+   merged? Who reviews? Should PRs from named colleagues be approved
+   automatically once their checks pass?
+5. **Schedules.** Anything that should run on a clock or after CI: a morning
+   brief, a diagnosis of failed runs on `main`, a QA pass after a release?
+6. **Notifications.** Slack, as a DM to them or to a channel? Which events?
+7. **Per-repository setup.** What does a fresh worktree of each repository need
+   before an agent can work in it: dependencies, env files copied from the main
+   checkout, ports? Which dev servers should okena run as services? Read the
+   repository's README and `CLAUDE.md` first, and propose an answer.
+8. **Moving from cmd-twr** (only when `/data/.config/cmd-twr` exists). Which of
+   its automations do they want okena to take over? Whatever okena takes over
+   must be switched off there, or both will act on the same ticket or PR.
+
+Read back what you are going to do as one short list and get a yes before
+step 5.
+
+## 5. Apply
+
+On the box, in this order. Each item names its check.
+
+**Logins.** `gh auth status`; else `gh auth login` and `gh auth setup-git`.
+`git config --global user.name` and `user.email`. The agent CLI: start it and
+let the person finish the login in their browser. A login needs the person;
+tell them exactly what to open, then wait.
+
+**Repositories.** `okena ls` shows the projects there are. For each missing
+one: `okena project clone <url> --into <dir>`, or `okena project add <path>`
+for a checkout that exists. Start the agent once in each repository so its
+"trust this folder" question is answered now, not in the first unattended run.
+
+**Agent.**
+```bash
+okena settings set harness.agent_command claude
+okena settings set harness.agents.claude.permission_mode auto
+```
+
+**Tasks.** The person connects the tracker in Settings → Tasks of a client
+connected to the box, where the key is checked and stored on the box. From a
+shell they can run this themselves instead, never through you:
+```bash
+okena action '{"action":"tasks_connect_api_key","provider":"linear","api_key":"<key>"}'
+```
+`okena action '{"action":"task_connections"}'` lists the connections.
+
+**Automations.** Everything is under `automations` in the box's settings;
+`okena settings show automations` reads it and `okena settings schema` lists
+every key. Set a whole object at a time and keep what is already there: arrays
+are replaced, so write `automations.jobs` as the full list.
+```bash
+okena settings set automations.enabled true
+okena settings set automations.intake '{"enabled":true,"label_prefix":"okena","projects":{"<TEAM>":"<project>"},"require_assigned_to_me":true,"triggers":[{"name":"build"}]}'
+okena settings set automations.auto_approve '{"enabled":true,"authors":["<login>"]}'
+okena settings set automations.loops '{"enabled":true,"default_goal":"reviewed","merge":{"method":"squash","reviewers":["<login>"]}}'
+okena settings set automations.main_pull '{"enabled":true}'
+okena settings set automations.slack '{"dm_user":"<email>"}'
+okena settings set automations.jobs '[{"name":"Morning brief","project":"<project>","trigger":{"kind":"schedule","cron":"30 8 * * mon-fri","timezone":"<IANA zone>"},"run":{"kind":"prompt","prompt":"<what to do>"},"on_conflict":"restart"}]'
+```
+A job's trigger is `schedule`, `github_runs` or `manual`; its run is a
+`prompt`, a `skill` or a `command`. The intake needs its trigger label
+(`okena:build`) to exist in the tracker: ask before creating a label in a
+shared workspace. The Slack bot token is a secret: the person sets it in
+Settings → Automations, or runs
+`okena action '{"action":"automations_set_secret","name":"slack_bot_token","value":"<token>"}'`
+themselves.
+
+Prove each with its dry run before leaving it on:
+`okena automations intake --dry-run`, `okena automations approve --dry-run`,
+`okena automations status`, and
+`okena action '{"action":"automations_integrations"}'` for whether GitHub, the
+tracker and Slack answer.
+
+**Per-repository setup.** A worktree gets what it needs from a hook that runs
+after okena creates it, with `OKENA_PROJECT_PATH` (the worktree) and
+`OKENA_BRANCH` in its environment; the main checkout is the parent of
+`git rev-parse --path-format=absolute --git-common-dir`. Write a script under the box's
+okena config directory (`<config>/<repo>/on-worktree-create.sh`), make it safe
+to run twice, run it once by hand on a scratch worktree
+(`okena worktree add <project> <branch> --new-branch --wait`), then set it:
+```bash
+okena settings set hooks.on_worktree_create '<path to the script>'
+```
+That is the global hook: with more than one repository, have the script
+branch on the repository, or set the hook per project in the project's
+settings. Dev servers go in an `okena.yaml` at the repository root
+(`services:` with `name`, `command`, `cwd`, `env`, `auto_start`); keep it out
+of git with `.git/info/exclude` unless the team wants it committed. Give each
+worktree its own ports (an offset from the branch name works) inside a range
+the person can reach from their laptop.
+
+**cmd-twr.** For each automation okena now owns: back up
+`/data/.config/cmd-twr` first, then switch the cmd-twr one off in its
+Settings (auto-approve, Linear intake) and its project file (`[loops]
+enabled = false`, crons). Leave everything they did not ask to move.
+
+## 6. Prove it and hand over
+
+1. Start one agent session from a client on a small real question in one of
+   the repositories, and see it answer.
+2. Create one worktree and see the hook's result in it.
+3. `okena automations status` shows every job with a next run and no config
+   problem.
+
+Finish with three short lists: what is set up, what the person still has to do
+themselves (logins, keys, a label), and what you left alone and why.

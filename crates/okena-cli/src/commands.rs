@@ -5,6 +5,8 @@ use okena_remote_server::auth::{generate_pairing_code, pair_code_path};
 
 /// The agent skill, embedded so `skill show`/`install` always match this build.
 const SKILL_MD: &str = include_str!("skill.md");
+/// The setup interview (`/setup-okena`), installed beside it.
+const SETUP_SKILL_MD: &str = include_str!("setup_skill.md");
 
 /// Prefix of the completion marker `run --wait` appends to detect command end.
 /// Carried in one place so the emit, detect and strip steps can't drift.
@@ -2233,36 +2235,75 @@ fn parse_done_marker(content: &str, tag: &str) -> Option<i32> {
     None
 }
 
-/// `okena skill show` — print the embedded skill markdown to stdout.
-pub fn cli_skill_show() -> i32 {
-    print!("{SKILL_MD}");
-    0
+/// The skills this build ships, by the name each is installed and invoked
+/// under. The first is what `skill show` prints when no name is given.
+const SKILLS: &[(&str, &str)] = &[("okena", SKILL_MD), ("setup-okena", SETUP_SKILL_MD)];
+
+/// The skills `name` selects: that one, or all of them without a name.
+fn select_skills(name: Option<&str>) -> Result<Vec<(&'static str, &'static str)>, String> {
+    match name {
+        None => Ok(SKILLS.to_vec()),
+        Some(name) => SKILLS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|skill| vec![*skill])
+            .ok_or_else(|| {
+                let names: Vec<&str> = SKILLS.iter().map(|(n, _)| *n).collect();
+                format!("No skill named `{name}`. Skills: {}.", names.join(", "))
+            }),
+    }
 }
 
-/// `okena skill install [--user|--project]` — write the skill as a Claude Code
-/// `SKILL.md`. Defaults to the user scope (`~/.claude/skills/okena`).
-pub fn cli_skill_install(_user: bool, project: bool) -> i32 {
-    let dir = if project {
-        std::path::PathBuf::from(".claude/skills/okena")
+/// `okena skill show [name]` — print an embedded skill's markdown to stdout
+/// (the CLI reference without a name).
+pub fn cli_skill_show(name: Option<&str>) -> i32 {
+    match select_skills(Some(name.unwrap_or(SKILLS[0].0))) {
+        Ok(skills) => {
+            print!("{}", skills[0].1);
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `okena skill install [name] [--user|--project]` — write the skills as
+/// Claude Code `SKILL.md`s, one directory each. Defaults to every skill and
+/// the user scope (`~/.claude/skills/<name>`). Prints each path written.
+pub fn cli_skill_install(name: Option<&str>, _user: bool, project: bool) -> i32 {
+    let skills = match select_skills(name) {
+        Ok(skills) => skills,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let root = if project {
+        std::path::PathBuf::from(".claude/skills")
     } else {
         match dirs::home_dir() {
-            Some(home) => home.join(".claude/skills/okena"),
+            Some(home) => home.join(".claude/skills"),
             None => {
                 eprintln!("Could not determine the home directory.");
                 return 1;
             }
         }
     };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("Failed to create {}: {e}", dir.display());
-        return 1;
+    for (name, content) in skills {
+        let dir = root.join(name);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("Failed to create {}: {e}", dir.display());
+            return 1;
+        }
+        let path = dir.join("SKILL.md");
+        if let Err(e) = std::fs::write(&path, content) {
+            eprintln!("Failed to write {}: {e}", path.display());
+            return 1;
+        }
+        println!("{}", path.display());
     }
-    let path = dir.join("SKILL.md");
-    if let Err(e) = std::fs::write(&path, SKILL_MD) {
-        eprintln!("Failed to write {}: {e}", path.display());
-        return 1;
-    }
-    println!("{}", path.display());
     0
 }
 
@@ -3277,6 +3318,27 @@ pub fn cli_read(terminal: &str, scrollback: Option<std::num::NonZeroU32>, json_m
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_shipped_skill_is_named_as_it_is_installed() {
+        // Claude Code invokes a skill by its frontmatter `name`, and the
+        // directory it is installed into has to say the same.
+        for (name, content) in super::SKILLS {
+            assert!(
+                content.starts_with(&format!("---\nname: {name}\n")),
+                "{name}: frontmatter name differs"
+            );
+        }
+    }
+
+    #[test]
+    fn a_skill_name_selects_one_and_none_selects_all() {
+        assert_eq!(super::select_skills(None).unwrap().len(), super::SKILLS.len());
+        let one = super::select_skills(Some("setup-okena")).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].0, "setup-okena");
+        assert!(super::select_skills(Some("nope")).unwrap_err().contains("setup-okena"));
+    }
+
     #[test]
     fn an_unverified_teardown_exits_retryable() {
         let unverified = format!(

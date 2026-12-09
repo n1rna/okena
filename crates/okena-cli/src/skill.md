@@ -9,6 +9,9 @@ description: Drive a running Okena terminal multiplexer from the `okena` CLI —
 (auth is automatic on first use). This is the high-signal reference — run
 `okena --help` and `okena <command> --help` for the full surface.
 
+To set okena up on a box (daemon, clients, logins, repositories, automations)
+use the `setup-okena` skill instead; `okena skill install` installs both.
+
 ## Orient yourself first
 
 - `okena ls` — overview of windows, projects and layout (`--json` for structured).

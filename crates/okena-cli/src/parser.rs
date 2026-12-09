@@ -205,7 +205,9 @@ pub enum Command {
         json: bool,
     },
 
-    /// Print or install the agent skill (a concise CLI reference for agents)
+    /// Print or install the agent skills: `okena` (a concise CLI reference
+    /// for agents) and `setup-okena` (sets a box and its work environment up
+    /// through an interview)
     Skill {
         #[command(subcommand)]
         cmd: SkillCmd,
@@ -609,14 +611,20 @@ pub enum PaletteCmd {
 
 #[derive(Subcommand)]
 pub enum SkillCmd {
-    /// Print the skill markdown to stdout
-    Show,
-    /// Install the skill as a Claude Code skill (SKILL.md)
+    /// Print a skill's markdown to stdout
+    Show {
+        /// `okena` (the CLI reference, default) or `setup-okena` (the setup
+        /// interview, run as /setup-okena)
+        name: Option<String>,
+    },
+    /// Install the skills as Claude Code skills (SKILL.md)
     Install {
-        /// Install for the current user: ~/.claude/skills/okena (default)
+        /// Install only this skill: `okena` or `setup-okena` (default: both)
+        name: Option<String>,
+        /// Install for the current user: ~/.claude/skills/<name> (default)
         #[arg(long)]
         user: bool,
-        /// Install into the current project: ./.claude/skills/okena
+        /// Install into the current project: ./.claude/skills/<name>
         #[arg(long, conflicts_with = "user")]
         project: bool,
     },
@@ -1357,6 +1365,8 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["okena", "skill", "show"]).is_ok());
         assert!(Cli::try_parse_from(["okena", "skill", "install", "--project"]).is_ok());
+        assert!(Cli::try_parse_from(["okena", "skill", "show", "setup-okena"]).is_ok());
+        assert!(Cli::try_parse_from(["okena", "skill", "install", "setup-okena"]).is_ok());
         assert!(Cli::try_parse_from(["okena", "settings", "show"]).is_ok());
         assert!(Cli::try_parse_from(["okena", "settings", "show", "sidebar.width"]).is_ok());
         assert!(Cli::try_parse_from(["okena", "settings", "set", "font_size", "16"]).is_ok());

@@ -415,8 +415,12 @@ fn dispatch(cli: Cli) -> i32 {
         } => commands::cli_read(&terminal, scrollback, json),
 
         Command::Skill { cmd } => match cmd {
-            SkillCmd::Show => commands::cli_skill_show(),
-            SkillCmd::Install { user, project } => commands::cli_skill_install(user, project),
+            SkillCmd::Show { name } => commands::cli_skill_show(name.as_deref()),
+            SkillCmd::Install {
+                name,
+                user,
+                project,
+            } => commands::cli_skill_install(name.as_deref(), user, project),
         },
 
         Command::Orchestrator { cmd } => match cmd {
