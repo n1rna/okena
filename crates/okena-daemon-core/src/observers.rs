@@ -250,6 +250,11 @@ async fn workspace_tick_task(
     runtime: tokio::runtime::Handle,
 ) {
     let mut sync_state = ServiceSyncState::default();
+    // Worktree ports, exported to whatever starts in a worktree's checkout.
+    // Published before the first services pass, so a service started at boot
+    // gets its port; a removed worktree's variables go with its row.
+    let mut checkout_env = okena_workspace::worktree_setup::CheckoutEnvSync::default();
+    checkout_env.sync(workspace.lock().data());
 
     // Mirror the GUI's initial load: run one diff pass before awaiting ticks so
     // persisted projects get their services loaded at startup.
@@ -270,6 +275,7 @@ async fn workspace_tick_task(
         };
 
         if workspace_changed {
+            checkout_env.sync(workspace.lock().data());
             // Retry-only passes do not represent a workspace mutation. Successful
             // service loads notify through `service_tick` on their own.
             state_version.send_modify(|v| *v += 1);
@@ -972,6 +978,8 @@ mod tests {
         let mut data = empty_workspace_data();
         data.project_order.push(project_id.to_string());
         data.projects.push(ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: project_id.to_string(),
             name: "Project".into(),

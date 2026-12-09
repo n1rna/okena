@@ -37,7 +37,7 @@ What it does, each step checking first and changing only what is missing:
    what a fresh worktree of each repository needs, and which cmd-twr
    automations okena should take over.
 5. **Applies** the answers with the `okena` CLI on the box.
-6. **Proves it:** one agent session, one worktree with its hook,
+6. **Proves it:** one agent session, one worktree with its setup and hook,
    `okena automations status`, and `okena setup status` exiting 0.
 
 It never takes an API key or token through the conversation (the person enters
@@ -150,7 +150,7 @@ box picked.
 | Task tracker | Settings → Tasks, or the `tasks_connect_api_key` action |
 | Automations | `okena settings set automations.<key> <json>`: intake, auto-approve, loops, jobs, `main_pull`, Slack ([automations.md](automations.md)) |
 | Slack token | Settings → Automations, or the `automations_set_secret` action |
-| Worktree setup | a script set as `hooks.on_worktree_create` ([hooks.md](hooks.md)) |
+| Worktree setup | `worktree_setup:` in the repository's `okena.yaml`, or `okena project worktree-setup <project> --set '<json>'` for one project: files copied or linked from the main checkout and a port per worktree ([worktrees.md](worktrees.md#worktree-setup)). A script set as `hooks.on_worktree_create` for what that cannot express, such as installing dependencies ([hooks.md](hooks.md)) |
 | Dev servers | `okena.yaml` in the repository ([services.md](services.md)) |
 
 Coming from cmd-twr: whatever okena takes over (auto-approve, Linear intake,

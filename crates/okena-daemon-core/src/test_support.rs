@@ -130,6 +130,8 @@ pub(crate) fn default_settings() -> AppSettings {
 
 pub(crate) fn plain_project(id: &str, path: &str) -> ProjectData {
     ProjectData {
+        worktree_ports: Vec::new(),
+        worktree_setup: Default::default(),
         space_id: okena_core::spaces::default_space_id(),
         task_ref: None,
         also_tasks: Vec::new(),

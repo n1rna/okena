@@ -246,3 +246,23 @@ Success looks like this:
   cannot clear the held tokens. No client read a token from there: the desktop
   keeps its own connections (`replace_from_daemon`, `shared_settings_value`)
   and `save_settings` never wrote the list from a patch.
+- 2026-12-09, WU4. Built as the setting, its merge, the apply step, the
+  actions and the CLI; no secret fetching, no `secret_sync.py` and no Setup
+  page row. `secret_files` is data and a seam
+  (`okena_workspace::worktree_setup::SecretFileProvider`), reported as "not
+  fetched: no secret provider". Fetching is its own unit.
+- 2026-12-09, WU4. A setup has two sources, not one: `worktree_setup:` in the
+  repository's `okena.yaml` and the project's own in `workspace.json`, merged
+  per field (the project's when non-empty). The types live in `okena-core`
+  (`worktree_setup`), re-exported by `okena-state`, because `ActionRequest`
+  carries one and `okena-core` cannot depend on `okena-state`.
+- 2026-12-09, WU4. Ports are kept on the worktree's project row
+  (`worktree_ports`), which is what releases them with the worktree. They reach
+  terminals, services and hooks by working directory
+  (`okena_terminal::checkout_env`), since the three are launched from different
+  crates and a worktree's terminals are launched under their parent project's
+  id. The range is the top-level setting `worktree_ports`.
+- 2026-12-09, WU4. The setup runs only in the daemon's `CreateWorktree` path.
+  Discovered worktrees and `project add` of an existing checkout get no setup
+  and no ports. The witness on devbox-nima (the nance repo dropping its hook)
+  is not done.

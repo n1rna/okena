@@ -1,6 +1,7 @@
 //! Persistent workspace data — projects, folders, layouts.
 
 use crate::hooks_config::HooksConfig;
+use okena_core::worktree_setup::{AssignedPort, WorktreeSetup};
 use crate::window_state::WindowState;
 use okena_core::shell::ShellType;
 use okena_core::theme::FolderColor;
@@ -634,6 +635,15 @@ pub struct ProjectData {
     /// Per-project lifecycle hooks (overrides global settings)
     #[serde(default)]
     pub hooks: HooksConfig,
+    /// What a new worktree of this project is set up with, on top of the
+    /// repository's `okena.yaml` (`docs/reference/worktrees.md`). Per field,
+    /// a non-empty value here wins over the repository's.
+    #[serde(default, skip_serializing_if = "WorktreeSetup::is_empty")]
+    pub worktree_setup: WorktreeSetup,
+    /// The ports this worktree was given by its setup. Held here so they
+    /// survive a restart and are free again once the worktree's row is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktree_ports: Vec<AssignedPort>,
     /// Connection ID for remote projects (links to RemoteConnectionManager)
     #[serde(default)]
     pub connection_id: Option<String>,
@@ -779,6 +789,8 @@ mod tests {
 
     fn make_project(path: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             id: "test-id".to_string(),
             name: "test".to_string(),
             path: path.to_string(),
@@ -2562,6 +2574,8 @@ mod agent_session_tests {
 
     fn project() -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             status: None,
             id: "p1".into(),
             name: "p".into(),

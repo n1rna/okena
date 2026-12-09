@@ -98,6 +98,93 @@ goes under the first of them in sidebar order.
 Discovery is **off by default**. Turn it on with **Settings > Worktree >
 Discovery** (`auto_track`). The stale sweep always runs.
 
+## Worktree setup
+
+A fresh checkout has only what Git tracks. A **worktree setup** says what else a
+new worktree gets before anything runs in it: files from the main checkout, a
+port of its own, secret files. The daemon applies it when it creates a worktree,
+after the checkout exists and before the `on_worktree_create` hook, so the hook
+finds the files and the port variables.
+
+```yaml
+# okena.yaml, at the repository root
+worktree_setup:
+  copy: [".env", "apps/web/.env.local"]
+  symlink: ["node_modules"]
+  hardlink: ["vendor/cache"]
+  ports:
+    - name: web
+      env: PORT
+  secret_files:
+    - vault: team
+      item: api
+      field: env
+      dest: apps/api/.env
+```
+
+| Field | What it does |
+|-------|--------------|
+| `copy` | Copies each path from the main checkout to the same relative path in the worktree. A directory is copied recursively |
+| `symlink` | Links each path to the main checkout's. A directory is one link |
+| `hardlink` | Hardlinks each path. A directory is created and its files linked one by one |
+| `ports` | Gives the worktree one port per entry and exports it as the variable `env` |
+| `secret_files` | `{vault, item, field, dest}`: the file `dest` holds one field of one item of a secret store |
+
+Every field is optional. Paths are relative to the repository root; an absolute
+path, or one with `..`, is refused. A source that the main checkout does not have
+is skipped. A destination that already exists is left alone, so applying a setup
+twice changes nothing; a copied or hardlinked directory is filled in around what
+the worktree already has. A destination that a link inside the worktree would
+carry outside it is refused.
+
+Okena has no secret provider: each `secret_files` entry is reported as
+`not fetched: no secret provider` and no file is written.
+
+### Where a setup comes from
+
+- **The repository:** the `worktree_setup:` key of `okena.yaml` in the main
+  checkout (the file that also defines [services](services.md)). Commit it and
+  everyone who adds the repository gets it.
+- **The project:** its own setup, kept in `workspace.json` on the project. Set it
+  with `okena project worktree-setup <project> --set '<json>'` (the same fields,
+  as JSON; `{}` clears it) or the `set_worktree_setup` action.
+
+They are merged per field: the project's value when it is not empty, else the
+repository's. A project that sets only `copy` still gets the repository's
+`symlink`, `ports` and the rest. A worktree has no setup of its own; it uses its
+parent project's.
+
+`okena project worktree-setup <project>` prints the effective setup, one field
+per line with its source (`project`, `repository` or `none`). `--json` prints the
+`get_worktree_setup` reply: `project`, `repository`, `effective`, `sources`,
+`ports` (of the project asked about) and `worktrees` (each worktree of the
+project with its ports).
+
+### Ports
+
+Each entry of `ports` gets the lowest port of the `worktree_ports` range
+(settings, default `41000`-`49999`) that no other worktree on this machine holds
+and that can be bound on `127.0.0.1` at that moment. The port is kept on the
+worktree in `workspace.json`: it is the same after a daemon restart, and free
+again once the worktree is removed.
+
+The variable is set for everything that starts inside the worktree's checkout:
+its terminals, its `okena.yaml` services and its hooks. A terminal that was
+already running keeps the environment it started with.
+`okena project worktree-setup <worktree>` prints a worktree's ports as
+`port<TAB>name<TAB>env<TAB>number` lines.
+
+### When an item fails
+
+A failed item never fails the worktree. Each item ends as done, skipped or
+failed in the daemon's log (`worktree-setup [<name>]: ...`); failed items are
+also shown together in one toast. An `okena.yaml` that does not parse counts as
+a failed item, and the project's own setup is still applied.
+
+A setup is applied to worktrees Okena creates. Changing it does not touch
+existing worktrees, and worktrees found by discovery or added with
+`okena project add` are left as they are.
+
 ## Path Templates
 
 The path template controls where new worktrees are created on disk. Configure it in **Settings > Worktree > Path Template**.

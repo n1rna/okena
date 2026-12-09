@@ -1402,6 +1402,8 @@ pub fn default_workspace() -> WorkspaceData {
         agent_session_history: Default::default(),
         dismissed_worktree_paths: Vec::new(),
         projects: vec![ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             id: project_id.clone(),
             name: "Default".to_string(),
             path: home_dir,
@@ -1962,6 +1964,8 @@ mod tests {
 
     fn make_project(id: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: id.to_string(),
             name: format!("Project {}", id),

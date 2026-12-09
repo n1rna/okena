@@ -2498,6 +2498,8 @@ mod tests {
 
     fn project_with_terminal(id: &str, terminal_id: &str) -> okena_state::ProjectData {
         okena_state::ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: id.to_string(),
             name: "Project".to_string(),

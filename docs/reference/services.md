@@ -13,7 +13,8 @@ Both kinds appear in the sidebar under a "Services" group for each project, show
 
 ## okena.yaml Configuration
 
-Place an `okena.yaml` file in your project root. It has two top-level keys:
+Place an `okena.yaml` file in your project root. Two of its top-level keys
+describe services:
 
 ```yaml
 services:
@@ -34,6 +35,12 @@ docker_compose:                  # Optional, see below
     - web
     - db
 ```
+
+A third key, `worktree_setup:`, is not about services: it lists the files, ports
+and secret files a new worktree of the repository gets. See
+[Worktree setup](worktrees.md#worktree-setup). The ports it assigns are in the
+environment of a worktree's services, so a service can listen on `$PORT` without
+`env:` naming a number.
 
 ### Service Fields
 

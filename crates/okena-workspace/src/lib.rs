@@ -34,3 +34,4 @@ pub mod state;
 pub mod status_board;
 pub mod toast;
 pub mod visibility;
+pub mod worktree_setup;

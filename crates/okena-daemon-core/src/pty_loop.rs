@@ -1197,6 +1197,8 @@ mod tests {
         did_stash: bool,
     ) -> Workspace {
         let parent = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "parent".into(),
             name: "Parent".into(),
@@ -1236,6 +1238,8 @@ mod tests {
             verification_runs: Vec::new(),
         };
         let child = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "wt1".into(),
             name: "Feature".into(),
@@ -1319,6 +1323,8 @@ mod tests {
 
     fn plain_project(terminal_id: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "project-1".into(),
             name: "Project One".into(),

@@ -7981,6 +7981,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smol",
+ "tempfile",
  "tokio",
  "uuid",
  "windows-sys 0.61.2",

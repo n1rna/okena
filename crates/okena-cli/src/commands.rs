@@ -1592,6 +1592,138 @@ pub fn cli_project_rename(project: &str, name: &str) -> i32 {
     })
 }
 
+/// The JSON of `--set`, as a `WorktreeSetup`. A key the type does not have is
+/// refused here: serde would drop it, and a typo (`symlinks`) would then set
+/// nothing without a word.
+fn parse_worktree_setup(text: &str) -> Result<okena_core::worktree_setup::WorktreeSetup, String> {
+    const FIELDS: [&str; 5] = ["copy", "symlink", "hardlink", "ports", "secret_files"];
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("--set is not JSON: {e}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "--set takes a JSON object".to_string())?;
+    if let Some(unknown) = object.keys().find(|key| !FIELDS.contains(&key.as_str())) {
+        return Err(format!(
+            "unknown field '{unknown}' (fields: {})",
+            FIELDS.join(", ")
+        ));
+    }
+    serde_json::from_value(value).map_err(|e| format!("--set is not a worktree setup: {e}"))
+}
+
+/// One line per field of a `get_worktree_setup` reply (`field`, source,
+/// values), then one `port` line per port of the project asked about.
+fn worktree_setup_lines(reply: &serde_json::Value) -> Vec<String> {
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let objects = |value: &serde_json::Value, render: &dyn Fn(&serde_json::Value) -> String| {
+        value
+            .as_array()
+            .map(|items| items.iter().map(render).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or("").to_string();
+    let effective = &reply["effective"];
+    let mut lines = Vec::new();
+    for field in ["copy", "symlink", "hardlink", "ports", "secret_files"] {
+        let values = match field {
+            "ports" => objects(&effective[field], &|port| {
+                format!("{}={}", text(&port["name"]), text(&port["env"]))
+            }),
+            "secret_files" => objects(&effective[field], &|secret| {
+                format!(
+                    "{}={}/{}/{}",
+                    text(&secret["dest"]),
+                    text(&secret["vault"]),
+                    text(&secret["item"]),
+                    text(&secret["field"])
+                )
+            }),
+            _ => strings(&effective[field]),
+        };
+        lines.push(format!(
+            "{field}\t{}\t{}",
+            reply["sources"][field].as_str().unwrap_or("none"),
+            values.join(" ")
+        ));
+    }
+    if let Some(ports) = reply["ports"].as_array() {
+        for port in ports {
+            lines.push(format!(
+                "port\t{}\t{}\t{}",
+                text(&port["name"]),
+                text(&port["env"]),
+                port["port"]
+            ));
+        }
+    }
+    lines
+}
+
+/// `okena project worktree-setup <project> [--set <json>]`
+pub fn cli_project_worktree_setup(project: &str, set: Option<&str>, json_mode: bool) -> i32 {
+    if let Some(text) = set {
+        let setup = match parse_worktree_setup(text) {
+            Ok(setup) => setup,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+        return with_state_post(|state| {
+            let p = resolve::resolve_project(state, project)?;
+            Ok(serde_json::json!({
+                "action": "set_worktree_setup",
+                "project_id": p.id,
+                "setup": setup,
+            }))
+        });
+    }
+    let reply = ensure_token()
+        .and_then(|token| {
+            let state = fetch_state(&token)?;
+            let p = resolve::resolve_project(&state, project)?;
+            api_action(
+                &token,
+                &serde_json::json!({
+                    "action": "get_worktree_setup",
+                    "project_id": p.id,
+                })
+                .to_string(),
+            )
+        })
+        .and_then(|text| {
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())
+        });
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if let Some(error) = reply["repository_error"].as_str() {
+        eprintln!("okena.yaml: {error}");
+    }
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+    } else {
+        for line in worktree_setup_lines(&reply) {
+            println!("{line}");
+        }
+    }
+    0
+}
+
 /// `okena project handover <project> --to <connection>`
 pub fn cli_project_handover(project: &str, to: &str) -> i32 {
     with_state_post(|state| {
@@ -3531,5 +3663,53 @@ mod tests {
         // Absent / wrong tag.
         assert_eq!(parse_done_marker("nothing here", tag), None);
         assert_eq!(parse_done_marker("OKENADONE_99:0:END", tag), None);
+    }
+
+    #[test]
+    fn worktree_setup_set_refuses_a_misspelt_field() {
+        let setup = super::parse_worktree_setup(
+            r#"{"copy":[".env"],"ports":[{"name":"web","env":"PORT"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(setup.copy, vec![".env".to_string()]);
+        assert_eq!(setup.ports[0].env, "PORT");
+        assert!(super::parse_worktree_setup("{}").unwrap().is_empty());
+
+        let error = super::parse_worktree_setup(r#"{"symlinks":["node_modules"]}"#).unwrap_err();
+        assert!(error.contains("unknown field 'symlinks'"), "{error}");
+        assert!(super::parse_worktree_setup("[]").is_err());
+        assert!(super::parse_worktree_setup(r#"{"copy":".env"}"#).is_err());
+    }
+
+    #[test]
+    fn worktree_setup_prints_each_field_with_its_source_then_the_ports() {
+        let reply = serde_json::json!({
+            "effective": {
+                "copy": [".env", "apps/web/.env.local"],
+                "ports": [{"name": "web", "env": "PORT"}],
+                "secret_files": [
+                    {"vault": "team", "item": "api", "field": "env", "dest": ".env.secret"}
+                ],
+            },
+            "sources": {
+                "copy": "project",
+                "symlink": "none",
+                "hardlink": "none",
+                "ports": "repository",
+                "secret_files": "repository",
+            },
+            "ports": [{"name": "web", "env": "PORT", "port": 41007}],
+        });
+        assert_eq!(
+            super::worktree_setup_lines(&reply),
+            vec![
+                "copy\tproject\t.env apps/web/.env.local",
+                "symlink\tnone\t",
+                "hardlink\tnone\t",
+                "ports\trepository\tweb=PORT",
+                "secret_files\trepository\t.env.secret=team/api/env",
+                "port\tweb\tPORT\t41007",
+            ]
+        );
     }
 }

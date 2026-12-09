@@ -2041,7 +2041,9 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::MachineJoinStatus { .. }
         | ActionRequest::MachineList
         | ActionRequest::MachineRemove { .. }
-        | ActionRequest::MachineSetupStatus) => a,
+        | ActionRequest::MachineSetupStatus
+        | ActionRequest::GetWorktreeSetup { .. }
+        | ActionRequest::SetWorktreeSetup { .. }) => a,
     }
 }
 

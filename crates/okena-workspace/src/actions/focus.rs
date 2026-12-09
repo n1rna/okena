@@ -454,6 +454,8 @@ mod gpui_tests {
     /// what it becomes again when its last terminal closes.
     fn make_bookmark(id: &str) -> crate::state::ProjectData {
         crate::state::ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: id.to_string(),
             name: id.to_string(),
@@ -686,6 +688,8 @@ mod jump_gpui_tests {
 
     fn project(id: &str, terminal_id: &str) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             id: id.to_string(),
             name: format!("Project {id}"),
             path: "/tmp/test".to_string(),

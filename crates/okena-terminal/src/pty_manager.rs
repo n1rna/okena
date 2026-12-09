@@ -1055,6 +1055,14 @@ impl PtyManager {
         // pane's shell. Okena owns these names, so drop any inherited value.
         let mut launch_environment = self.launch_environment(plan, terminal_id);
         launch_environment.retain(|(key, _)| key != "OKENA_TTY" && key != "OKENA_TTY_FILE");
+        // What the checkout this pane starts in was given (a worktree's
+        // ports). The launch's own variables win over it.
+        for (key, value) in crate::checkout_env::for_cwd(std::path::Path::new(cwd)) {
+            if !plan.environment.iter().any(|(own, _)| *own == key) {
+                launch_environment.retain(|(existing, _)| *existing != key);
+                launch_environment.push((key, Some(value)));
+            }
+        }
         // Expose the pane's slave pty so agent hooks can emit in-band status
         // updates to it. That is the device senders must PREFER over
         // `/dev/tty`: writing to the slave reaches Okena's own reader, whereas a

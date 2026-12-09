@@ -709,6 +709,8 @@ impl Workspace {
         let new_layout = parent_layout.as_ref().map(|l| l.clone_structure());
 
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             id: id.clone(),
             name: project_name,
             path: project_path.to_string(),
@@ -978,6 +980,8 @@ impl Workspace {
             .unwrap_or_else(okena_core::spaces::default_space_id);
 
         let project = ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             id: id.clone(),
             name: project_name,
             path: found.project_path,
@@ -2830,6 +2834,8 @@ mod worktree_parent_tests {
 
     fn project(id: &str, path: &Path) -> ProjectData {
         ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             id: id.to_string(),
             name: id.to_string(),
             path: path.to_string_lossy().into_owned(),

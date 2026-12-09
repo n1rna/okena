@@ -400,6 +400,14 @@ impl DaemonCore {
         // copy the action layer stamps new rows with and filters by, so seed it
         // here, before anything can create a project in the wrong space.
         workspace.set_active_space(params.settings.active_space.clone());
+        // Worktree ports are part of what a pane starts with, so they are
+        // published before anything spawns one. The workspace observer keeps
+        // them in step from here on.
+        for project in &workspace.data().projects {
+            if !project.worktree_ports.is_empty() {
+                okena_workspace::worktree_setup::publish_checkout_env(project);
+            }
+        }
         // Lifecycle hooks: construct the same services the GUI sets as globals
         // (`HookRunner::new(backend, terminals)` in app/mod.rs, `HookMonitor::new()`
         // in main.rs). The action layer already reaches them through
@@ -1034,6 +1042,8 @@ mod shutdown_tests {
     fn startup_retains_every_workspace_owned_terminal_kind() {
         let mut data = WorkspaceData::empty();
         let mut project = okena_state::ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Project".to_string(),
@@ -1161,6 +1171,8 @@ mod shutdown_tests {
     fn shutdown_drains_terminal_kills_before_saving() {
         let mut data = WorkspaceData::empty();
         let mut project = okena_state::ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Project".to_string(),
@@ -1258,6 +1270,8 @@ mod shutdown_tests {
     async fn shutdown_waits_for_backend_migration_before_final_save() {
         let mut data = WorkspaceData::empty();
         data.projects.push(okena_state::ProjectData {
+            worktree_ports: Vec::new(),
+            worktree_setup: Default::default(),
             space_id: okena_core::spaces::default_space_id(),
             id: "p1".to_string(),
             name: "Project".to_string(),

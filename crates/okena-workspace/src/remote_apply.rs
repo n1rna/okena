@@ -357,6 +357,8 @@ pub fn apply_remote_snapshot(
                         synced_parent,
                     );
                     data.projects.push(ProjectData {
+                        worktree_ports: Vec::new(),
+                        worktree_setup: Default::default(),
                         id: prefixed_id.clone(),
                         name: api_project.name.clone(),
                         path: api_project.path.clone(),
