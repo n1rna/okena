@@ -1724,6 +1724,73 @@ pub fn cli_project_worktree_setup(project: &str, set: Option<&str>, json_mode: b
     0
 }
 
+/// One line per item of a `worktree_setup_sync_secrets` reply:
+/// `state<TAB>target<TAB>detail`.
+fn sync_secrets_lines(reply: &serde_json::Value) -> Vec<String> {
+    reply["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    format!(
+                        "{}\t{}\t{}",
+                        item["state"].as_str().unwrap_or(""),
+                        item["target"].as_str().unwrap_or(""),
+                        item["detail"].as_str().unwrap_or("")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a `worktree_setup_sync_secrets` reply holds a failed item.
+fn sync_secrets_failed(reply: &serde_json::Value) -> bool {
+    reply["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["state"] == "failed"))
+}
+
+/// `okena project worktree-setup <project> --sync-secrets [--json]`
+pub fn cli_project_sync_secrets(project: &str, json_mode: bool) -> i32 {
+    let reply = ensure_token()
+        .and_then(|token| {
+            let state = fetch_state(&token)?;
+            let p = resolve::resolve_project(&state, project)?;
+            api_action(
+                &token,
+                &serde_json::json!({
+                    "action": "worktree_setup_sync_secrets",
+                    "project_id": p.id,
+                })
+                .to_string(),
+            )
+        })
+        .and_then(|text| {
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())
+        });
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+    } else {
+        let lines = sync_secrets_lines(&reply);
+        if lines.is_empty() {
+            eprintln!("the worktree setup names no secret files");
+        }
+        for line in lines {
+            println!("{line}");
+        }
+    }
+    if sync_secrets_failed(&reply) { 1 } else { 0 }
+}
+
 /// `okena project handover <project> --to <connection>`
 pub fn cli_project_handover(project: &str, to: &str) -> i32 {
     with_state_post(|state| {
@@ -3679,6 +3746,31 @@ mod tests {
         assert!(error.contains("unknown field 'symlinks'"), "{error}");
         assert!(super::parse_worktree_setup("[]").is_err());
         assert!(super::parse_worktree_setup(r#"{"copy":".env"}"#).is_err());
+    }
+
+    #[test]
+    fn sync_secrets_prints_a_line_per_file_and_fails_when_one_failed() {
+        let reply = serde_json::json!({
+            "project_id": "p1",
+            "path": "/repo",
+            "items": [
+                {"kind": "secret_file", "target": ".env", "state": "done", "detail": ""},
+                {"kind": "secret_file", "target": "a/.env", "state": "skipped", "detail": "unchanged"},
+            ],
+        });
+        assert_eq!(
+            super::sync_secrets_lines(&reply),
+            vec![
+                "done\t.env\t".to_string(),
+                "skipped\ta/.env\tunchanged".to_string()
+            ]
+        );
+        assert!(!super::sync_secrets_failed(&reply));
+        let failed = serde_json::json!({
+            "items": [{"kind": "secret_file", "target": ".env", "state": "failed", "detail": "x"}],
+        });
+        assert!(super::sync_secrets_failed(&failed));
+        assert!(super::sync_secrets_lines(&serde_json::json!({})).is_empty());
     }
 
     #[test]

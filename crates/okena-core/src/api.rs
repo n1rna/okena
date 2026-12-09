@@ -3104,7 +3104,8 @@ pub enum ActionRequest {
         #[serde(default)]
         dry_run: bool,
     },
-    /// Set an automations secret on this machine (`slack_bot_token`), or
+    /// Set a secret on this machine (`slack_bot_token`, or `onepassword_token`:
+    /// the 1Password service-account token secret files are fetched with), or
     /// remove it with an empty `value`. Written to the profile's
     /// `automations_secrets.json`, never to settings; the reply says which
     /// secrets are set, never their values.
@@ -3297,6 +3298,15 @@ pub enum ActionRequest {
     SetWorktreeSetup {
         project_id: String,
         setup: crate::worktree_setup::WorktreeSetup,
+    },
+    /// Fetch the effective setup's `secret_files` and write them into the
+    /// project's main checkout (a worktree's id means its parent's). Replies
+    /// `{project_id, path, items: [{kind, target, state, detail}]}`: one item
+    /// per secret file, `done` (written), `skipped` (unchanged, or nothing
+    /// could fetch it: no token, no provider) or `failed`. Contents are never
+    /// in the reply. See `docs/reference/worktrees.md` § Secret files.
+    WorktreeSetupSyncSecrets {
+        project_id: String,
     },
 }
 

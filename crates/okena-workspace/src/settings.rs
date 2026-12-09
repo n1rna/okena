@@ -886,6 +886,22 @@ pub struct StartPageButton {
 mod start_page;
 pub use start_page::parse_direct_command;
 
+/// `settings.secrets`: how the daemon fetches secret files.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretsSettings {
+    /// A Python interpreter that can import the `onepassword` SDK, tried
+    /// before the built-in candidates when the `op` CLI is not on `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<String>,
+}
+
+impl SecretsSettings {
+    /// Left out of `settings.json` while nothing is set.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// App settings (persisted separately from workspace)
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -1183,6 +1199,11 @@ pub struct AppSettings {
     )]
     pub worktree_ports: okena_core::worktree_setup::PortRange,
 
+    /// How secret files are fetched (`docs/reference/worktrees.md`). Holds no
+    /// secret: the 1Password token is a daemon secret, never a setting.
+    #[serde(default, skip_serializing_if = "SecretsSettings::is_default")]
+    pub secrets: SecretsSettings,
+
     /// Engineering-harness defaults (agent session root).
     #[serde(default)]
     pub harness: HarnessConfig,
@@ -1408,6 +1429,7 @@ impl Default for AppSettings {
             harness: HarnessConfig::default(),
             github_enterprise_hosts: Vec::new(),
             worktree_ports: Default::default(),
+            secrets: SecretsSettings::default(),
             gh_path: None,
             automations: Default::default(),
             machines: Default::default(),

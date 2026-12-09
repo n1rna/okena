@@ -307,8 +307,17 @@ fn dispatch(cli: Cli) -> i32 {
             ProjectCmd::Rename { project, name } => commands::cli_project_rename(&project, &name),
             ProjectCmd::Color { project, color } => commands::cli_project_color(&project, &color),
             ProjectCmd::Focus { project } => commands::cli_project_focus(&project, window),
-            ProjectCmd::WorktreeSetup { project, set, json } => {
-                commands::cli_project_worktree_setup(&project, set.as_deref(), json)
+            ProjectCmd::WorktreeSetup {
+                project,
+                set,
+                json,
+                sync_secrets,
+            } => {
+                if sync_secrets {
+                    commands::cli_project_sync_secrets(&project, json)
+                } else {
+                    commands::cli_project_worktree_setup(&project, set.as_deref(), json)
+                }
             }
             ProjectCmd::Space { project, space } => commands::cli_project_space(&project, &space),
             ProjectCmd::Handover { project, to } => commands::cli_project_handover(&project, &to),

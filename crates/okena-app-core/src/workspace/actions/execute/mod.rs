@@ -1346,7 +1346,9 @@ pub fn execute_action(
         | ActionRequest::MachineSetupStatus => {
             ActionResult::Err("machines are handled by the daemon".to_string())
         }
-        ActionRequest::GetWorktreeSetup { .. } | ActionRequest::SetWorktreeSetup { .. } => {
+        ActionRequest::GetWorktreeSetup { .. }
+        | ActionRequest::SetWorktreeSetup { .. }
+        | ActionRequest::WorktreeSetupSyncSecrets { .. } => {
             ActionResult::Err("worktree setup is handled by the daemon".to_string())
         }
         ActionRequest::AgentHandoverAttach {

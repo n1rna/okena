@@ -101,6 +101,53 @@ pub struct Facts {
     pub slack_token: bool,
     pub slack_target: bool,
     pub automations: Automations,
+    /// Set when some project's effective worktree setup names secret files.
+    pub secret_files: Option<SecretFiles>,
+}
+
+/// Whether the secret files projects name can be fetched here.
+#[derive(Clone, Debug)]
+pub struct SecretFiles {
+    /// Projects whose effective setup names secret files.
+    pub projects: usize,
+    /// Whether the `onepassword_token` secret is set.
+    pub token: bool,
+    /// What fetches them, or what is missing.
+    pub provider: Result<String, String>,
+}
+
+impl SecretFiles {
+    /// Read each project's effective setup (its own, merged with its
+    /// repository's `okena.yaml`) and, when one names secret files, look for
+    /// the token and a provider. Blocking: may probe Python interpreters.
+    pub fn read(
+        settings: &AppSettings,
+        projects: &[(PathBuf, okena_core::worktree_setup::WorktreeSetup)],
+    ) -> Option<Self> {
+        use okena_core::worktree_setup::WorktreeSetup;
+        let naming = projects
+            .iter()
+            .filter(|(path, own)| {
+                let root = okena_git::resolve_git_root_and_subdir(path).0;
+                let repository =
+                    okena_services::config::load_worktree_setup(&root).unwrap_or_default();
+                !WorktreeSetup::effective(own, &repository)
+                    .0
+                    .secret_files
+                    .is_empty()
+            })
+            .count();
+        if naming == 0 {
+            return None;
+        }
+        let config = crate::secret_files::Config::system(&settings.secrets);
+        let found = crate::secret_files::availability(&config);
+        Some(Self {
+            projects: naming,
+            token: found.token,
+            provider: found.provider,
+        })
+    }
 }
 
 /// `settings.automations`, as far as the checklist reports it.
@@ -139,6 +186,7 @@ impl Facts {
                 auto_approve: automations.auto_approve.enabled,
                 loops: automations.loops.enabled,
             },
+            secret_files: None,
         }
     }
 }
@@ -150,15 +198,27 @@ pub(super) async fn handle(
 ) -> Result<serde_json::Value, String> {
     let settings = settings.lock().clone();
     let home = dirs::home_dir();
-    let projects = workspace
-        .lock()
-        .projects()
-        .iter()
-        .filter(|p| p.worktree_info.is_none() && p.connection_id.is_none())
-        .filter(|p| counts_as_project(&p.path, home.as_deref()))
-        .count();
+    let (projects, setups) = {
+        let workspace = workspace.lock();
+        let own: Vec<_> = workspace
+            .projects()
+            .iter()
+            .filter(|p| p.worktree_info.is_none() && p.connection_id.is_none())
+            .collect();
+        let projects = own
+            .iter()
+            .filter(|p| counts_as_project(&p.path, home.as_deref()))
+            .count();
+        let setups: Vec<_> = own
+            .iter()
+            .map(|p| (PathBuf::from(&p.path), p.worktree_setup.clone()))
+            .collect();
+        (projects, setups)
+    };
     let found = tokio::task::spawn_blocking(move || {
-        status(&Facts::read(&settings, projects), &Env::system())
+        let mut facts = Facts::read(&settings, projects);
+        facts.secret_files = SecretFiles::read(&settings, &setups);
+        status(&facts, &Env::system())
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -196,6 +256,7 @@ pub fn status(facts: &Facts, env: &Env) -> SetupStatus {
     });
     let mut rows = vec![github];
     rows.append(&mut rest);
+    rows.extend(secret_files(facts));
     rows.extend(cmd_twr(facts, env));
     SetupStatus { rows }
 }
@@ -209,6 +270,7 @@ fn row(id: &str, state: SetupState, detail: impl Into<String>, hint: &str) -> Se
         "tasks" => "Task tracker",
         "slack" => "Slack",
         "automations" => "Automations",
+        "secrets" => "Secret files",
         "cmd_twr" => "Import from cmd-twr",
         other => other,
     };
@@ -484,6 +546,38 @@ fn automations(facts: &Facts) -> SetupRow {
         );
     }
     row("automations", SetupState::Done, detail, "")
+}
+
+/// The secret files row, when a project's setup names secret files.
+fn secret_files(facts: &Facts) -> Option<SetupRow> {
+    let secrets = facts.secret_files.as_ref()?;
+    let projects = match secrets.projects {
+        1 => "1 project names secret files".to_string(),
+        n => format!("{n} projects name secret files"),
+    };
+    Some(match (secrets.token, &secrets.provider) {
+        (true, Ok(provider)) => row(
+            "secrets",
+            SetupState::Done,
+            format!("{projects}; token set, fetched with {provider}"),
+            "",
+        ),
+        (false, _) => row(
+            "secrets",
+            SetupState::Todo,
+            format!("{projects}, but no 1Password token is set"),
+            &format!(
+                "set the service-account token yourself: {}",
+                crate::secret_files::SET_TOKEN_HINT
+            ),
+        ),
+        (true, Err(_)) => row(
+            "secrets",
+            SetupState::Todo,
+            format!("{projects}; token set, but nothing here can fetch them"),
+            crate::secret_files::PROVIDER_HINT,
+        ),
+    })
 }
 
 /// The cmd-twr row, on a box that has a cmd-twr config.
@@ -994,6 +1088,90 @@ mod tests {
         });
         assert_eq!(on.state, SetupState::Done);
         assert_eq!(on.detail, "1 job, intake on, auto-approve off, loops on");
+    }
+
+    #[test]
+    fn the_secrets_row_exists_only_when_a_project_names_secret_files() {
+        let fx = Fixture::new();
+        let none = status(&Facts::default(), &fx.env(FakeRunner::default()));
+        assert!(!ids(&none).contains(&"secrets"));
+
+        let facts = |token: bool, provider: Result<&str, &str>| Facts {
+            secret_files: Some(SecretFiles {
+                projects: 2,
+                token,
+                provider: provider.map(str::to_string).map_err(str::to_string),
+            }),
+            ..Facts::default()
+        };
+
+        let done = secret_files(&facts(true, Ok("the op CLI (/usr/bin/op)"))).expect("row");
+        assert_eq!(done.state, SetupState::Done);
+        assert_eq!(done.title, "Secret files");
+        assert!(done.detail.contains("2 projects name secret files"));
+        assert!(done.detail.contains("the op CLI"));
+        assert_eq!(done.hint, "");
+
+        let no_token = secret_files(&facts(false, Ok("the op CLI (/usr/bin/op)"))).expect("row");
+        assert_eq!(no_token.state, SetupState::Todo);
+        assert!(no_token.detail.contains("no 1Password token"));
+        assert!(no_token.hint.contains("automations_set_secret"));
+        assert!(no_token.hint.contains("onepassword_token"));
+
+        let no_provider = secret_files(&facts(true, Err("nothing"))).expect("row");
+        assert_eq!(no_provider.state, SetupState::Todo);
+        assert!(no_provider.hint.contains("pip install onepassword-sdk"));
+        assert!(no_provider.hint.contains("secrets.python"));
+
+        // The row sits after automations and keeps the box unfinished.
+        let status = status(
+            &facts(false, Err("nothing")),
+            &fx.env(FakeRunner::default()),
+        );
+        let order = ids(&status);
+        let at = order.iter().position(|id| *id == "secrets").expect("row");
+        assert_eq!(order[at - 1], "automations");
+    }
+
+    #[test]
+    fn secret_files_are_counted_from_the_project_and_the_repository() {
+        use okena_core::worktree_setup::{SecretFile, WorktreeSetup};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let from_repo = dir.path().join("from-repo");
+        let from_project = dir.path().join("from-project");
+        let plain = dir.path().join("plain");
+        for path in [&from_repo, &from_project, &plain] {
+            std::fs::create_dir_all(path).expect("mkdir");
+        }
+        std::fs::write(
+            from_repo.join("okena.yaml"),
+            "worktree_setup:\n  secret_files:\n    - {vault: team, item: api, field: env, dest: .env}\n",
+        )
+        .expect("okena.yaml");
+        let own = WorktreeSetup {
+            secret_files: vec![SecretFile {
+                vault: "team".into(),
+                item: "web".into(),
+                field: String::new(),
+                dest: ".env.local".into(),
+            }],
+            ..Default::default()
+        };
+        let settings = AppSettings::default();
+
+        let none = SecretFiles::read(&settings, &[(plain.clone(), WorktreeSetup::default())]);
+        assert!(none.is_none());
+
+        let found = SecretFiles::read(
+            &settings,
+            &[
+                (from_repo, WorktreeSetup::default()),
+                (from_project, own),
+                (plain, WorktreeSetup::default()),
+            ],
+        )
+        .expect("secret files are named");
+        assert_eq!(found.projects, 2);
     }
 
     #[test]

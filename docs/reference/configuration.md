@@ -417,6 +417,13 @@ The ports handed to worktrees by a [worktree setup](worktrees.md#worktree-setup)
 | `worktree_ports.start` | integer | `41000` | First port of the range |
 | `worktree_ports.end` | integer | `49999` | Last port of the range, included |
 
+How [secret files](worktrees.md#secret-files) are fetched. The 1Password token
+is not a setting:
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `secrets.python` | string | unset | A Python interpreter that can import the `onepassword` SDK, tried first when the `op` CLI is not on `PATH` |
+
 #### Spaces
 
 A **space** is a separate set of projects, agents, tasks and Library origins

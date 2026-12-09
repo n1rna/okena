@@ -79,6 +79,7 @@ The rows, in order:
 | `tasks` | a task connection is signed in | `todo` when a connection has no credential; `optional` when there is none |
 | `slack` | the bot token secret is set and `automations.slack` has a `channel` or `dm_user` | `todo` when only one of the two is there; `optional` when neither |
 | `automations` | `automations.enabled` with at least one job, the intake or auto-approve; the detail counts the jobs and says whether intake, auto-approve and loops are on | `optional`: switched off, or on with none of the three (the switch and the loops are on in a new profile) |
+| `secrets` | the row is there only when some project's effective [worktree setup](worktrees.md#secret-files) names `secret_files`. `done` when the `onepassword_token` secret is set and a provider is found (the `op` CLI, or a Python with the 1Password SDK); the detail counts the projects and names the provider | `todo`: without the token, the hint is the `automations_set_secret` command to run yourself; with the token but no provider, how to install one |
 | `cmd_twr` | never: the row is there only on a box with a cmd-twr config | `todo`, with the hint `okena import cmd-twr --dry-run`; `optional` once okena has a project and a signed-in task connection |
 
 How each check is made:
@@ -150,6 +151,7 @@ box picked.
 | Task tracker | Settings → Tasks, or the `tasks_connect_api_key` action |
 | Automations | `okena settings set automations.<key> <json>`: intake, auto-approve, loops, jobs, `main_pull`, Slack ([automations.md](automations.md)) |
 | Slack token | Settings → Automations, or the `automations_set_secret` action |
+| Secret files | `secret_files` in the worktree setup, the 1Password service-account token set by the person with `automations_set_secret` (`onepassword_token`), then `okena project worktree-setup <project> --sync-secrets` ([worktrees.md](worktrees.md#secret-files)) |
 | Worktree setup | `worktree_setup:` in the repository's `okena.yaml`, or `okena project worktree-setup <project> --set '<json>'` for one project: files copied or linked from the main checkout and a port per worktree ([worktrees.md](worktrees.md#worktree-setup)). A script set as `hooks.on_worktree_create` for what that cannot express, such as installing dependencies ([hooks.md](hooks.md)) |
 | Dev servers | `okena.yaml` in the repository ([services.md](services.md)) |
 
