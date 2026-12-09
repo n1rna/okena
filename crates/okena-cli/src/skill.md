@@ -109,6 +109,7 @@ For terminals running `claude` with Claude Remote on (Settings → Terminal).
   (`split h` = stacked top/bottom, `split v` = side by side left/right)
 - Window layout: `okena window layout <columns|rows|grid> [--min-width px] [--min-height px]`
   (grid flows projects into tiles; the two minimums are app settings for every grid window)
+- Worktree setup (files, ports a new worktree gets): `okena project worktree-setup <project> [--json] | --set '<json>'`
 - Worktrees: `okena worktree add <project> <branch> [--new-branch] [--wait] [--layout single|parent] [--name <label>] [--window <w>] | rm`
   (desktops show the new worktree in `--window` only, else in the first window showing the parent;
   `--layout single` = one terminal instead of the parent's layout, `--name` labels the first terminal)

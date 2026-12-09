@@ -825,6 +825,26 @@ pub enum ProjectCmd {
         /// Project (id / name / path)
         project: String,
     },
+    /// Show or set what a new worktree of a project is set up with: files
+    /// copied or linked from the main checkout, ports, secret files
+    ///
+    /// Prints the effective setup, one field per line with where it comes
+    /// from (the project, or `okena.yaml` in the repository), then the ports
+    /// of the worktree when <project> is one. A worktree stands for its
+    /// parent project.
+    WorktreeSetup {
+        /// Project or worktree (id / name / path)
+        project: String,
+        /// Replace the project's own setup with this JSON object, e.g.
+        /// '{"copy":[".env"],"ports":[{"name":"web","env":"PORT"}]}'.
+        /// '{}' clears it, so the repository's applies again
+        #[arg(long, value_name = "JSON")]
+        set: Option<String>,
+        /// Print the daemon's whole reply as JSON: the project's setup, the
+        /// repository's, the effective one, its sources, and the ports
+        #[arg(long, conflicts_with = "set")]
+        json: bool,
+    },
     /// Move an agent session to another machine (a remote connection, e.g.
     /// your devbox): its branch, uncommitted changes and Claude conversation
     /// go along, and the agent resumes there
