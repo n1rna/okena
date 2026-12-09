@@ -410,6 +410,13 @@ Controls default behavior when creating and closing git worktrees:
 | `worktree.auto_track_ignore` | string[] | `[".claude/worktrees/agent-*"]` | Globs that discovery leaves alone, over the checkout path relative to the repository root |
 | `worktree.show_hidden_when_focused` | bool | `false` | Clicking a project also shows its worktrees hidden with the eye toggle. Off: the zoom shows only the visible ones. See [worktrees](worktrees.md#sidebar-integration) |
 
+The ports handed to worktrees by a [worktree setup](worktrees.md#worktree-setup):
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `worktree_ports.start` | integer | `41000` | First port of the range |
+| `worktree_ports.end` | integer | `49999` | Last port of the range, included |
+
 #### Spaces
 
 A **space** is a separate set of projects, agents, tasks and Library origins
