@@ -20,10 +20,10 @@ struct ConnectionSnapshot {
 
 impl Sidebar {
     /// Render the REMOTE section at the bottom of the sidebar: connection
-    /// management (status rows + "Add Connection"). Remote projects render as
+    /// management (status rows + "Add machine"). Remote projects render as
     /// ordinary workspace projects above. In the Separate remote layout the
     /// hosts already have their own rows up there (status, stats and the
-    /// connection menu included), so only the "Add Connection" button is left.
+    /// connection menu included), so only the "Add machine" button is left.
     pub fn render_remote_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_remote = self.get_remote_connections.is_some();
 
@@ -35,7 +35,6 @@ impl Sidebar {
         if settings.remote_layout.is_separate() {
             return div()
                 .mt(px(4.0))
-                .child(self.render_add_connection_button(cx))
                 .child(self.render_add_machine_button(cx))
                 .into_any_element();
         }
@@ -64,7 +63,6 @@ impl Sidebar {
         if snapshots.is_empty() {
             return div()
                 .child(self.render_remote_header(cx))
-                .child(self.render_add_connection_button(cx))
                 .child(self.render_add_machine_button(cx))
                 .into_any_element();
         }
@@ -85,7 +83,6 @@ impl Sidebar {
             );
         }
 
-        children.push(self.render_add_connection_button(cx).into_any_element());
         children.push(self.render_add_machine_button(cx).into_any_element());
 
         div().children(children).into_any_element()
@@ -206,39 +203,9 @@ impl Sidebar {
             }))
     }
 
-    fn render_add_connection_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-
-        div()
-            .id("add-remote-connection-btn")
-            .h(px(26.0))
-            .px(px(12.0))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(t.bg_hover)))
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.request_broker.update(cx, |broker, cx| {
-                    broker.push_overlay_request(OverlayRequest::RemoteConnect, cx);
-                });
-            }))
-            .child(
-                div()
-                    .text_size(ui_text_xl(cx))
-                    .text_color(rgb(t.text_secondary))
-                    .child("+"),
-            )
-            .child(
-                div()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_secondary))
-                    .child("Add Connection"),
-            )
-    }
-
-    /// "Add machine over SSH…", under "Add Connection": join a box the user
-    /// only has SSH access to.
+    /// "Add machine": the one way to add a remote. It opens the SSH join,
+    /// which links to the address-and-pairing-code form for a daemon that
+    /// is already running somewhere SSH does not reach.
     fn render_add_machine_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
 
@@ -266,7 +233,7 @@ impl Sidebar {
                 div()
                     .text_size(ui_text_ms(cx))
                     .text_color(rgb(t.text_secondary))
-                    .child("Add machine over SSH…"),
+                    .child("Add machine"),
             )
     }
 }

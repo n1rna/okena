@@ -2758,10 +2758,10 @@ impl OverlayManager {
     }
 
     // ========================================================================
-    // Add machine over SSH
+    // Add machine (over SSH)
     // ========================================================================
 
-    /// Toggle the "Add machine over SSH" dialog.
+    /// Toggle the "Add machine" dialog: the SSH join.
     pub fn toggle_machine_join(
         &mut self,
         remote_manager: Entity<RemoteConnectionManager>,
@@ -2770,12 +2770,16 @@ impl OverlayManager {
         if self.is_modal::<MachineJoinDialog>() {
             self.close_modal(cx);
         } else {
-            let entity = cx.new(|cx| MachineJoinDialog::new(remote_manager, cx));
+            let entity = cx.new(|cx| MachineJoinDialog::new(remote_manager.clone(), cx));
             cx.subscribe(
                 &entity,
-                |this, emitter, event: &MachineJoinDialogEvent, cx| match event {
+                move |this, emitter, event: &MachineJoinDialogEvent, cx| match event {
                     MachineJoinDialogEvent::Close => {
                         this.close_modal_from(emitter.entity_id(), cx);
+                    }
+                    MachineJoinDialogEvent::EnterAddress => {
+                        this.close_modal_from(emitter.entity_id(), cx);
+                        this.toggle_remote_connect(remote_manager.clone(), cx);
                     }
                 },
             )

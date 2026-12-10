@@ -311,7 +311,7 @@ impl Sidebar {
             }
         }
         // No remote connections at all: still show the REMOTE heading so the
-        // layout reads the same and the bottom "+ Add Connection" has a home.
+        // layout reads the same and the bottom "+ Add machine" has a home.
         if sections.len() == 1 {
             sections.push(OrderedSection {
                 info: Some(SidebarSectionInfo {

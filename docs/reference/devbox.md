@@ -452,7 +452,7 @@ it: `done` after an import that left nothing failed or blocked.
   (`devbox-<name>-code`): `*.ts.net` names are forced to https by browsers, and
   the daemon speaks plain http there.
 - **Desktop.** Install it from the repository's releases, then **Add
-  Connection → Add machine over SSH…** in the sidebar's REMOTE section, or
+  machine** in the sidebar's REMOTE section, or
   `okena machine join root@devbox-<name>-code --direct`. A box that already
   runs the daemon is attached to: nothing is built, it only pairs
   ([remote.md](remote.md#machines-over-ssh)).
