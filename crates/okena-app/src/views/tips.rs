@@ -143,7 +143,9 @@ pub static TIPS: &[Tip] = &[
     key::<crate::keybindings::ShowProjectSwitcher>(
         "Jump between projects fast — Enter to focus, Space to show/hide in this window.",
     ),
-    key::<crate::keybindings::ShowFileSearch>("Fuzzy-find any file in the project."),
+    key::<crate::keybindings::ShowQuickSwitcher>(
+        "Switch to any agent or project — type part of its name, ticket or branch.",
+    ),
     key::<crate::keybindings::ShowContentSearch>(
         "Search file contents across the project with literal, regex, or fuzzy matching.",
     ),

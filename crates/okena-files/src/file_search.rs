@@ -58,8 +58,8 @@ pub enum JumpTone {
 }
 
 /// Somewhere the dialog can take you that is not a file of this project: an
-/// agent session. The host supplies them and acts on the one picked; the
-/// dialog only filters and lists them, above the files.
+/// agent session, or a project. The host supplies them and acts on the one
+/// picked; the dialog only filters and lists them, above the files.
 #[derive(Clone, Debug, Default)]
 pub struct JumpTarget {
     /// Handed back in [`FileSearchDialogEvent::JumpSelected`].
@@ -72,6 +72,10 @@ pub struct JumpTarget {
     pub tone: JumpTone,
     /// Everything a query is matched against, beyond the title and detail.
     pub keywords: String,
+    /// What it is, in a word, before the tag: "agent", "project".
+    pub kind: &'static str,
+    /// The row's icon. Empty for an agent's.
+    pub icon: &'static str,
 }
 
 impl JumpTarget {
@@ -97,12 +101,18 @@ impl JumpTarget {
 }
 
 /// The targets matching `query`, best first, as indices into `targets`.
-/// Nothing for an empty query: the dialog opens as a file list.
-fn filter_jumps(targets: &[JumpTarget], query: &str) -> Vec<usize> {
+/// An empty query lists nothing beside files — the dialog opens as a file
+/// list — and with `all_when_empty`, the switcher's case, every target in
+/// the host's order.
+fn filter_jumps(targets: &[JumpTarget], query: &str, all_when_empty: bool) -> Vec<usize> {
     let query = query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
-        return Vec::new();
+        return if all_when_empty {
+            (0..targets.len()).collect()
+        } else {
+            Vec::new()
+        };
     }
     let mut scored: Vec<(usize, u32)> = targets
         .iter()
@@ -119,7 +129,9 @@ pub struct FileSearchDialog {
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     search_input: Entity<SimpleInputState>,
-    fs: std::sync::Arc<dyn crate::project_fs::ProjectFs>,
+    /// The project whose files are listed. `None` for the switcher, which
+    /// lists only jump targets and never touches a file.
+    fs: Option<std::sync::Arc<dyn crate::project_fs::ProjectFs>>,
     files: Vec<FileEntry>,
     filtered_files: Vec<(usize, Vec<usize>)>,
     /// Non-file destinations and the ones matching the query. Listed above
@@ -214,7 +226,7 @@ impl FileSearchDialog {
             focus_handle,
             scroll_handle,
             search_input,
-            fs,
+            fs: Some(fs),
             files: Vec::new(),
             filtered_files: vec![],
             jump_targets: Vec::new(),
@@ -228,6 +240,50 @@ impl FileSearchDialog {
             loading: true,
             error_message: None,
         }
+    }
+
+    /// The switcher: the dialog with no files in it, listing `targets` alone —
+    /// all of them until a query narrows them. Starts on an empty box each
+    /// time: where you were going last is not where you are going now.
+    pub fn switcher(targets: Vec<JumpTarget>, cx: &mut Context<Self>) -> Self {
+        let placeholder = "Switch to an agent or project...";
+        let config = ListOverlayConfig::new("Switch To")
+            .searchable(placeholder)
+            .size(650.0, 550.0)
+            .key_context("FileSearchDialog");
+        let search_input = cx.new(|cx| SimpleInputState::new(cx).placeholder(placeholder));
+        cx.subscribe(
+            &search_input,
+            |this: &mut Self, _, _: &InputChangedEvent, cx| {
+                this.filter_files(cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        let filtered_jumps = (0..targets.len()).collect();
+        Self {
+            focus_handle: cx.focus_handle(),
+            scroll_handle: UniformListScrollHandle::new(),
+            search_input,
+            fs: None,
+            files: Vec::new(),
+            filtered_files: vec![],
+            jump_targets: targets,
+            filtered_jumps,
+            selected_index: 0,
+            project_name: String::new(),
+            config,
+            show_ignored: false,
+            filter_popover_open: false,
+            filter_button_bounds: None,
+            loading: false,
+            error_message: None,
+        }
+    }
+
+    /// Whether this is the switcher: targets only, no files.
+    fn is_switcher(&self) -> bool {
+        self.fs.is_none()
     }
 
     /// Offer `targets` beside the files: a query that matches one lists it
@@ -260,6 +316,10 @@ impl FileSearchDialog {
 
     /// Save current state for next open.
     fn save_memory(&self, cx: &mut Context<Self>) {
+        // The memory is the file finder's query; the switcher has none to keep.
+        if self.is_switcher() {
+            return;
+        }
         cx.set_global(FileSearchMemory {
             query: self.search_input.read(cx).value().to_string(),
             selected_index: self.selected_index,
@@ -283,7 +343,9 @@ impl FileSearchDialog {
 
     /// Re-scan files in the background using current filter flags.
     fn rescan(&mut self, cx: &mut Context<Self>) {
-        let fs = self.fs.clone();
+        let Some(fs) = self.fs.clone() else {
+            return;
+        };
         let show_ignored = self.show_ignored;
         self.loading = true;
         self.error_message = None;
@@ -355,7 +417,7 @@ impl FileSearchDialog {
     /// Filter files based on the search query using fuzzy matching with scoring.
     fn filter_files(&mut self, cx: &Context<Self>) {
         let query = self.search_input.read(cx).value().to_lowercase();
-        self.filtered_jumps = filter_jumps(&self.jump_targets, &query);
+        self.filtered_jumps = filter_jumps(&self.jump_targets, &query, self.is_switcher());
 
         if query.is_empty() {
             self.filtered_files = (0..self.files.len()).map(|i| (i, vec![])).collect();
@@ -496,7 +558,11 @@ impl FileSearchDialog {
         .gap(px(8.0))
         .child(
             svg()
-                .path("icons/bot.svg")
+                .path(if target.icon.is_empty() {
+                    "icons/bot.svg"
+                } else {
+                    target.icon
+                })
                 .flex_shrink_0()
                 .size(px(14.0))
                 .text_color(rgb(t.border_active)),
@@ -535,7 +601,11 @@ impl FileSearchDialog {
                 .flex_shrink_0()
                 .text_size(ui_text_ms(cx))
                 .text_color(rgb(tag_color))
-                .child(format!("agent · {}", target.tag)),
+                .child(match (target.kind, target.tag.as_str()) {
+                    ("", tag) => tag.to_string(),
+                    (kind, "") => kind.to_string(),
+                    (kind, tag) => format!("{kind} · {tag}"),
+                }),
         )
         .into_any_element()
     }
@@ -738,7 +808,11 @@ impl Render for FileSearchDialog {
                     .h(px(self.config.max_height))
                     .child(modal_header(
                         &self.config.title,
-                        Some(format!("Searching in {}", project_name)),
+                        Some(if self.is_switcher() {
+                            "Agents and projects in this space".to_string()
+                        } else {
+                            format!("Searching in {}", project_name)
+                        }),
                         &t,
                         cx,
                         cx.listener(|this, _, _window, cx| this.close(cx)),
@@ -748,7 +822,7 @@ impl Render for FileSearchDialog {
                         &t,
                         cx,
                     ))
-                    .child(self.render_filter_bar(cx))
+                    .when(!self.is_switcher(), |d| d.child(self.render_filter_bar(cx)))
                     .child(if self.row_count() == 0 && self.loading {
                         div()
                             .flex_1()
@@ -765,7 +839,9 @@ impl Render for FileSearchDialog {
                         div()
                             .flex_1()
                             .child(empty_state(
-                                if self.files.is_empty() {
+                                if self.is_switcher() {
+                                    "No matching agents or projects"
+                                } else if self.files.is_empty() {
                                     "No files found in project"
                                 } else {
                                     "No matching files"
@@ -811,14 +887,24 @@ impl Render for FileSearchDialog {
                             .child(
                                 h_flex()
                                     .gap(px(16.0))
-                                    .child(keyboard_hint("Enter", "to open", &t))
+                                    .child(keyboard_hint(
+                                        "Enter",
+                                        if self.is_switcher() { "to switch" } else { "to open" },
+                                        &t,
+                                    ))
                                     .child(keyboard_hint("Esc", "to close", &t)),
                             )
                             .child(
                                 div()
                                     .text_size(ui_text_sm(cx))
                                     .text_color(rgb(t.text_muted))
-                                    .child(if self.jump_targets.is_empty() {
+                                    .child(if self.is_switcher() {
+                                        format!(
+                                            "{} of {}",
+                                            self.filtered_jumps.len(),
+                                            self.jump_targets.len()
+                                        )
+                                    } else if self.jump_targets.is_empty() {
                                         format!("{} files", self.files.len())
                                     } else {
                                         format!(
@@ -889,10 +975,17 @@ mod jump_tests {
     }
 
     fn ids(targets: &[JumpTarget], query: &str) -> Vec<String> {
-        filter_jumps(targets, query)
+        filter_jumps(targets, query, false)
             .into_iter()
             .map(|i| targets[i].id.clone())
             .collect()
+    }
+
+    #[test]
+    fn the_switcher_lists_every_target_until_a_query_narrows_them() {
+        let targets = [target("a", "Fix login", "", ""), target("b", "okena", "", "")];
+        assert_eq!(filter_jumps(&targets, " ", true), [0, 1]);
+        assert_eq!(filter_jumps(&targets, "oke", true), [1]);
     }
 
     #[test]
