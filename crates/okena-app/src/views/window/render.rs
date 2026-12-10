@@ -7,7 +7,8 @@ use crate::keybindings::{
     FocusIslandSearch, NextSpace, PreviousSpace, RestartDaemon, ReviewChanges, ShowAiProxyActivity,
     ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher, ShowContentSearch, ShowDiffViewer, ShowFileSearch,
     ShowHarness, ShowHookLog, ShowKeybindings, ShowLogConsole, ShowPairingDialog,
-    ShowProfileManager, ShowProjectSwitcher, ShowSessionManager, ShowSettings, ShowThemeSelector,
+    ShowProfileManager, ShowProjectSwitcher, ShowQuickSwitcher, ShowSessionManager, ShowSettings,
+    ShowThemeSelector,
     ShowWhatsNew, StartAllServices, StopAllServices, SwitchToSpace1, SwitchToSpace2,
     SwitchToSpace3, SwitchToSpace4, SwitchToSpace5, SwitchToSpace6, SwitchToSpace7, SwitchToSpace8,
     SwitchToSpace9, ToggleOverviewSearch, TogglePaneSwitcher, ToggleProjectLayout,
@@ -1929,6 +1930,12 @@ impl Render for WindowView {
                     if let Some(pid) = project_id {
                         sm.update(cx, |sm, cx| sm.stop_all(&pid, cx));
                     }
+                }
+            }))
+            .on_action(cx.listener({
+                let overlay_manager = overlay_manager.clone();
+                move |_this, _: &ShowQuickSwitcher, _window, cx| {
+                    overlay_manager.update(cx, |om, cx| om.toggle_quick_switcher(cx));
                 }
             }))
             // Handle show file search action

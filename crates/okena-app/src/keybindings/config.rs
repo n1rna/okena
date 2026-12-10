@@ -199,7 +199,10 @@ impl KeybindingConfig {
             ],
         );
         bindings.insert(
-            "ShowFileSearch".to_string(),
+            // Agents and projects, not files: what Cmd+P is reached for here
+            // is where to go, and the file finder is left to be bound by
+            // whoever wants it.
+            "ShowQuickSwitcher".to_string(),
             vec![cmd_default("cmd-p", None), ctrl_default("ctrl-p", None)],
         );
         bindings.insert(

@@ -14,7 +14,8 @@ use super::{
     ShowAgentsOverview, ShowHome, ShowLibrary, ShowProjectsOverview, CloseAgentSession, DeleteAgentSession, RestartAgentSession,
     StartAgentSessionFresh, StopAgentSession, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
-    ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowSessionManager,
+    ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowQuickSwitcher,
+    ShowSessionManager,
     ShowSettings, ShowThemeSelector, ShowWhatsNew, SplitHorizontal, SplitVertical,
     StartAllServices, StopAllServices, SwitchToSpace1, SwitchToSpace2, SwitchToSpace3,
     SwitchToSpace4, SwitchToSpace5, SwitchToSpace6, SwitchToSpace7, SwitchToSpace8, SwitchToSpace9,
@@ -641,6 +642,15 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
             description: "Open settings JSON file in default editor",
             category: "Global",
             factory: || Box::new(OpenSettingsFile),
+        },
+    );
+    map.insert(
+        "ShowQuickSwitcher",
+        ActionDescription {
+            name: "Switch to Agent or Project",
+            description: "Search the agents and projects in this space and go to one",
+            category: "Global",
+            factory: || Box::new(ShowQuickSwitcher),
         },
     );
     map.insert(

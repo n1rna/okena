@@ -691,7 +691,8 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `ShowWhatsNew` | *(none)* | Open What's New with the release notes of recent versions |
 | `ShowThemeSelector` | `Cmd+K Cmd+T` / `Ctrl+K Ctrl+T` | Open theme selector |
 | `ShowSessionManager` | `Cmd+K Cmd+W` / `Ctrl+K Ctrl+W` | Open session manager |
-| `ShowFileSearch` | `Cmd+P` / `Ctrl+P` | File search. A query that matches an agent session in the active space (its name, tickets, goal, last status or projects) lists the session above the files; Enter goes to it. Every word of the query must appear in the session, as typed rather than fuzzily. |
+| `ShowQuickSwitcher` | `Cmd+P` / `Ctrl+P` | Switch to an agent session or project in the active space. Lists the live sessions, then the projects, then the closed sessions; typing narrows them and Enter goes to the selected one. Every word of the query must appear in the row — its name, tickets, goal, last status, path or branch — as typed rather than fuzzily. |
+| `ShowFileSearch` | unbound | File search. A query that matches an agent session in the active space (its name, tickets, goal, last status or projects) lists the session above the files; Enter goes to it. Every word of the query must appear in the session, as typed rather than fuzzily. |
 | `ShowProjectSwitcher` | `Cmd+E` / `Ctrl+E` | Switch between projects |
 | `SplitVertical` | `Cmd+D` / `Ctrl+Shift+D` | Split terminal vertically |
 | `SplitHorizontal` | `Cmd+Shift+D` / `Ctrl+D` | Split terminal horizontally |

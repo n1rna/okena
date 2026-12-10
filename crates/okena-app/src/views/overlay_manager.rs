@@ -2327,6 +2327,35 @@ impl OverlayManager {
     // File search (parametric)
     // ========================================================================
 
+    /// Toggle the switcher: the agents and projects of the active space, and
+    /// nothing else.
+    pub fn toggle_quick_switcher(&mut self, cx: &mut Context<Self>) {
+        if self.is_modal::<FileSearchDialog>() {
+            self.close_modal(cx);
+            return;
+        }
+        let targets = crate::views::agent_jump::switch_targets(self.workspace.read(cx));
+        let dialog = cx.new(|cx| FileSearchDialog::switcher(targets, cx));
+        cx.subscribe(
+            &dialog,
+            |this, emitter, event: &FileSearchDialogEvent, cx| match event {
+                FileSearchDialogEvent::Close => this.close_modal_from(emitter.entity_id(), cx),
+                FileSearchDialogEvent::JumpSelected(project_id) => {
+                    let project_id = project_id.clone();
+                    this.close_modal_from(emitter.entity_id(), cx);
+                    // A harness view over the grid would hide where this went.
+                    okena_workspace::harness_state::set_active_harness(this.window_id, None, cx);
+                    cx.emit(OverlayManagerEvent::FocusProject(project_id));
+                }
+                // The switcher lists no files and has no file filters.
+                FileSearchDialogEvent::FileSelected(_)
+                | FileSearchDialogEvent::FiltersChanged { .. } => {}
+            },
+        )
+        .detach();
+        self.open_modal(dialog, cx);
+    }
+
     /// Toggle file search dialog for a project.
     pub fn toggle_file_search(&mut self, context: ProjectInspectorContext, cx: &mut Context<Self>) {
         if self.is_modal::<FileSearchDialog>() {

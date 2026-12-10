@@ -1,5 +1,7 @@
-//! The agent sessions the Cmd+P file finder also lists, so typing part of an
-//! agent's name, what it is about or its project takes you to it.
+//! Where the Cmd+P switcher can take you: the agent sessions and projects of
+//! the active space, found by typing part of a name, what an agent is about,
+//! or its project. The file finder lists the same agent sessions above its
+//! files.
 
 use crate::views::window::overview_filter_state_label as state_label;
 use crate::workspace::state::{ProjectData, Workspace};
@@ -39,6 +41,45 @@ pub(crate) fn agent_jump_targets(ws: &Workspace) -> Vec<JumpTarget> {
         .collect()
 }
 
+/// Everything the switcher lists: the live agent sessions, then the projects,
+/// then the closed sessions — what you are most likely going to first, and
+/// history last.
+pub(crate) fn switch_targets(ws: &Workspace) -> Vec<JumpTarget> {
+    let (closed, live): (Vec<JumpTarget>, Vec<JumpTarget>) = agent_jump_targets(ws)
+        .into_iter()
+        .partition(|t| t.tag == CLOSED_TAG);
+    let mut projects: Vec<&ProjectData> = ws
+        .projects_in_active_space()
+        .filter(|p| p.agent_role().is_none() && p.closed_at.is_none())
+        .collect();
+    projects.sort_by_key(|p| std::cmp::Reverse(p.last_activity_at.unwrap_or(0)));
+    live.into_iter()
+        .chain(projects.into_iter().map(project_target))
+        .chain(closed)
+        .collect()
+}
+
+/// A project as a switcher row: its name over its path.
+fn project_target(p: &ProjectData) -> JumpTarget {
+    let branch = p
+        .worktree_info
+        .as_ref()
+        .map(|w| w.branch_name.clone())
+        .filter(|b| !b.is_empty());
+    JumpTarget {
+        id: p.id.clone(),
+        title: p.name.clone(),
+        detail: p.path.clone(),
+        tag: String::new(),
+        tone: JumpTone::Normal,
+        keywords: branch.unwrap_or_default(),
+        kind: "project",
+        icon: "icons/folder.svg",
+    }
+}
+
+const CLOSED_TAG: &str = "closed";
+
 fn target(p: &ProjectData, repos: &[String], activity: Option<AgentActivity>) -> JumpTarget {
     let tasks = || p.task_ref.iter().chain(p.also_tasks.iter());
     // A ticket session is usually named after its ticket's key: the ticket's
@@ -71,7 +112,7 @@ fn target(p: &ProjectData, repos: &[String], activity: Option<AgentActivity>) ->
     keywords.extend(p.spec_change.clone());
     keywords.extend(p.task_draft.clone());
     let (tag, tone) = match (p.closed_at.is_some(), activity) {
-        (true, _) => ("closed".to_string(), JumpTone::Muted),
+        (true, _) => (CLOSED_TAG.to_string(), JumpTone::Muted),
         (false, None) => ("session".to_string(), JumpTone::Normal),
         (false, Some(activity)) => (
             state_label(activity).to_lowercase(),
@@ -92,12 +133,14 @@ fn target(p: &ProjectData, repos: &[String], activity: Option<AgentActivity>) ->
         tag,
         tone,
         keywords: keywords.join(" "),
+        kind: "agent",
+        icon: "",
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::target;
+    use super::{project_target, target};
     use crate::workspace::state::ProjectData;
     use okena_core::agent_activity::AgentActivity;
     use okena_files::file_search::JumpTone;
@@ -139,5 +182,20 @@ mod tests {
         p.closed_at = Some(5);
         let t = target(&p, &[], Some(AgentActivity::Working));
         assert_eq!((t.tag.as_str(), t.tone), ("closed", JumpTone::Muted));
+    }
+
+    #[test]
+    fn a_project_is_listed_by_name_over_its_path_and_found_by_its_branch() {
+        let p = project(serde_json::json!({
+            "id": "p", "name": "okena", "path": "/work/okena",
+            "worktree_info": {
+                "parent_project_id": "root", "branch_name": "feat/island",
+                "main_repo_path": "/work/main", "worktree_path": "/work/okena",
+            },
+        }));
+        let t = project_target(&p);
+        assert_eq!((t.title.as_str(), t.detail.as_str()), ("okena", "/work/okena"));
+        assert_eq!((t.kind, t.icon), ("project", "icons/folder.svg"));
+        assert!(t.keywords.contains("feat/island"));
     }
 }
