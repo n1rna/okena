@@ -33,7 +33,7 @@ fn write(path: &Path, text: &str) {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(dir.path()).expect("canonical");
+        let root = okena_core::fs::canonical(dir.path());
         let config = root.join("config");
         let repo = root.join("repos").join("app");
         let worktree = root.join("worktrees").join("app").join("feat-login");
@@ -71,7 +71,7 @@ impl Fixture {
                 "# the person's own comment\n\
                  [project]\n\
                  name = \"app\"\n\
-                 main_repo = \"{}\"\n\
+                 main_repo = '{}'\n\
                  reviewers = [\"carol\"]\n\
                  auto_pull_enabled = true\n\
                  auto_pull_minutes = 15\n\
@@ -85,7 +85,7 @@ impl Fixture {
                  [[project.environments]]\n\
                  name = \"dev\"\n\
                  [worktree]\n\
-                 base_dir = \"{}\"\n\
+                 base_dir = '{}'\n\
                  copy_files = [\".env.local\"]\n\
                  symlink = [\"node_modules\"]\n\
                  hardlink = [\"vendor\"]\n\

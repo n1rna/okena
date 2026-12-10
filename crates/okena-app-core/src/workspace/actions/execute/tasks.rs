@@ -2452,9 +2452,7 @@ pub(super) mod agent_shell_tests {
 
     #[test]
     fn every_route_hands_a_long_brief_over_in_a_file() {
-        use okena_terminal::backend::TerminalLaunchPlan;
         use okena_terminal::brief_file;
-        use okena_terminal::session_backend::{ResolvedBackend, SessionCommand};
         let dir = tempfile::tempdir().unwrap();
         super::super::briefs::test_briefs_dir::set(Some(dir.path().to_path_buf()));
         let mut s = settings_with_mcp_marker();
@@ -2560,29 +2558,36 @@ pub(super) mod agent_shell_tests {
             assert_eq!(args[3..5], ["--mcp-config", "marker"], "{route}");
             assert!(args.iter().all(|a| a.len() < 1_000), "{route}: {args:?}");
 
-            // What tmux is handed stays far under its limit.
-            let plan = brief_file::resolve_plan(&TerminalLaunchPlan::for_shell(shell.clone()))
-                .expect("a reference to resolve");
-            let ShellType::Custom {
-                path,
-                args: wrapped,
-            } = &plan.route
-            else {
-                panic!("{route}: {:?}", plan.route)
-            };
-            let (_, tmux) = ResolvedBackend::Tmux
-                .build_command_with_custom(
-                    "tm-12345678",
-                    "/Users/someone/p/okena",
-                    Some(SessionCommand::Program {
-                        program: path,
-                        args: wrapped,
-                    }),
-                    &[],
-                )
-                .expect("tmux command");
-            let size: usize = tmux.iter().map(String::len).sum();
-            assert!(size < 4_096, "{route}: {size} bytes");
+            // What tmux is handed stays far under its limit. Windows reads the
+            // brief back into argv by design (`brief_file::inline`): no `sh` to
+            // wrap with, and psmux takes argv tokens.
+            #[cfg(not(windows))]
+            {
+                use okena_terminal::backend::TerminalLaunchPlan;
+                use okena_terminal::session_backend::{ResolvedBackend, SessionCommand};
+                let plan = brief_file::resolve_plan(&TerminalLaunchPlan::for_shell(shell.clone()))
+                    .expect("a reference to resolve");
+                let ShellType::Custom {
+                    path,
+                    args: wrapped,
+                } = &plan.route
+                else {
+                    panic!("{route}: {:?}", plan.route)
+                };
+                let (_, tmux) = ResolvedBackend::Tmux
+                    .build_command_with_custom(
+                        "tm-12345678",
+                        "/Users/someone/p/okena",
+                        Some(SessionCommand::Program {
+                            program: path,
+                            args: wrapped,
+                        }),
+                        &[],
+                    )
+                    .expect("tmux command");
+                let size: usize = tmux.iter().map(String::len).sum();
+                assert!(size < 4_096, "{route}: {size} bytes");
+            }
 
             // Restart finds the conversation and sends no prompt.
             use super::super::agent_resume as resume;
@@ -4458,7 +4463,7 @@ mod delete_workspace_tests {
 
     fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = okena_core::fs::canonical(dir.path());
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         git_ok(&repo, &["init", "-q", "-b", "main"]);

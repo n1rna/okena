@@ -996,7 +996,9 @@ mod tests {
         let mut settings = sandboxed(&sandbox);
         let clone_dir = sandbox.join("openspec");
         settings.active_space_mut().library.spec.clone_dir = Some(clone_dir.to_string_lossy().into_owned());
-        let url = format!("file://{}", sandbox.join("remote.git").display());
+        // `file:///C:/…` on Windows: a native path after `file://` is no URL there.
+        let remote = sandbox.join("remote.git").display().to_string().replace('\\', "/");
+        let url = format!("file:///{}", remote.trim_start_matches('/'));
 
         let ActionResult::Ok(Some(v)) = clone_store(&settings, &url, None) else {
             panic!("expected the clone to succeed");

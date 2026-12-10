@@ -309,7 +309,7 @@ mod tests {
             }
         }
         fn path(&self, rel: &str) -> PathBuf {
-            self.dir.path().join(rel)
+            okena_core::fs::join_relative(self.dir.path(), rel)
         }
         fn registry(&self) -> PathBuf {
             registry::registry_path(&self.path("config"))

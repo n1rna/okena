@@ -169,8 +169,10 @@ mod tests {
     use crate::registry::{list, registry_path};
     use crate::testutil::write;
 
+    /// `file:///tmp/x` here, `file:///C:/Users/x` on Windows.
     fn file_url(path: &Path) -> String {
-        format!("file://{}", display(path))
+        let path = display(path).replace('\\', "/");
+        format!("file:///{}", path.trim_start_matches('/'))
     }
 
     #[test]

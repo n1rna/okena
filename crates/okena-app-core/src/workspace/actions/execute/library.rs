@@ -457,7 +457,7 @@ mod tests {
                 N.fetch_add(1, Ordering::Relaxed)
             ));
         std::fs::create_dir_all(&sandbox).unwrap();
-        let sandbox = sandbox.canonicalize().unwrap();
+        let sandbox = okena_core::fs::canonical(&sandbox);
 
         let knowledge = sandbox.join("knowledge/eng");
         write(

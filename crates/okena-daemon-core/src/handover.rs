@@ -612,8 +612,14 @@ fn git_env(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String, 
 mod tests {
     use super::*;
 
+    /// Checks out as stored whatever the machine's `core.autocrlf` (true on
+    /// Windows runners), so the files read back are the bytes written.
     fn run(dir: &Path, args: &[&str]) -> String {
-        git(dir, args).unwrap_or_else(|e| panic!("{e}"))
+        let args: Vec<&str> = ["-c", "core.autocrlf=false"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        git(dir, &args).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// A repo with a bare origin, one commit, and a dirty working tree.

@@ -402,6 +402,9 @@ mod tests {
             ("user.name", "test"),
             ("user.email", "test@test"),
             ("commit.gpgsign", "false"),
+            // Check out as stored whatever the machine's own setting (true on
+            // Windows runners), so the files read back are the bytes written.
+            ("core.autocrlf", "false"),
         ] {
             git_in(repo, &["config", key, value]);
         }
