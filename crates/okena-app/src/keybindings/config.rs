@@ -110,6 +110,10 @@ impl KeybindingConfig {
             vec![
                 cmd_default("cmd-shift-0", None),
                 ctrl_default("ctrl-shift-0", None),
+                // The one to reach for: F as in fullscreen. cmd-f and
+                // cmd-shift-f are the two searches, so it takes alt.
+                cmd_default("cmd-alt-f", None),
+                ctrl_default("ctrl-alt-f", None),
             ],
         );
         bindings.insert(

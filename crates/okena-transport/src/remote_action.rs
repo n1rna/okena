@@ -180,7 +180,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::TaskUpdate { .. }
         | ActionRequest::TaskSetState { .. }
         | ActionRequest::TaskComment { .. }
-        | ActionRequest::TaskGetMany { .. } => ActionClientKind::Search,
+        | ActionRequest::TaskGetMany { .. }
+        | ActionRequest::TaskGroupList { .. } => ActionClientKind::Search,
         _ => ActionClientKind::Fast,
     }
 }

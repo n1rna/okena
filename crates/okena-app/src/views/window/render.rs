@@ -1370,6 +1370,13 @@ impl Render for WindowView {
                             });
                             cx.notify();
                         });
+                    } else {
+                        // Nothing has the keyboard, so there is nothing to
+                        // say which card is meant: say so, not nothing.
+                        crate::views::panels::toast::ToastManager::info(
+                            "Click into a project or agent first, then expand it",
+                            cx,
+                        );
                     }
                 }
             }))

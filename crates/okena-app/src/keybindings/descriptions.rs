@@ -181,8 +181,8 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
     map.insert(
         "FocusActiveProject",
         ActionDescription {
-            name: "Focus Active Project",
-            description: "Focus the project containing the active terminal",
+            name: "Expand / Collapse Project or Agent",
+            description: "Expand the active project or agent to fill the view, or collapse it back to the overview",
             category: "Global",
             factory: || Box::new(FocusActiveProject),
         },

@@ -2132,6 +2132,15 @@ pub enum ActionRequest {
         provider: String,
         task_external_ids: Vec<String>,
     },
+    /// The open tasks in one group — a Linear project, say — whoever they are
+    /// assigned to: how a client shows the whole of a project rather than the
+    /// asker's share of it. `group_id` is the provider's id for the group, as
+    /// a task's `groups` carries it.
+    TaskGroupList {
+        provider: String,
+        axis: crate::tasks::GroupAxis,
+        group_id: String,
+    },
     /// Start work on a task across one or more projects.
     ///
     /// Creates a worktree on the provider's branch name in every project in

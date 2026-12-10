@@ -101,6 +101,8 @@ impl WindowView {
             shown,
             total: members.len(),
             facets: matched.facets,
+            state_counts: Vec::new(),
+            shown_states: Vec::new(),
         };
 
         let page = self.projects_overview_entity(cx);

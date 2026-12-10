@@ -310,6 +310,21 @@ pub trait TaskProvider: Send + Sync {
         Ok(tasks)
     }
 
+    /// The open tasks in one group, whoever they are assigned to, most
+    /// recently updated first: the whole of a project rather than the
+    /// asker's share of it. Capped at one page — it is for reading a
+    /// project at a glance, not for exporting it.
+    fn list_group(
+        &self,
+        _axis: &okena_core::tasks::GroupAxis,
+        _group_id: &str,
+    ) -> Result<Vec<Task>, TaskError> {
+        Err(TaskError::Unsupported {
+            provider: self.id(),
+            what: "listing a group's tasks",
+        })
+    }
+
     /// Branch name to use when starting a worktree for `task`.
     ///
     /// okena's own format for every provider, rebuilt from the task rather
