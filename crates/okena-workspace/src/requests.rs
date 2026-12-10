@@ -213,8 +213,9 @@ pub enum OverlayRequest {
         /// A part of the page to land on, e.g. `add` for a store form.
         section: Option<String>,
     },
+    /// "Add machine by address": pair with a daemon that already runs.
     RemoteConnect,
-    /// "Add machine over SSH": join a Linux box through the local daemon.
+    /// "Add machine": join a Linux box over SSH through the local daemon.
     MachineJoin,
     RemoteConnectionContextMenu {
         connection_id: String,

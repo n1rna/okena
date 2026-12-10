@@ -92,9 +92,8 @@ Ask which clients they want. Most people want both.
     MagicDNS name, never the `*.ts.net` one, which browsers force to https).
 - **Desktop:** they install it from the releases page of the repository their
   team builds okena from, then join the box:
-  - In the app: sidebar → REMOTE → **Add Connection** → **Add machine over
-    SSH…**; destination as above; reach **Directly (tailnet)** for a box on a
-    tailnet, else **SSH tunnel**.
+  - In the app: sidebar → REMOTE → **Add machine**; destination as above;
+    reach **Directly (tailnet)** for a box on a tailnet, else **SSH tunnel**.
   - Or from a laptop shell: `okena machine join <destination> --direct`
     (drop `--direct` for a tunnel). On a box that already runs the daemon this
     builds nothing and only pairs.

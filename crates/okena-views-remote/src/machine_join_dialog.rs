@@ -1,5 +1,8 @@
-//! "Add machine over SSH": join a Linux box through the local daemon and
-//! follow its steps (`docs/reference/remote.md` § Machines over SSH).
+//! "Add machine": join a Linux box over SSH through the local daemon and
+//! follow its steps (`docs/reference/remote.md` § Machines over SSH). It is
+//! the sidebar's one way to add a remote; a daemon SSH does not reach is
+//! added by address and pairing code instead (`EnterAddress`, which opens
+//! the Connect dialog).
 //!
 //! The dialog only asks and shows: the local daemon runs the join
 //! (`MachineJoin`), this polls `MachineJoinStatus` and draws the step list
@@ -54,6 +57,8 @@ enum Stage {
 
 pub enum MachineJoinDialogEvent {
     Close,
+    /// Add it by address and pairing code instead (the Connect dialog).
+    EnterAddress,
 }
 
 impl okena_ui::overlay::CloseEvent for MachineJoinDialogEvent {
@@ -376,6 +381,20 @@ impl Render for MachineJoinDialog {
                     }))
                     .child(
                         div()
+                            .id("machine-join-by-address")
+                            .text_size(ui_text_sm(cx))
+                            .text_color(rgb(t.term_blue))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(MachineJoinDialogEvent::EnterAddress);
+                            }))
+                            .child(
+                                "No SSH to it, or okena already runs there? Add it with an \
+                                 address and a pairing code…",
+                            ),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .gap(px(8.0))
                             .justify_end()
@@ -486,7 +505,7 @@ impl Render for MachineJoinDialog {
                 modal_content("machine-join-modal", &t)
                     .w(px(560.0))
                     .child(modal_header(
-                        "Add machine over SSH",
+                        "Add machine",
                         None::<&str>,
                         &t,
                         cx,

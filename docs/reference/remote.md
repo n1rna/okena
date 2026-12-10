@@ -475,10 +475,14 @@ A Linux box you can only `ssh` to joins okena from the desktop. Okena installs
 and runs `okena-daemon` there, pairs with it and keeps an SSH tunnel to it; the
 box then shows up as a remote connection in the sidebar, like any other.
 
-- **Desktop:** **Add machine over SSH…** under **Add Connection** in the
-  sidebar's REMOTE section (also linked from the Connect dialog). It asks for a
+- **Desktop:** **Add machine** in the sidebar's REMOTE section. It asks for a
   destination, an optional name and how to reach the box (**SSH tunnel** or
-  **Directly (tailnet)**), then shows each step with its log.
+  **Directly (tailnet)**), then shows each step with its log. For a daemon
+  that already runs somewhere SSH does not reach (another desktop, a
+  Cloudflare tunnel, a non-Linux machine), its link **Add it with an address
+  and a pairing code** opens **Add machine by address**: host, port and a
+  code from `okena pair` or that machine's status bar. Both end as the same
+  saved connection; a joined one also records its SSH destination and reach.
 - **CLI:** `okena machine join <destination> [--name n] [--repo-url url] [--direct]`
   prints each step's progress and exits 0 once paired. `okena machine ls` lists
   the machines and their tunnels; `okena machine rm <name>` forgets one.

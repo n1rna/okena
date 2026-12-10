@@ -1,4 +1,6 @@
-//! Remote connection dialog overlay.
+//! "Add machine by address": pair with an okena daemon that already runs,
+//! by its host, port and a pairing code. Opened from the "Add machine"
+//! dialog, which joins over SSH; `JoinOverSsh` goes back to it.
 
 use crate::Cancel;
 use gpui::prelude::*;
@@ -108,7 +110,7 @@ pub enum RemoteConnectDialogEvent {
     Connected {
         config: Box<RemoteConnectionConfig>,
     },
-    /// Open "Add machine over SSH" instead.
+    /// Back to "Add machine", which joins over SSH.
     JoinOverSsh,
 }
 
@@ -476,7 +478,7 @@ impl Render for RemoteConnectDialog {
                 modal_content("remote-connect-modal", &t)
                     .w(px(450.0))
                     .child(modal_header(
-                        "Connect to Remote Okena",
+                        "Add machine by address",
                         None::<&str>,
                         &t,
                         cx,
@@ -537,7 +539,7 @@ impl Render for RemoteConnectDialog {
                                     .text_size(ui_text_sm(cx))
                                     .text_color(rgb(t.text_muted))
                                     .child(
-                                        "Enter the pairing code shown on the remote machine's status bar",
+                                        "A code from `okena pair` on that machine, or its status bar. It lasts a minute.",
                                     ),
                             )
                             .children(verify_element)
@@ -552,7 +554,7 @@ impl Render for RemoteConnectDialog {
                                             cx.emit(RemoteConnectDialogEvent::JoinOverSsh);
                                         }))
                                     })
-                                    .child("Only have SSH access? Add machine over SSH…"),
+                                    .child("← Add it over SSH instead"),
                             )
                             .child(
                                 div()
