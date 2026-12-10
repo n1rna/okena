@@ -1747,6 +1747,7 @@ mod tests {
         incoming.layout = Some(LayoutNode::Terminal {
             terminal_id: Some("persisted".to_string()),
             start_page: None,
+            agent: false,
             pending_agent_resume: None,
             shell_type: ShellType::Default,
             minimized: false,
