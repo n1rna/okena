@@ -454,6 +454,25 @@ pub(super) fn get_many(provider: String, ids: Vec<String>) -> ActionResult {
     }
 }
 
+/// The open tasks in one group, whoever they are assigned to.
+pub(super) fn group_tasks(
+    provider: String,
+    axis: okena_core::tasks::GroupAxis,
+    group_id: String,
+) -> ActionResult {
+    let p = match resolve(&provider) {
+        Ok(p) => p,
+        Err(e) => return ActionResult::Err(e),
+    };
+    match p.list_group(&axis, &group_id) {
+        Ok(tasks) => match serde_json::to_value(&tasks) {
+            Ok(v) => ActionResult::Ok(Some(serde_json::json!({ "tasks": v }))),
+            Err(e) => ActionResult::Err(format!("could not serialize tasks: {e}")),
+        },
+        Err(e) => ActionResult::Err(describe(e)),
+    }
+}
+
 /// Read a kind off the wire.
 ///
 /// Unknown values fall back to `Task` rather than failing: a newer client — or

@@ -80,6 +80,12 @@ pub(crate) struct TasksState {
     /// chain. Loaded only so the list can nest a task under its parents, where
     /// they show as context rows.
     pub(crate) ancestors: std::collections::HashMap<String, Task>,
+    /// Projects shown whole — every open task in them, not only yours — by
+    /// the provider's id. Ordered, so their rows do not shuffle between
+    /// renders.
+    pub(crate) whole_projects: std::collections::BTreeSet<String>,
+    /// What each of those holds, as last loaded.
+    pub(crate) project_issues: std::collections::HashMap<String, Vec<Task>>,
     /// Bumped on every ancestor load, so a slow walk for an older list or
     /// another provider cannot replace a newer one.
     pub(crate) ancestors_generation: u64,
@@ -403,6 +409,8 @@ impl HarnessPane {
                 children: std::collections::HashMap::new(),
                 children_loading: None,
                 ancestors: std::collections::HashMap::new(),
+                whole_projects: Default::default(),
+                project_issues: Default::default(),
                 ancestors_generation: 0,
                 selected: None,
                 opened: None,

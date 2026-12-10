@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use okena_core::tasks::Task;
+use okena_core::tasks::{GroupAxis, Task, TaskGroup};
 
 use super::tasks_view::{TaskRow, order_rows};
 
@@ -17,8 +17,13 @@ use super::tasks_view::{TaskRow, order_rows};
 ///
 /// Each context ancestor enters just before the first of its descendants, so
 /// the tree lands where that task would have been.
+///
+/// `extra` are tasks to show beside the section's own without being of it —
+/// the rest of a project somebody asked to see whole. They are context rows
+/// too, after the section's tasks, nested under a parent when it is here.
 pub(super) fn section_rows<'a>(
     real: Vec<Task>,
+    extra: Vec<Task>,
     lookup: impl Fn(&str) -> Option<&'a Task>,
     collapsed: &HashSet<String>,
 ) -> Vec<TaskRow> {
@@ -52,8 +57,128 @@ pub(super) fn section_rows<'a>(
         }
         tasks.push(task);
     }
+    for task in extra {
+        let id = task.id.external_id.clone();
+        if !real_ids.contains(&id) && context.insert(id) {
+            tasks.push(task);
+        }
+    }
 
     order_rows(tasks, &context, collapsed)
+}
+
+/// One project's share of a section: the subtrees that belong to it, by
+/// milestone.
+pub(super) struct ProjectRows {
+    /// `None` for the tasks that are in no project.
+    pub project: Option<TaskGroup>,
+    /// How many of the rows are the section's own tasks. Context rows hold
+    /// the tree together and are not counted, as in the section's own count.
+    pub count: usize,
+    /// In the order their first task comes, the tasks in no milestone last.
+    pub milestones: Vec<MilestoneRows>,
+}
+
+impl ProjectRows {
+    /// Whether any of it is in a milestone. When none is, the project's rows
+    /// sit straight under it: a "No milestone" heading over all of them says
+    /// nothing.
+    pub fn has_milestones(&self) -> bool {
+        self.milestones.iter().any(|m| m.milestone.is_some())
+    }
+}
+
+/// One milestone's share of a project.
+pub(super) struct MilestoneRows {
+    /// `None` for the project's tasks that are in no milestone.
+    pub milestone: Option<TaskGroup>,
+    pub count: usize,
+    pub rows: Vec<TaskRow>,
+}
+
+/// Split a section's rows by project and, inside one, by milestone, so the
+/// list reads project → milestone → task → sub-task.
+///
+/// A subtree is never split: it goes, whole, under the project of the topmost
+/// row in it that has one, and likewise for the milestone. A sub-task filed
+/// elsewhere than its parent therefore stays with its parent — the parent tree
+/// is the hierarchy the provider gave, and showing the task twice or tearing
+/// it from its parent would both misreport it.
+///
+/// Projects come in the order their first task does, so the list's sort still
+/// decides what is on top; tasks in no project go last. When no row is in a
+/// project at all the rows come back as they were: a heading over everything
+/// says nothing.
+pub(super) fn by_project(rows: Vec<TaskRow>) -> Result<Vec<ProjectRows>, Vec<TaskRow>> {
+    if !rows
+        .iter()
+        .any(|row| row.task.group(&GroupAxis::Project).is_some())
+    {
+        return Err(rows);
+    }
+    let mut subtrees: Vec<Vec<TaskRow>> = Vec::new();
+    for row in rows {
+        match subtrees.last_mut() {
+            Some(subtree) if row.depth > 0 => subtree.push(row),
+            _ => subtrees.push(vec![row]),
+        }
+    }
+
+    let same = |a: &Option<TaskGroup>, b: &Option<TaskGroup>| {
+        a.as_ref().map(|g| &g.id) == b.as_ref().map(|g| &g.id)
+    };
+    let mut groups: Vec<ProjectRows> = Vec::new();
+    for subtree in subtrees {
+        let of = |axis: GroupAxis| {
+            subtree
+                .iter()
+                .find_map(|row| row.task.group(&axis))
+                .cloned()
+        };
+        let project = of(GroupAxis::Project);
+        // A milestone belongs to a project; one on a task with no project is
+        // not something the provider can say, and is not drawn.
+        let milestone = project.as_ref().and_then(|_| of(GroupAxis::Milestone));
+        let count = subtree.iter().filter(|row| !row.context).count();
+
+        let at = match groups.iter().position(|g| same(&g.project, &project)) {
+            Some(at) => at,
+            None => {
+                groups.push(ProjectRows {
+                    project,
+                    count: 0,
+                    milestones: Vec::new(),
+                });
+                groups.len() - 1
+            }
+        };
+        let group = &mut groups[at];
+        group.count += count;
+        let at = match group
+            .milestones
+            .iter()
+            .position(|m| same(&m.milestone, &milestone))
+        {
+            Some(at) => at,
+            None => {
+                group.milestones.push(MilestoneRows {
+                    milestone,
+                    count: 0,
+                    rows: Vec::new(),
+                });
+                group.milestones.len() - 1
+            }
+        };
+        let part = &mut group.milestones[at];
+        part.count += count;
+        part.rows.extend(subtree);
+    }
+    // Stable, so first-seen order holds among the rest.
+    for group in &mut groups {
+        group.milestones.sort_by_key(|m| m.milestone.is_none());
+    }
+    groups.sort_by_key(|g| g.project.is_none());
+    Ok(groups)
 }
 
 /// Load the ancestors of `listed` that are not listed themselves, all the way
@@ -295,6 +420,7 @@ mod tests {
         let collapsed: HashSet<String> = collapsed.iter().map(|s| s.to_string()).collect();
         section_rows(
             real,
+            Vec::new(),
             |id| pool.iter().find(|t| t.id.external_id == id),
             &collapsed,
         )
@@ -423,6 +549,7 @@ mod tests {
 
         let got = section_rows(
             real,
+            Vec::new(),
             |id| pool.iter().find(|t| t.id.external_id == id),
             &collapsed,
         );
@@ -447,5 +574,181 @@ mod tests {
         let got = rows(real, &pool, &[]);
         assert_eq!(got.len(), 3, "{got:?}");
         assert_eq!(got.iter().filter(|(_, _, context)| !context).count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::{by_project, section_rows};
+    use okena_core::tasks::{GroupAxis, Task, TaskGroup, TaskId, TaskKind, TaskState};
+
+    fn task(id: &str, parent: Option<&str>, project: Option<&str>) -> Task {
+        Task {
+            id: TaskId::new("linear", id),
+            display_key: id.to_uppercase(),
+            title: format!("Task {id}"),
+            description: None,
+            state: TaskState::Todo,
+            state_name: "Todo".into(),
+            url: String::new(),
+            branch_name: String::new(),
+            updated_at: String::new(),
+            kind: TaskKind::Task,
+            parent_id: parent.map(str::to_string),
+            parent_key: parent.map(str::to_uppercase),
+            labels: Vec::new(),
+            groups: project
+                .map(|p| TaskGroup::new(GroupAxis::Project, p, p.to_uppercase()))
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    fn in_milestone(mut task: Task, milestone: &str) -> Task {
+        task.groups
+            .push(TaskGroup::new(GroupAxis::Milestone, milestone, milestone));
+        task
+    }
+
+    /// (project, its count, [(milestone, task ids)])
+    type Shape = Vec<(Option<String>, usize, Vec<(Option<String>, Vec<String>)>)>;
+
+    fn shape(tasks: Vec<Task>) -> Shape {
+        let rows = section_rows(tasks, Vec::new(), |_| None, &Default::default());
+        by_project(rows)
+            .ok()
+            .expect("some task is in a project")
+            .into_iter()
+            .map(|g| {
+                (
+                    g.project.map(|p| p.id),
+                    g.count,
+                    g.milestones
+                        .into_iter()
+                        .map(|m| {
+                            (
+                                m.milestone.map(|m| m.id),
+                                m.rows.into_iter().map(|r| r.task.id.external_id).collect(),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn tasks_gather_under_their_project_in_first_seen_order_with_unfiled_last() {
+        let got = shape(vec![
+            task("a", None, Some("p2")),
+            task("b", None, None),
+            task("c", None, Some("p1")),
+            task("d", None, Some("p2")),
+        ]);
+        assert_eq!(
+            got,
+            [
+                (Some("p2".into()), 2, vec![(None, ids(&["a", "d"]))]),
+                (Some("p1".into()), 1, vec![(None, ids(&["c"]))]),
+                (None, 1, vec![(None, ids(&["b"]))]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subtree_stays_whole_under_its_parents_project() {
+        // The child is filed elsewhere, and the parent tree still wins.
+        let got = shape(vec![
+            task("epic", None, Some("p1")),
+            task("child", Some("epic"), Some("p2")),
+        ]);
+        assert_eq!(
+            got,
+            [(Some("p1".into()), 2, vec![(None, ids(&["epic", "child"]))])]
+        );
+    }
+
+    #[test]
+    fn a_parent_in_no_project_follows_its_first_child_that_has_one() {
+        let got = shape(vec![
+            task("epic", None, None),
+            task("child", Some("epic"), Some("p1")),
+        ]);
+        assert_eq!(got[0].0.as_deref(), Some("p1"));
+        assert_eq!(got.len(), 1);
+    }
+
+    #[test]
+    fn a_projects_tasks_split_by_milestone_with_the_rest_last() {
+        let got = shape(vec![
+            task("loose", None, Some("p1")),
+            in_milestone(task("b1", None, Some("p1")), "beta"),
+            in_milestone(task("a1", None, Some("p1")), "alpha"),
+            in_milestone(task("b2", None, Some("p1")), "beta"),
+        ]);
+        assert_eq!(
+            got,
+            [(
+                Some("p1".into()),
+                4,
+                vec![
+                    (Some("beta".into()), ids(&["b1", "b2"])),
+                    (Some("alpha".into()), ids(&["a1"])),
+                    (None, ids(&["loose"])),
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn a_context_ancestor_is_shown_but_not_counted() {
+        let parent = task("epic", None, Some("p1"));
+        let rows = section_rows(
+            vec![task("child", Some("epic"), Some("p1"))],
+            Vec::new(),
+            |id| (id == "epic").then_some(&parent),
+            &Default::default(),
+        );
+        let groups = by_project(rows).ok().expect("in a project");
+        assert_eq!(groups[0].count, 1);
+        assert_eq!(groups[0].milestones[0].rows.len(), 2);
+    }
+
+    #[test]
+    fn the_rest_of_a_project_joins_as_context_under_a_parent_that_is_here() {
+        let rows = section_rows(
+            vec![task("mine", None, Some("p1"))],
+            vec![
+                task("theirs", Some("mine"), Some("p1")),
+                task("other", None, Some("p1")),
+                // Already one of the section's own: not shown twice.
+                task("mine", None, Some("p1")),
+            ],
+            |_| None,
+            &Default::default(),
+        );
+        let got: Vec<(&str, usize, bool)> = rows
+            .iter()
+            .map(|r| (r.task.id.external_id.as_str(), r.depth, r.context))
+            .collect();
+        assert_eq!(
+            got,
+            [("mine", 0, false), ("theirs", 1, true), ("other", 0, true)]
+        );
+    }
+
+    #[test]
+    fn with_no_project_anywhere_there_is_nothing_to_head() {
+        let rows = section_rows(
+            vec![task("a", None, None), task("b", None, None)],
+            Vec::new(),
+            |_| None,
+            &Default::default(),
+        );
+        assert_eq!(by_project(rows).err().map(|rows| rows.len()), Some(2));
     }
 }

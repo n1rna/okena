@@ -225,6 +225,9 @@ pub enum GroupAxis {
     Team,
     /// A named body of work: a Linear project, an ADO area path.
     Project,
+    /// A stage inside a project: a Linear project milestone. Nests under
+    /// [`GroupAxis::Project`] where a list is drawn as a tree.
+    Milestone,
     /// A time box: a Linear cycle, an ADO iteration path, a sprint.
     Iteration,
     /// An axis this build doesn't model, kept under the provider's own name.
@@ -237,6 +240,7 @@ impl GroupAxis {
         match self {
             GroupAxis::Team => "team",
             GroupAxis::Project => "project",
+            GroupAxis::Milestone => "milestone",
             GroupAxis::Iteration => "iteration",
             GroupAxis::Other(name) => name,
         }
@@ -248,6 +252,7 @@ impl GroupAxis {
         match self {
             GroupAxis::Team => "Team",
             GroupAxis::Project => "Project",
+            GroupAxis::Milestone => "Milestone",
             GroupAxis::Iteration => "Iteration",
             GroupAxis::Other(name) => name,
         }
@@ -259,6 +264,7 @@ impl From<String> for GroupAxis {
         match s.as_str() {
             "team" => GroupAxis::Team,
             "project" => GroupAxis::Project,
+            "milestone" => GroupAxis::Milestone,
             "iteration" => GroupAxis::Iteration,
             _ => GroupAxis::Other(s),
         }
@@ -287,6 +293,17 @@ pub struct TaskGroup {
     /// What to show. Never empty — a provider with only a number to go on
     /// (Linear's unnamed cycles) composes one.
     pub name: String,
+    /// Where the group itself stands, in the provider's words: a Linear
+    /// project's "In Progress". Absent where the provider has no such thing,
+    /// and from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// How much of the group is done, 0–100, when the provider keeps count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    /// The group's own page at the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl TaskGroup {
@@ -295,6 +312,9 @@ impl TaskGroup {
             axis,
             id: id.into(),
             name: name.into(),
+            status: None,
+            progress: None,
+            url: None,
         }
     }
 }

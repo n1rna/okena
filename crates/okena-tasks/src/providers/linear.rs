@@ -42,7 +42,8 @@ fragment IssueFields on Issue {
   parent { id identifier }
   labels(first: 20) { nodes { name } }
   team { id key name }
-  project { id name }
+  project { id name url progress status { name } }
+  projectMilestone { id name }
   cycle { id number name }
 }
 "#
@@ -225,6 +226,25 @@ const QUERY_ISSUES_BY_ID: &str = concat!(
     r#"
 query IssuesById($ids: [ID!]!, $first: Int!) {
   issues(filter: { id: { in: $ids } }, first: $first) {
+    nodes { ...IssueFields }
+  }
+}
+"#,
+    issue_fields!()
+);
+
+/// A project's open issues, whoever holds them, most recently updated first.
+const QUERY_PROJECT_ISSUES: &str = concat!(
+    r#"
+query ProjectIssues($id: ID!, $first: Int!) {
+  issues(
+    first: $first
+    orderBy: updatedAt
+    filter: {
+      project: { id: { eq: $id } }
+      state: { type: { nin: ["completed", "canceled"] } }
+    }
+  ) {
     nodes { ...IssueFields }
   }
 }
@@ -623,7 +643,28 @@ fn parse_groups(node: &serde_json::Value) -> Vec<TaskGroup> {
         (!name.is_empty()).then(|| TaskGroup::new(axis, id, name))
     };
     groups.extend(named("team", GroupAxis::Team));
-    groups.extend(named("project", GroupAxis::Project));
+    groups.extend(named("project", GroupAxis::Project).map(|mut project| {
+        let at = node.get("project");
+        let text = |v: Option<&serde_json::Value>| {
+            v.and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        project.url = text(at.and_then(|p| p.get("url")));
+        project.status = text(
+            at.and_then(|p| p.get("status"))
+                .and_then(|s| s.get("name")),
+        );
+        // Linear reports a fraction; a whole percent is all a list can show.
+        project.progress = at
+            .and_then(|p| p.get("progress"))
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8);
+        project
+    }));
+    groups.extend(named("projectMilestone", GroupAxis::Milestone));
     groups.extend(cycle_group(node.get("cycle")));
     groups
 }
@@ -1151,6 +1192,29 @@ impl TaskProvider for LinearProvider {
         Ok(())
     }
 
+    fn list_group(&self, axis: &GroupAxis, group_id: &str) -> Result<Vec<Task>, TaskError> {
+        if axis != &GroupAxis::Project {
+            return Err(TaskError::Unsupported {
+                provider: PROVIDER_ID,
+                what: "listing tasks by anything but project",
+            });
+        }
+        let data = self.graphql(
+            "linear.project_issues",
+            QUERY_PROJECT_ISSUES,
+            serde_json::json!({ "id": group_id, "first": PAGE_SIZE }),
+        )?;
+        let nodes = data
+            .get("issues")
+            .and_then(|i| i.get("nodes"))
+            .and_then(|n| n.as_array())
+            .ok_or_else(|| TaskError::Protocol {
+                provider: PROVIDER_ID,
+                message: "could not read the project's issues".into(),
+            })?;
+        Ok(nodes.iter().filter_map(parse_issue).collect())
+    }
+
     fn get_tasks(&self, ids: &[TaskId]) -> Result<Vec<Task>, TaskError> {
         // Tasks okena holds carry the UUID already, so this is normally no
         // lookup at all; a key still works, at a round trip each.
@@ -1393,6 +1457,27 @@ mod group_tests {
     }
 
     #[test]
+    fn a_project_says_where_it_stands_and_an_issue_names_its_milestone() {
+        let groups = parse_groups(&json!({
+            "project": {
+                "id": "p1",
+                "name": "Harness",
+                "url": "https://linear.app/x/project/harness",
+                "progress": 0.416,
+                "status": { "name": "In Progress" },
+            },
+            "projectMilestone": { "id": "m1", "name": "Beta" },
+        }));
+        let project = &groups[0];
+        assert_eq!(project.axis, GroupAxis::Project);
+        assert_eq!(project.status.as_deref(), Some("In Progress"));
+        assert_eq!(project.progress, Some(42));
+        assert_eq!(project.url.as_deref(), Some("https://linear.app/x/project/harness"));
+        assert_eq!(groups[1].axis, GroupAxis::Milestone);
+        assert_eq!(groups[1].name, "Beta");
+    }
+
+    #[test]
     fn absent_groupings_are_simply_absent() {
         // Verified against the live API: an issue with no project and no cycle
         // comes back with both keys present and null, which must not produce
@@ -1425,6 +1510,7 @@ mod group_tests {
     fn every_issue_query_carries_the_fields_it_spreads() {
         for query in [
             super::QUERY_ASSIGNED,
+            super::QUERY_PROJECT_ISSUES,
             super::QUERY_CHILDREN,
             super::QUERY_ISSUE,
             super::MUTATION_CREATE_ISSUE,

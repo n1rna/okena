@@ -3268,7 +3268,8 @@ pub async fn daemon_command_loop(
                 | ActionRequest::TaskUpdate { .. }
                 | ActionRequest::TaskSetState { .. }
                 | ActionRequest::TaskComment { .. }
-                | ActionRequest::TaskGetMany { .. }),
+                | ActionRequest::TaskGetMany { .. }
+                | ActionRequest::TaskGroupList { .. }),
             ) => {
                 let workspace = workspace.clone();
                 let workspace_tick = workspace_tick.clone();

@@ -648,6 +648,8 @@ impl HarnessPane {
         self.tasks.children.clear();
         self.tasks.children_loading = None;
         self.tasks.ancestors.clear();
+        self.tasks.whole_projects.clear();
+        self.tasks.project_issues.clear();
         // Any walk still running was for the old provider.
         self.tasks.ancestors_generation += 1;
         self.tasks.selected = None;
@@ -783,6 +785,9 @@ impl HarnessPane {
                             // "you are filtered to something that is gone".
                             this.tasks.filter.prune(&collect_facets(&this.tasks.tasks));
                             this.load_ancestors(cx);
+                            for project in this.tasks.whole_projects.clone() {
+                                this.load_project_issues(project, cx);
+                            }
                         }
                         Err(e) => {
                             // A rejected credential is the one failure with a
@@ -858,6 +863,70 @@ impl HarnessPane {
                         .into_iter()
                         .map(|t| (t.id.external_id.clone(), t))
                         .collect();
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Show a project whole, or go back to your share of it.
+    fn toggle_whole_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if self.tasks.whole_projects.remove(&project_id) {
+            self.tasks.project_issues.remove(&project_id);
+        } else {
+            self.tasks.whole_projects.insert(project_id.clone());
+            self.load_project_issues(project_id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Load every open task in a project, whoever holds it. What was loaded
+    /// before stays on screen until the answer lands.
+    fn load_project_issues(&mut self, project_id: String, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let provider = self.tasks.provider.clone();
+        cx.spawn(async move |this, cx| {
+            let request = ActionRequest::TaskGroupList {
+                provider: provider.clone(),
+                axis: GroupAxis::Project,
+                group_id: project_id.clone(),
+            };
+            let result = crate::blocking::unblock(move || {
+                client
+                    .post_action(request)
+                    .and_then(|v| v.ok_or_else(|| "the answer had no tasks".to_string()))
+                    .and_then(|v| {
+                        serde_json::from_value::<Vec<Task>>(v["tasks"].clone())
+                            .map_err(|e| format!("unexpected tasks: {e}"))
+                    })
+            })
+            .await;
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    // Turned off, or the provider switched, while it loaded.
+                    if this.tasks.provider != provider
+                        || !this.tasks.whole_projects.contains(&project_id)
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(tasks) => {
+                            crate::views::known_tasks::remember(&tasks, cx);
+                            this.tasks.project_issues.insert(project_id, tasks);
+                        }
+                        Err(e) => {
+                            // Nothing to show whole: say why, and do not leave
+                            // the toggle claiming otherwise.
+                            if !this.tasks.project_issues.contains_key(&project_id) {
+                                this.tasks.whole_projects.remove(&project_id);
+                            }
+                            this.report_error(
+                                format!("Could not load the project's tasks: {e}"),
+                                cx,
+                            );
+                        }
+                    }
                     cx.notify();
                 });
             });
@@ -1883,6 +1952,7 @@ impl HarnessPane {
             .iter()
             .chain(self.tasks.children.values().flatten())
             .chain(self.tasks.ancestors.values())
+            .chain(self.tasks.project_issues.values().flatten())
             .chain(self.tasks.opened.iter())
             .find(|t| t.id.external_id == external_id)
             .cloned()
@@ -2129,6 +2199,267 @@ impl HarnessPane {
             .into_any_element()
     }
 
+    /// A section's rows, under a heading per project when any task is in one
+    /// and, inside a project that has them, per milestone.
+    fn render_section_rows(
+        &self,
+        section: &'static str,
+        rows: Vec<TaskRow>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let groups = match super::task_tree::by_project(rows) {
+            Ok(groups) => groups,
+            Err(rows) => {
+                return rows
+                    .iter()
+                    .map(|row| self.render_task_row(row, cx).into_any_element())
+                    .collect();
+            }
+        };
+        let mut out = Vec::new();
+        for group in groups {
+            // Per section: folding a project under Tasks must not hide what is
+            // running in it under Active.
+            let project_id = group.project.as_ref().map_or("", |p| p.id.as_str());
+            let key = format!("project:{section}:{project_id}");
+            let collapsed = self.tasks.sections_collapsed.contains(&key);
+            out.push(self.render_project_header(key, &group, collapsed, cx));
+            if collapsed {
+                continue;
+            }
+            let headed = group.has_milestones();
+            for part in &group.milestones {
+                if headed {
+                    let id = part.milestone.as_ref().map_or("", |m| m.id.as_str());
+                    let key = format!("milestone:{section}:{project_id}:{id}");
+                    let collapsed = self.tasks.sections_collapsed.contains(&key);
+                    let name = part
+                        .milestone
+                        .as_ref()
+                        .map_or_else(|| "No milestone".to_string(), |m| m.name.clone());
+                    out.push(self.render_milestone_header(key, name, part.count, collapsed, cx));
+                    if collapsed {
+                        continue;
+                    }
+                }
+                out.extend(
+                    part.rows
+                        .iter()
+                        .map(|row| self.render_task_row(row, cx).into_any_element()),
+                );
+            }
+        }
+        out
+    }
+
+    /// Fold or unfold a project or milestone heading.
+    fn toggle_list_heading(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.tasks.sections_collapsed.remove(key) {
+            self.tasks.sections_collapsed.insert(key.to_string());
+        }
+        cx.notify();
+    }
+
+    /// A project's heading inside a section: its name, where the project
+    /// stands, how many of its tasks are here, and the way to see the rest.
+    fn render_project_header(
+        &self,
+        key: String,
+        group: &super::task_tree::ProjectRows,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let project = group.project.as_ref();
+        let name = project.map_or_else(|| "No project".to_string(), |p| p.name.clone());
+        let dot: Hsla = match project {
+            Some(p) => okena_ui::identity_color::identity_color(&p.name, 0.9),
+            None => rgb(t.text_muted).into(),
+        };
+        let muted = |text: String| {
+            div()
+                .flex_shrink_0()
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(t.text_muted))
+                .child(text)
+        };
+        // A small text button on the heading. It swallows the press, so
+        // using it does not also fold the project.
+        let button = |id: String, label: &'static str, on: bool| {
+            div()
+                .id(SharedString::from(id))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(if on { t.text_primary } else { t.text_muted }))
+                .when(on, |d| d.bg(rgb(t.bg_selection)))
+                .hover(|s| s.bg(rgb(t.bg_hover)))
+                .child(label)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+
+        let whole = project.is_some_and(|p| self.tasks.whole_projects.contains(&p.id));
+        // How many of the project's open tasks are not yours, once loaded.
+        let others = project
+            .filter(|_| whole)
+            .and_then(|p| self.tasks.project_issues.get(&p.id))
+            .map(|all| {
+                all.iter()
+                    .filter(|t| {
+                        !self
+                            .tasks
+                            .tasks
+                            .iter()
+                            .any(|m| m.id.external_id == t.id.external_id)
+                    })
+                    .count()
+            });
+
+        let toggle = key.clone();
+        h_flex()
+            .id(SharedString::from(format!("task-{key}")))
+            .cursor_pointer()
+            .w_full()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .py(px(5.0))
+            .bg(rgb(t.bg_secondary))
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .hover(|s| s.bg(rgb(t.bg_hover)))
+            .child(
+                div()
+                    .w(px(10.0))
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(if collapsed { "›" } else { "⌄" }),
+            )
+            .child(div().size(px(7.0)).flex_shrink_0().rounded_full().bg(dot))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui_text(12.0, cx))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if project.is_some() {
+                        t.text_secondary
+                    } else {
+                        t.text_muted
+                    }))
+                    .child(name),
+            )
+            .children(
+                project
+                    .and_then(|p| p.status.clone())
+                    .map(|status| muted(format!("· {status}"))),
+            )
+            .children(
+                project
+                    .and_then(|p| p.progress)
+                    .map(|done| muted(format!("· {done}%"))),
+            )
+            .child(div().flex_1())
+            .children(project.map(|p| {
+                let id = p.id.clone();
+                button(
+                    format!("task-{key}-whole"),
+                    if whole { "Everyone's" } else { "Mine" },
+                    whole,
+                )
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(if whole {
+                        "Showing every open task in this project. Click for yours only."
+                    } else {
+                        "Showing your tasks. Click for every open task in this project."
+                    })
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.toggle_whole_project(id.clone(), cx);
+                }))
+            }))
+            .children(project.and_then(|p| p.url.clone()).map(|url| {
+                button(format!("task-{key}-open"), "↗", false)
+                    .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Open the project").build(window, cx))
+                    .on_click(move |_, _, _| okena_core::process::open_url(&url))
+            }))
+            .child(muted(match others {
+                Some(others) if others > 0 => format!("{} + {others}", group.count),
+                _ => group.count.to_string(),
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| this.toggle_list_heading(&toggle, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// A milestone's heading inside a project: one step in, and quieter.
+    fn render_milestone_header(
+        &self,
+        key: String,
+        name: String,
+        count: usize,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let toggle = key.clone();
+        h_flex()
+            .id(SharedString::from(format!("task-{key}")))
+            .cursor_pointer()
+            .w_full()
+            .items_center()
+            .gap(px(6.0))
+            .pl(px(28.0))
+            .pr(px(12.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .hover(|s| s.bg(rgb(t.bg_hover)))
+            .child(
+                div()
+                    .w(px(10.0))
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(if collapsed { "›" } else { "⌄" }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child("◆"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_secondary))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(count.to_string()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| this.toggle_list_heading(&toggle, cx)),
+            )
+            .into_any_element()
+    }
+
     /// The Tasks island: the search box, the facets the loaded tasks offer,
     /// how the list is ordered, and — while anything narrows it — how much of
     /// it is showing.
@@ -2329,9 +2660,28 @@ impl HarnessPane {
             .tasks
             .iter()
             .chain(self.tasks.ancestors.values())
+            .chain(self.tasks.project_issues.values().flatten())
             .map(|t| (t.id.external_id.as_str(), t))
             .collect();
         let lookup = |id: &str| loaded.get(id).copied();
+        // The rest of every project shown whole: what is in it and not in
+        // your queue, narrowed like everything else. It lands under Tasks —
+        // nothing of yours is running on it.
+        let mine: std::collections::HashSet<&str> = self
+            .tasks
+            .tasks
+            .iter()
+            .map(|t| t.id.external_id.as_str())
+            .collect();
+        let others: Vec<Task> = self
+            .tasks
+            .whole_projects
+            .iter()
+            .filter_map(|id| self.tasks.project_issues.get(id))
+            .flatten()
+            .filter(|t| !mine.contains(t.id.external_id.as_str()) && self.tasks.filter.matches(t))
+            .cloned()
+            .collect();
 
         let mut body = v_flex()
             .id("tasks-list")
@@ -2366,9 +2716,8 @@ impl HarnessPane {
                     cx,
                 ));
             }
-            for row in super::task_tree::section_rows(active, lookup, &self.tasks.collapsed) {
-                body = body.child(self.render_task_row(&row, cx));
-            }
+            let rows = super::task_tree::section_rows(active, Vec::new(), lookup, &self.tasks.collapsed);
+            body = body.children(self.render_section_rows("active", rows, cx));
         }
 
         body = body.child(self.render_section_header(
@@ -2393,9 +2742,8 @@ impl HarnessPane {
                     cx,
                 ));
             }
-            for row in super::task_tree::section_rows(rest, lookup, &self.tasks.collapsed) {
-                body = body.child(self.render_task_row(&row, cx));
-            }
+            let rows = super::task_tree::section_rows(rest, others, lookup, &self.tasks.collapsed);
+            body = body.children(self.render_section_rows("tasks", rows, cx));
         }
 
         v_flex()
