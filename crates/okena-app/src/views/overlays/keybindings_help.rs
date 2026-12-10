@@ -191,6 +191,8 @@ pub struct KeybindingsHelp {
     /// Transient shortcut validation must not replace configuration errors.
     recording_error: Option<String>,
     rollback: Option<crate::keybindings::KeybindingConfig>,
+    /// The category the rail narrows the page to; `None` shows them all.
+    category: Option<&'static str>,
 }
 
 impl KeybindingsHelp {
@@ -239,6 +241,7 @@ impl KeybindingsHelp {
             file_error,
             recording_error: None,
             rollback: None,
+            category: None,
         }
     }
 
@@ -941,6 +944,67 @@ impl KeybindingsHelp {
         ))
     }
 
+    /// The rail down the left of the page: every category with shortcuts
+    /// left in it, and "All" on top. Clicking one narrows the page to it.
+    fn render_category_rail(
+        &self,
+        rail: &[(&'static str, usize)],
+        selected: Option<&'static str>,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        let item = |label: &'static str,
+                    count: usize,
+                    target: Option<&'static str>,
+                    cx: &mut Context<Self>| {
+            let on = selected == target;
+            h_flex()
+                .id(SharedString::from(format!("keybindings-rail-{label}")))
+                .cursor_pointer()
+                .justify_between()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(4.0))
+                .text_size(ui_text_md(cx))
+                .text_color(rgb(if on { t.text_primary } else { t.text_secondary }))
+                .when(on, |d| d.bg(rgb(t.bg_selection)))
+                .hover(|s| s.bg(rgb(t.bg_hover)))
+                .child(label)
+                .child(
+                    div()
+                        .text_size(ui_text_sm(cx))
+                        .text_color(rgb(t.text_muted))
+                        .child(count.to_string()),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.category = target;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        };
+        let mut items = vec![item("All", total, None, cx)];
+        items.extend(
+            rail.iter()
+                .map(|&(name, count)| item(name, count, Some(name), cx)),
+        );
+        v_flex()
+            .id("keybindings-rail")
+            .w(px(168.0))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .gap(px(1.0))
+            .p(px(8.0))
+            .border_r_1()
+            .border_color(rgb(t.border))
+            .children(items)
+    }
+
     fn render_category(
         &self,
         category: &str,
@@ -1348,6 +1412,19 @@ impl Render for KeybindingsHelp {
             "Other",
         ];
 
+        // What the rail lists: every category the search left something in,
+        // with how much. A selection the search emptied falls back to all of
+        // them, so a narrowed page never reads as "no such shortcut".
+        let rail: Vec<(&'static str, usize)> = category_order
+            .iter()
+            .filter_map(|c| categories.get(c).map(|rows| (*c, rows.len())))
+            .collect();
+        let selected = self
+            .category
+            .filter(|c| rail.iter().any(|(name, _)| name == c));
+        let total: usize = rail.iter().map(|(_, n)| n).sum();
+        let page_height = window.viewport_size().height * 0.88;
+
         let focus_handle = self.focus_handle.clone();
         let is_editing = self.editing.is_some();
 
@@ -1388,8 +1465,12 @@ impl Render for KeybindingsHelp {
             )
             .child(
                 modal_content("keybindings-modal", &t)
-                    .w(px(650.0))
-                    .max_h(px(700.0))
+                    // A page, not a dialog: wide enough for the category rail
+                    // beside the list, and as tall as the window allows, so
+                    // the whole keymap can be read rather than scrolled past.
+                    .w(px(920.0))
+                    .max_w(relative(0.94))
+                    .h(page_height)
                     // Stop click propagation on modal content
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1477,24 +1558,38 @@ impl Render for KeybindingsHelp {
                             )
                     }))
                     .child(
-                        // Scrollable content
-                        div()
-                            .id("keybindings-scroll")
+                        h_flex()
                             .flex_1()
-                            .overflow_y_scroll()
-                            .px(px(16.0))
-                            .py(px(12.0))
-                            .when(empty_results, |d| {
-                                d.child(div().py(px(20.0)).child("No matching commands"))
-                            })
-                            .when(!start_page_rows.is_empty(), |d| {
-                                d.child(render_start_page_shortcuts(&start_page_rows, cx))
-                            })
-                            .children(category_order.iter().filter_map(|category| {
-                                categories
-                                    .get(category)
-                                    .map(|bindings| self.render_category(category, bindings, cx))
-                            })),
+                            .min_h_0()
+                            .items_start()
+                            .child(self.render_category_rail(&rail, selected, total, cx))
+                            .child(
+                                // Scrollable content
+                                div()
+                                    .id("keybindings-scroll")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .px(px(16.0))
+                                    .py(px(12.0))
+                                    .when(empty_results, |d| {
+                                        d.child(div().py(px(20.0)).child("No matching commands"))
+                                    })
+                                    .when(selected.is_none() && !start_page_rows.is_empty(), |d| {
+                                        d.child(render_start_page_shortcuts(&start_page_rows, cx))
+                                    })
+                                    .children(
+                                        category_order
+                                            .iter()
+                                            .filter(|c| selected.is_none_or(|s| s == **c))
+                                            .filter_map(|category| {
+                                                categories.get(category).map(|bindings| {
+                                                    self.render_category(category, bindings, cx)
+                                                })
+                                            }),
+                                    ),
+                            ),
                     )
                     .child(
                         // Footer
