@@ -82,10 +82,11 @@ impl OverviewFilter {
         self.search = text.to_string();
     }
 
-    /// How many chips are picked, for the "Filters · 3" on the island's
-    /// button. The text is not one of them.
-    pub fn selected_count(&self) -> usize {
-        self.states.len() + self.roles.len()
+    /// How many role chips are picked, for the "Filters · 3" on the island's
+    /// button. States are not behind that button — they sit in the bar — and
+    /// the text is not a chip.
+    pub fn role_count(&self) -> usize {
+        self.roles.len()
     }
 
     /// Empty the text and the chips alike: there is one Clear.
@@ -197,12 +198,99 @@ pub(crate) fn collect_facets(candidates: &[Candidate]) -> Facets {
 /// The ids of the candidates that survive, in their original order. Each is
 /// judged on its own: a worktree does not bring in its parent, nor a parent
 /// its worktrees.
+#[cfg(test)]
 pub(crate) fn apply(filter: &OverviewFilter, candidates: &[Candidate]) -> Vec<String> {
     candidates
         .iter()
         .filter(|c| filter.matches(c))
         .map(|c| c.project.id.clone())
         .collect()
+}
+
+/// How many candidates are in each state, in the order chips are offered,
+/// leaving out states nobody is in. Counted before the filter, so a chip says
+/// how much picking it would show rather than how much is showing.
+pub(crate) fn state_counts(candidates: &[Candidate]) -> Vec<(AgentActivity, usize)> {
+    STATE_ORDER
+        .into_iter()
+        .filter_map(|state| {
+            let n = candidates
+                .iter()
+                .filter(|c| c.agent.is_some_and(|a| a.state == state))
+                .count();
+            (n > 0).then_some((state, n))
+        })
+        .collect()
+}
+
+/// Whether an agent in `state` is stalled until somebody answers it.
+pub(crate) fn waits_on_you(state: AgentActivity) -> bool {
+    matches!(
+        state,
+        AgentActivity::NeedsInput | AgentActivity::Waiting | AgentActivity::Blocked
+    )
+}
+
+/// The order an overview draws what the filter left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OverviewSort {
+    /// The workspace's own order: the sidebar's.
+    #[default]
+    Manual,
+    /// What needs you first, what is finished or stopped last.
+    State,
+    Name,
+}
+
+impl OverviewSort {
+    /// The next sort, in the order the island's button steps through them.
+    pub fn next(self) -> Self {
+        match self {
+            OverviewSort::Manual => OverviewSort::State,
+            OverviewSort::State => OverviewSort::Name,
+            OverviewSort::Name => OverviewSort::Manual,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OverviewSort::Manual => "Manual",
+            OverviewSort::State => "State",
+            OverviewSort::Name => "Name",
+        }
+    }
+}
+
+/// Where a state falls when sorting by it: the ones stalled on you on top,
+/// then what is ready to look at, what is running, and what has ended.
+fn state_rank(state: Option<AgentActivity>) -> u8 {
+    match state {
+        Some(AgentActivity::NeedsInput) => 0,
+        Some(AgentActivity::Waiting) => 1,
+        Some(AgentActivity::Blocked) => 2,
+        Some(AgentActivity::Unknown) => 3,
+        Some(AgentActivity::ReadyForReview) => 4,
+        Some(AgentActivity::Working) => 5,
+        Some(AgentActivity::Done) => 6,
+        Some(AgentActivity::Stopped) => 7,
+        None => 8,
+    }
+}
+
+/// [`apply`], then put in `sort`'s order. Stable, so within one state or one
+/// name the workspace's own order still holds.
+pub(crate) fn apply_sorted(
+    filter: &OverviewFilter,
+    sort: OverviewSort,
+    candidates: &[Candidate],
+) -> Vec<String> {
+    let mut kept: Vec<&Candidate> = candidates.iter().filter(|c| filter.matches(c)).collect();
+    match sort {
+        OverviewSort::Manual => {}
+        OverviewSort::State => kept.sort_by_key(|c| state_rank(c.agent.map(|a| a.state))),
+        OverviewSort::Name => kept.sort_by_key(|c| c.project.name.to_lowercase()),
+    }
+    kept.into_iter().map(|c| c.project.id.clone()).collect()
 }
 
 /// A chip's word for a state, as the card shows it.
@@ -440,5 +528,48 @@ mod tests {
         assert!(f.is_active());
         f.clear();
         assert!(!f.is_active());
+    }
+
+    #[test]
+    fn a_state_chip_counts_everyone_in_it_whatever_is_filtered() {
+        let (a, b, c) = (plain("a", "A", "/a"), plain("b", "B", "/b"), plain("c", "C", "/c"));
+        let all = [
+            agent(&a, AgentActivity::Waiting, AgentRole::Task),
+            agent(&b, AgentActivity::Working, AgentRole::Task),
+            agent(&c, AgentActivity::Waiting, AgentRole::Spec),
+        ];
+        assert_eq!(
+            super::state_counts(&all),
+            [(AgentActivity::Working, 1), (AgentActivity::Waiting, 2)]
+        );
+    }
+
+    #[test]
+    fn sorting_by_state_puts_what_is_stalled_on_you_first_and_keeps_ties_in_order() {
+        let (a, b, c, d) = (
+            plain("a", "Zed", "/a"),
+            plain("b", "alpha", "/b"),
+            plain("c", "Beta", "/c"),
+            plain("d", "delta", "/d"),
+        );
+        let all = [
+            agent(&a, AgentActivity::Stopped, AgentRole::Task),
+            agent(&b, AgentActivity::Working, AgentRole::Task),
+            agent(&c, AgentActivity::NeedsInput, AgentRole::Task),
+            agent(&d, AgentActivity::Working, AgentRole::Task),
+        ];
+        let none = OverviewFilter::default();
+        use super::{OverviewSort, apply_sorted};
+        assert_eq!(apply_sorted(&none, OverviewSort::Manual, &all), ["a", "b", "c", "d"]);
+        assert_eq!(apply_sorted(&none, OverviewSort::State, &all), ["c", "b", "d", "a"]);
+        assert_eq!(apply_sorted(&none, OverviewSort::Name, &all), ["b", "c", "d", "a"]);
+    }
+
+    #[test]
+    fn the_sort_button_comes_back_round_to_manual() {
+        use super::OverviewSort::{Manual, Name, State};
+        assert_eq!(Manual.next(), State);
+        assert_eq!(State.next(), Name);
+        assert_eq!(Name.next(), Manual);
     }
 }

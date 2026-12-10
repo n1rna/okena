@@ -29,9 +29,10 @@ use okena_core::agent_activity::AgentActivity;
 
 use super::WindowView;
 use super::overview_filter::{
-    AgentFacts, Candidate, Facets, OverviewFilter, apply, collect_facets, state_label,
+    AgentFacts, Candidate, Facets, OverviewFilter, OverviewSort, apply_sorted, collect_facets,
+    state_counts, state_label, waits_on_you,
 };
-use crate::workspace::state::AgentRole;
+use crate::views::agent_session::SessionCommand;
 
 /// One overview's search box and what it is narrowed to. Each window holds
 /// one per overview, so switching between them keeps both. Never saved: a
@@ -39,6 +40,8 @@ use crate::workspace::state::AgentRole;
 pub(super) struct OverviewSearch {
     pub input: Entity<SimpleInputState>,
     pub filter: OverviewFilter,
+    /// The order the grid draws what the filter left.
+    pub sort: OverviewSort,
 }
 
 impl OverviewSearch {
@@ -66,6 +69,7 @@ impl OverviewSearch {
         Self {
             input,
             filter: OverviewFilter::default(),
+            sort: OverviewSort::default(),
         }
     }
 }
@@ -77,6 +81,33 @@ pub(super) struct NarrowedOverview {
     /// How many there were before the bar narrowed them.
     pub total: usize,
     pub facets: Facets,
+    /// On Agents: how many sessions are in each state, before the filter.
+    pub state_counts: Vec<(AgentActivity, usize)>,
+    /// On Agents: the state of each session the grid draws, for the actions
+    /// that run on all of them.
+    pub shown_states: Vec<(String, AgentActivity)>,
+}
+
+impl NarrowedOverview {
+    /// How many sessions, shown or not, are stalled until you answer.
+    fn waiting(&self) -> usize {
+        self.state_counts
+            .iter()
+            .filter(|(state, _)| waits_on_you(*state))
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// The shown sessions a bulk command applies to: stopping is for what
+    /// runs, resuming and closing for what has stopped.
+    fn targets(&self, command: SessionCommand) -> Vec<String> {
+        let stopped = matches!(command, SessionCommand::Restart | SessionCommand::Close);
+        self.shown_states
+            .iter()
+            .filter(|(_, state)| (*state == AgentActivity::Stopped) == stopped)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
 }
 
 impl WindowView {
@@ -144,11 +175,22 @@ impl WindowView {
             })
             .collect();
         let facets = collect_facets(&candidates);
-        let mut filter = self.overview_search(agents).filter.clone();
+        let search = self.overview_search(agents);
+        let mut filter = search.filter.clone();
         filter.prune(&facets);
+        let shown = apply_sorted(&filter, search.sort, &candidates);
+        let shown_states = shown
+            .iter()
+            .filter_map(|id| {
+                let c = candidates.iter().find(|c| &c.project.id == id)?;
+                Some((id.clone(), c.agent?.state))
+            })
+            .collect();
         NarrowedOverview {
-            shown: apply(&filter, &candidates),
+            shown,
             total: candidates.len(),
+            state_counts: state_counts(&candidates),
+            shown_states,
             facets,
         }
     }
@@ -228,6 +270,7 @@ impl WindowView {
         self.overview_search_open = open;
         if !open {
             self.overview_menu_open = false;
+            self.overview_actions_open = false;
         }
         let input = self.overview_search(agents).input.clone();
         if open {
@@ -259,6 +302,47 @@ impl WindowView {
         island_anchor(content).into_any_element()
     }
 
+    /// Expand `project_id` to fill the view, as its Focus button does.
+    fn expand_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        let window_id = self.window_id;
+        let workspace = self.workspace.clone();
+        self.focus_manager.update(cx, |fm, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.set_focused_project(fm, window_id, Some(project_id), cx);
+            });
+            cx.notify();
+        });
+    }
+
+    /// Run a session command on each of `ids`, and say how many it reached.
+    fn run_on_sessions(
+        &mut self,
+        command: SessionCommand,
+        ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let columns: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.project_columns.get(id).cloned())
+            .collect();
+        for column in &columns {
+            column.update(cx, |col, cx| col.run_session_command(command, window, cx));
+        }
+        let verb = match command {
+            SessionCommand::Stop => "Stopping",
+            SessionCommand::Close => "Closing",
+            _ => "Resuming",
+        };
+        let n = columns.len();
+        crate::views::panels::toast::ToastManager::info(
+            format!("{verb} {n} session{}", if n == 1 { "" } else { "s" }),
+            cx,
+        );
+        self.overview_actions_open = false;
+        cx.notify();
+    }
+
     fn render_island(
         &self,
         agents: bool,
@@ -267,9 +351,21 @@ impl WindowView {
     ) -> AnyElement {
         let search = self.overview_search(agents);
         let active = search.filter.is_active();
+        let first = narrowed.shown.first().cloned();
 
         let mut row = island_bar("overview-island", cx).child(
             island_search_box("overview-search", &search.input, cx)
+                // Enter goes to the top match: type a few letters of an agent
+                // or project and land in it, without reaching for the mouse.
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
+                    if event.keystroke.key != "enter" || event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    if let Some(id) = first.clone() {
+                        cx.stop_propagation();
+                        this.expand_project(id, cx);
+                    }
+                }))
                 // Esc clears the text and hands focus back; on an empty
                 // box it closes the island.
                 .on_action(cx.listener(move |this, _: &Cancel, window, cx| {
@@ -283,26 +379,68 @@ impl WindowView {
                 })),
         );
 
-        // Only Agents has filters, and only while some agent offers a value:
-        // a button that opens an empty menu is worse than no button.
-        let has_filters =
-            agents && !(narrowed.facets.states.is_empty() && narrowed.facets.roles.is_empty());
-        if has_filters {
+        // On Agents, where every session stands, always in view: each state
+        // somebody is in, with how many, and a click narrows to it.
+        for &(state, n) in &narrowed.state_counts {
             row = row.child(
-                island_filters_button(
-                    "overview-filters",
-                    search.filter.selected_count(),
-                    self.overview_menu_open,
+                island_chip(
+                    SharedString::from(format!("overview-state-{state:?}")),
+                    format!("{} {n}", state_label(state)),
+                    search.filter.state_selected(state),
                     cx,
                 )
-                .on_click(cx.listener(|this, _, _window, cx| {
-                    this.overview_menu_open = !this.overview_menu_open;
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.agents_search.filter.toggle_state(state);
                     cx.notify();
                 })),
             );
         }
 
-        let bar = row
+        // Roles are the one thing behind Filters, and only while some agent
+        // has one: a button that opens an empty menu is worse than no button.
+        let has_filters = agents && !narrowed.facets.roles.is_empty();
+        if has_filters {
+            row = row.child(
+                island_filters_button(
+                    "overview-filters",
+                    search.filter.role_count(),
+                    self.overview_menu_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.overview_menu_open = !this.overview_menu_open;
+                    this.overview_actions_open = false;
+                    cx.notify();
+                })),
+            );
+        }
+
+        // Agents only: the Projects page lays its cards out by repository,
+        // and an order it would not follow is not offered.
+        if agents {
+            row = row.child(
+                island_button("overview-sort", format!("Sort: {}", search.sort.label()), cx)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.agents_search.sort = this.agents_search.sort.next();
+                        cx.notify();
+                    })),
+            );
+        }
+
+        // What can be done to everything on screen at once. Each line says
+        // how many it reaches, and one that reaches none is not offered.
+        let bulk: Vec<(&'static str, SessionCommand, Vec<String>)> = [
+            ("Stop", SessionCommand::Stop),
+            ("Resume", SessionCommand::Restart),
+            ("Close", SessionCommand::Close),
+        ]
+        .into_iter()
+        .map(|(verb, command)| (verb, command, narrowed.targets(command)))
+        .filter(|(_, _, ids)| !ids.is_empty())
+        .collect();
+        let has_actions = agents && !bulk.is_empty();
+
+        let mut bar = row
             .children(active.then(|| island_count(narrowed.shown.len(), narrowed.total, cx)))
             .children(active.then(|| {
                 island_button("overview-clear", "Clear", cx).on_click(cx.listener(
@@ -310,7 +448,39 @@ impl WindowView {
                         this.clear_overview_filter(agents, cx);
                     },
                 ))
-            }))
+            }));
+        if has_actions {
+            bar = bar.child(
+                island_chip("overview-actions", "Actions", self.overview_actions_open, cx)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.overview_actions_open = !this.overview_actions_open;
+                        this.overview_menu_open = false;
+                        cx.notify();
+                    })),
+            );
+        }
+        if agents && narrowed.waiting() > 0 {
+            bar = bar.child(
+                island_button("overview-next-waiting", "Next waiting →", cx).on_click(
+                    cx.listener(|this, _, _window, cx| this.step_agent(1, true, cx)),
+                ),
+            );
+        }
+        let bar = bar
+            .child(
+                island_button(
+                    "overview-new",
+                    if agents { "+ Agent" } else { "+ Project" },
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    if agents {
+                        window.dispatch_action(Box::new(crate::keybindings::ShowAgentLauncher), cx);
+                    } else {
+                        window.dispatch_action(Box::new(crate::keybindings::NewProject), cx);
+                    }
+                }),
+            )
             .child(
                 island_close(
                     "overview-island-close",
@@ -322,64 +492,67 @@ impl WindowView {
                 })),
             );
 
-        // The menu the button opens: the states and roles on offer, each
-        // under its own heading.
-        let menu = (has_filters && self.overview_menu_open).then(|| {
-            let chip = |id: String, label: String, on: bool, chip: Chip, cx: &mut Context<Self>| {
-                island_chip(SharedString::from(id), label, on, cx).on_click(cx.listener(
-                    move |this, _, _window, cx| {
-                        let filter = &mut this.agents_search.filter;
-                        match chip {
-                            Chip::State(s) => filter.toggle_state(s),
-                            Chip::Role(r) => filter.toggle_role(r),
-                        }
+        // The menu above the bar: the roles on offer, or the bulk actions.
+        let menu = if has_filters && self.overview_menu_open {
+            let roles: Vec<_> = narrowed
+                .facets
+                .roles
+                .iter()
+                .map(|&r| {
+                    island_chip(
+                        SharedString::from(format!("overview-role-{r:?}")),
+                        r.badge().to_string(),
+                        search.filter.role_selected(r),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.agents_search.filter.toggle_role(r);
                         cx.notify();
-                    },
-                ))
-            };
-            let mut menu = island_menu("overview-island-menu", cx);
-            if !narrowed.facets.states.is_empty() {
-                let states: Vec<_> = narrowed
-                    .facets
-                    .states
-                    .iter()
-                    .map(|&s| {
-                        chip(
-                            format!("overview-state-{s:?}"),
-                            state_label(s).to_string(),
-                            search.filter.state_selected(s),
-                            Chip::State(s),
-                            cx,
-                        )
-                    })
-                    .collect();
-                menu = menu.child(island_menu_group("State", states, cx));
-            }
-            if !narrowed.facets.roles.is_empty() {
-                let roles: Vec<_> = narrowed
-                    .facets
-                    .roles
-                    .iter()
-                    .map(|&r| {
-                        chip(
-                            format!("overview-role-{r:?}"),
-                            r.badge().to_string(),
-                            search.filter.role_selected(r),
-                            Chip::Role(r),
-                            cx,
-                        )
-                    })
-                    .collect();
-                menu = menu.child(island_menu_group("Role", roles, cx));
-            }
-            menu
-        });
+                    }))
+                })
+                .collect();
+            Some(
+                island_menu("overview-island-menu", cx)
+                    .child(island_menu_group("Role", roles, cx)),
+            )
+        } else if has_actions && self.overview_actions_open {
+            let scope = if active { "shown" } else { "all" };
+            let items: Vec<_> = bulk
+                .into_iter()
+                .map(|(verb, command, ids)| {
+                    let what = if command == SessionCommand::Stop {
+                        "running"
+                    } else {
+                        "stopped"
+                    };
+                    island_chip(
+                        SharedString::from(format!("overview-bulk-{verb}")),
+                        format!("{verb} {} {what}", ids.len()),
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_on_sessions(command, ids.clone(), window, cx);
+                    }))
+                })
+                .collect();
+            Some(
+                island_menu("overview-island-actions", cx).child(island_menu_group(
+                    &format!("On {scope} sessions"),
+                    items,
+                    cx,
+                )),
+            )
+        } else {
+            None
+        };
         let open = menu.is_some();
         island_stack(menu, bar)
             // A click anywhere outside the menu and the bar shuts the menu.
             .when(open, |d| {
                 d.on_mouse_down_out(cx.listener(|this, _, _window, cx| {
                     this.overview_menu_open = false;
+                    this.overview_actions_open = false;
                     cx.notify();
                 }))
             })
@@ -395,9 +568,18 @@ impl WindowView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.overview_search(agents).filter.is_active();
+        // Closed, it still says the one thing worth knowing at a glance:
+        // whether anything is stalled on you.
+        let label = match narrowed.waiting() {
+            0 => pill_label(active, narrowed.shown.len(), narrowed.total),
+            n => format!(
+                "{} · {n} waiting",
+                pill_label(active, narrowed.shown.len(), narrowed.total)
+            ),
+        };
         island_pill(
             "overview-island-pill",
-            pill_label(active, narrowed.shown.len(), narrowed.total),
+            label,
             active,
             shortcut_for_action("ToggleOverviewSearch"),
             cx,
@@ -446,11 +628,4 @@ impl WindowView {
             )
             .into_any_element()
     }
-}
-
-/// Which half of the filter a chip toggles.
-#[derive(Clone, Copy)]
-enum Chip {
-    State(AgentActivity),
-    Role(AgentRole),
 }

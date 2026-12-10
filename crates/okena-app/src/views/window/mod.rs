@@ -305,6 +305,9 @@ pub struct WindowView {
     overview_search_open: bool,
     /// Whether the island's filter menu is open. Shut by default.
     overview_menu_open: bool,
+    /// Whether the island's Actions menu is open. One menu at a time: opening
+    /// either shuts the other.
+    overview_actions_open: bool,
 }
 
 impl WindowView {
@@ -589,6 +592,7 @@ impl WindowView {
             agents_search: overview_bar::OverviewSearch::new(true, cx),
             overview_search_open: true,
             overview_menu_open: false,
+            overview_actions_open: false,
         };
 
         // Slice 07 cri 7: persist OS bounds back into this window's
