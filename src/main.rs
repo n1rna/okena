@@ -201,6 +201,9 @@ fn run_headless(listen_addr: Option<IpAddr>) -> anyhow::Result<()> {
 }
 
 fn main() {
+    if let Some(code) = okena_cli::agent::try_handle_report() {
+        std::process::exit(code);
+    }
     if let Err(error) = okena_remote_server::local::remember_current_executable() {
         eprintln!("Warning: failed to remember executable path: {error}");
     }
@@ -846,13 +849,7 @@ fn main() {
                     .connection_status_board(connection_id)
             });
             match remote {
-                Some(remote) => okena_ui::board::StatusBoard {
-                    enabled: board.enabled,
-                    columns: &remote.columns,
-                    no_status_color: remote.no_status_color,
-                    no_status_at: remote.no_status_at.min(remote.columns.len()),
-                    foreign: true,
-                },
+                Some(remote) => okena_ui::board::StatusBoard::from_daemon(board.enabled, remote),
                 None => okena_ui::board::StatusBoard {
                     enabled: board.enabled,
                     columns: &board.columns,
