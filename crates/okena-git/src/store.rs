@@ -436,7 +436,13 @@ mod tests {
         }
 
         fn checkout(&self, name: &str) -> PathBuf {
-            git_in(self.dir.path(), &["clone", "remote.git", name]);
+            // autocrlf off for the checkout itself: set afterwards (as
+            // `identity` does), a Windows runner's CRLF checkout would already
+            // differ from the index, and the clone would read as dirty.
+            git_in(
+                self.dir.path(),
+                &["clone", "-c", "core.autocrlf=false", "remote.git", name],
+            );
             let path = self.dir.path().join(name);
             identity(&path);
             path

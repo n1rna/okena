@@ -439,7 +439,7 @@ pub(crate) mod tests {
         let got = w.catalog.resolve(&[picked.clone(), escape]);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].reference, picked);
-        assert!(got[0].path.ends_with("notes/workflows/release.md"));
+        assert!(Path::new(&got[0].path).ends_with("notes/workflows/release.md"));
     }
 
     #[test]

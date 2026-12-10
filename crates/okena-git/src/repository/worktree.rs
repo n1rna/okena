@@ -714,8 +714,12 @@ pub fn fetch_and_fast_forward(repo_path: &Path, worktree_path: &Path, default_br
 pub fn remove_worktree(verified: &VerifiedWorktree, force: bool) -> GitResult<()> {
     revalidate_verified_worktree(verified)?;
     let wt_str = path_str(&verified.checkout_path)?;
+    // Run from the parent checkout, never the worktree: Windows refuses to
+    // delete a directory that is a process's current directory, git's own
+    // included ("failed to delete …: Permission denied").
+    let parent_str = path_str(&verified.parent_path)?;
 
-    let mut args = vec!["-C", wt_str, "worktree", "remove"];
+    let mut args = vec!["-C", parent_str, "worktree", "remove"];
 
     if force {
         args.push("--force");

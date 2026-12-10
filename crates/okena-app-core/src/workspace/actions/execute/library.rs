@@ -476,7 +476,7 @@ mod tests {
         okena_knowledge::registry::register(&registry, &knowledge.to_string_lossy(), None)
             .expect("register the knowledge store");
 
-        let spec = sandbox.join("spec/eng");
+        let spec = sandbox.join("spec").join("eng");
         write(&spec.join("openspec/config.yaml"), "schema: spec-driven\n");
         write(&spec.join("openspec/specs/release/spec.md"), "# Release\n\nShip weekly.");
         write(
@@ -484,7 +484,7 @@ mod tests {
             "# Add login\n\nTag the build.",
         );
 
-        let freeform = sandbox.join("freeform/eng");
+        let freeform = sandbox.join("freeform").join("eng");
         write(&freeform.join("workflows/release.md"), "# Release checklist\n\nTag it.");
         write(&freeform.join("adr/0001.md"), "# Two processes");
 

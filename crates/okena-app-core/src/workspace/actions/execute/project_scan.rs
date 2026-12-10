@@ -393,7 +393,7 @@ mod tests {
         match read_project_map(repo.to_str(), "p") {
             ActionResult::Ok(Some(v)) => assert_eq!(
                 v["root_key"],
-                format!("knowledge:path:{}", repo.join(".okena/knowledge").display())
+                format!("knowledge:path:{}", repo.join(".okena").join("knowledge").display())
             ),
             _ => panic!("expected a report"),
         }

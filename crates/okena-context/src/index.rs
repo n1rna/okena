@@ -498,12 +498,10 @@ mod tests {
                 .is_empty()
         );
         // Wait for the watcher, then search once so the subscription is made.
-        let knowledge = w
-            .dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join("shop/.okena/knowledge");
+        let knowledge = okena_core::fs::join_relative(
+            &okena_core::fs::canonical(w.dir.path()),
+            "shop/.okena/knowledge",
+        );
         {
             let state = index.state.lock();
             state.watches[&knowledge]
@@ -530,7 +528,7 @@ mod tests {
         }
 
         // A new knowledge doc in a followed store shows up the same way.
-        let store = w.dir.path().canonicalize().unwrap().join("acme");
+        let store = okena_core::fs::canonical(w.dir.path()).join("acme");
         index.search(&w.catalog, "", &shop, true, 50);
         {
             let state = index.state.lock();
