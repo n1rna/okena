@@ -65,9 +65,19 @@ Before it connects, `claude` may wait on a start-up dialog: the folder-trust
 question, then the development-channels warning that Okena's own
 `--dangerously-load-development-channels` causes. While neither the hooks nor
 the channel are attached, a session read reads the pane's screen:
-`startup_dialog` names the dialog (`trust`, `channels` or `null`) only while
-`claude` is the foreground process, so a dialog left on screen by a `claude`
-that exited does not count (a dialog on screen costs a foreground probe).
+`startup_dialog` names the dialog only while `claude` is the foreground
+process, so a dialog left on screen by a `claude` that exited does not count (a
+dialog on screen costs a foreground probe). It is `trust`, `channels`,
+`onboarding` (the first-run theme or login screen), `bypass_permissions` (the
+`--dangerously-skip-permissions` warning), `resume_picker` (`--resume` without
+an id), `unknown` (another list of options under a rule and a question) or
+`null`. Except for `trust` and `channels`, a screen is named by the last `❯`
+list on it only, since text above may be left by a program that exited.
+`startup_text` (at most 1000 characters) is the screen's question and options
+as `question [option | option]`, for any of them. A client older than a
+variant fails to parse a session that shows it, so new variants come with
+this field. `/v1/state` does not carry either: it would cost a foreground
+probe of every pane on every poll.
 `?probe_foreground=true` also reports that process as `foreground_command`
 (absent at a shell prompt).
 
@@ -93,7 +103,18 @@ preload's decision (`GUARDED_FLAGS` and `SUBCOMMANDS` in
 and after typed `--` arguments a connection timeout names them as one possible
 cause, next to a slow start. It accepts the
 channels warning; the trust dialog only with `--trust`, else it exits 1 and
-leaves the dialog open, and a second run with `--trust` resumes from it. A key
+leaves the dialog open, and a second run with `--trust` resumes from it. It
+answers nothing else: once `onboarding`, `bypass_permissions` or
+`resume_picker` has shown for 2 s (a new `claude` may not have drawn over one
+an exited `claude` left yet), it exits 1 with `startup_text` and what to do (finish onboarding once,
+or set `hasCompletedOnboarding` and `theme` in the config directory's
+`.claude.json`; answer the warning in the pane or start without
+`--dangerously-skip-permissions`; pick the session in the pane or pass
+`-- --resume <id>`), and leaves the screen open. An `unknown` screen may pass
+on its own, so it keeps waiting, and a timeout while one shows names its
+`startup_text`. A pane that already shows an `unknown` screen before start
+types anything is refused, as a `claude` without Okena's hooks shows its own
+lists. A key
 is sent only when a fresh read of the screen still shows the dialog the session
 named: an arrow towards the confirming option, or Enter on it, at most one key
 per 700 ms. Once the channel is attached (with `claude_remote_channel` off:
@@ -111,11 +132,17 @@ is idle with nothing queued; `dialog` when a dialog waits for an answer;
 
 ## Client endpoints
 
-All take the bearer token. Errors have a plain-text body.
+All take the bearer token. Errors have a plain-text body. A session read
+(`GET /v1/claude/terminals/{id}`) and a prompt spawn (or reattach) a pane of
+the saved workspace that nothing has spawned yet, as `okena read` does: a
+headless daemon spawns no pane at start, so after a restart the first
+`claude start` or `claude show` brings it up. The transcript and subagent
+routes do the same only while the hooks have not reported a transcript;
+answering a dialog never does.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /v1/claude/terminals/{id}?probe_foreground=` | Session: `session_id`, `hooks_attached`, `busy`, open `dialogs`, `running_subagents`, `pr_links`, `startup_dialog`, `foreground_command` |
+| `GET /v1/claude/terminals/{id}?probe_foreground=` | Session: `session_id`, `hooks_attached`, `busy`, open `dialogs`, `running_subagents`, `pr_links`, `startup_dialog`, `startup_text`, `foreground_command` |
 | `GET /v1/claude/sessions/{session_id}` | The session of the pane that runs it, same shape as above (`terminal_id` names the pane); `404` when no pane does |
 | `GET /v1/claude/terminals/{id}/transcript?cursor=&before=&session_id=&agent_id=` | Transcript page, see [Transcript](#transcript) |
 | `GET /v1/claude/terminals/{id}/subagents` | The session's subagents, see [Subagents](#subagents) |
@@ -173,9 +200,29 @@ daemon restart only after its next hook event.
 
 | `delivery` | When |
 |---|---|
-| `channel` | The channel server is polling and the prompt is not a slash command. Claude queues the prompt after a running turn. The TUI shows it as `← okena-remote: …`. |
-| `pty` | No channel or a slash command, Claude is idle: the text is pasted into the pane and submitted. |
-| `queued` | No channel or a slash command, Claude is in a turn: the prompt is typed in when the turn ends (see [Turns and liveness](#turns-and-liveness)). |
+| `channel` | The channel server is polling, the prompt is not a slash command, and `claude` acts on the channel (below). Claude queues the prompt after a running turn. The TUI shows it as `← okena-remote: …`. |
+| `pty` | No working channel or a slash command, Claude is idle: the text is pasted into the pane and submitted. |
+| `queued` | No working channel or a slash command, Claude is in a turn: the prompt is typed in when the turn ends (see [Turns and liveness](#turns-and-liveness)). |
+
+A polling channel server does not prove that `claude` acts on what it hands
+over: one without a claude.ai login, or one started without
+`--dangerously-load-development-channels`, takes the prompt and drops it. So
+the first channel prompt of a session goes to an idle `claude` only, and the
+request waits up to 5 s for the `UserPromptSubmit` hook of that prompt (Claude
+submits it as `<channel source="okena-remote">…</channel>`). If it comes, the
+answer is `channel` and the channel is used for the rest of the session, busy
+or not. If not, the prompt is taken back when no poll took it yet, typed into
+the pane (`pty`, or `queued`), and the channel is skipped until the next
+`SessionStart`. A session that ends, or another that takes the pane, while
+the request waits ends it with `409`; nothing is typed, though a `claude` that
+already took the prompt from the channel may still run it. Until the channel
+has confirmed a prompt, a busy `claude` gets `queued`, or the channel when
+nothing can be typed into the pane (see Limitations); after a daemon restart,
+before the first hook, a `claude` the daemon sees busy gets `409`. The prompt
+can arrive twice when its hook comes after the daemon has started typing it
+(the daemon logs the fallback), or reports other text than was sent. Before the first hook of a pane, the
+check cannot tell a delayed submit of an ended session from a resumed one, and
+takes it.
 
 `400` means an empty prompt or one over 64 KiB. `409` means the prompt cannot
 be delivered: no `claude` runs in the pane, Claude is busy and no `Stop` hook
@@ -265,10 +312,11 @@ subagent's transcript; an id that is not ASCII letters, digits, `-` or `_` is a
 - A `claude` that dies without a `SessionEnd` hook stays listed as connected
   until a session read finds the pane's shell running nothing (see
   [Turns and liveness](#turns-and-liveness)). Until its channel stops polling,
-  a prompt is still accepted for the channel and lost.
+  a prompt is still accepted for a channel that worked and lost.
 - A prompt is typed into the pane only when the pane's foreground process is
   named `claude`. One started with `exec` or through a wrapper gets prompts
-  only through the channel.
+  only through the channel; when it does not act on the channel, a prompt to it
+  idle fails with `409` after the 5 s check.
 - Hook events run asynchronously. Events from an ended session, and events
   from another session than the current one before its `SessionStart`, are
   ignored.

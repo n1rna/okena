@@ -7116,6 +7116,7 @@ version = "0.8.0"
 dependencies = [
  "log",
  "okena-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -7222,6 +7223,7 @@ dependencies = [
  "dirs 5.0.1",
  "gpui-fast",
  "log",
+ "okena-agent-harnesses",
  "okena-automations",
  "okena-context",
  "okena-core",
