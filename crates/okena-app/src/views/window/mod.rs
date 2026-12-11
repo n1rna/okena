@@ -2,8 +2,6 @@ mod extension_views;
 mod grid_layout;
 mod handlers;
 mod overview_bar;
-mod overview_filter;
-pub(crate) use overview_filter::state_label as overview_filter_state_label;
 mod harness_columns;
 mod pane_switcher;
 mod project_cards;
@@ -229,6 +227,9 @@ pub struct WindowView {
     pane_move: Entity<PaneMoveState>,
     /// Focus handle for capturing global keybindings
     focus_handle: FocusHandle,
+    /// A check is queued for the next frame: whether the element holding
+    /// the keyboard is still not drawn (see `repair_stale_focus`).
+    focus_check_queued: bool,
     /// Scroll handle for horizontal scrolling of project columns
     projects_scroll_handle: ScrollHandle,
     /// Persistent container bounds for projects grid (used to compute pixel widths)
@@ -295,19 +296,6 @@ pub struct WindowView {
     last_project_paths: HashMap<String, String>,
     /// Last observed wholesale workspace data replacement epoch.
     last_data_replacement_epoch: u64,
-    /// The search island under the Projects overview. Per window and per
-    /// overview, held here rather than in `WindowState` so it is never saved.
-    projects_search: overview_bar::OverviewSearch,
-    /// The search box and chips under the Agents overview.
-    agents_search: overview_bar::OverviewSearch,
-    /// Whether the overviews' search island is open, or closed to its pill.
-    /// One for both overviews, so switching keeps it as it was.
-    overview_search_open: bool,
-    /// Whether the island's filter menu is open. Shut by default.
-    overview_menu_open: bool,
-    /// Whether the island's Actions menu is open. One menu at a time: opening
-    /// either shuts the other.
-    overview_actions_open: bool,
 }
 
 impl WindowView {
@@ -559,6 +547,7 @@ impl WindowView {
             active_drag: new_active_drag(),
             pane_move,
             focus_handle,
+            focus_check_queued: false,
             projects_scroll_handle: ScrollHandle::new(),
             harness_panes: Vec::new(),
             extension_panes: std::collections::HashMap::new(),
@@ -588,11 +577,6 @@ impl WindowView {
             center_next_navigation: false,
             last_project_paths: HashMap::new(),
             last_data_replacement_epoch,
-            projects_search: overview_bar::OverviewSearch::new(false, cx),
-            agents_search: overview_bar::OverviewSearch::new(true, cx),
-            overview_search_open: true,
-            overview_menu_open: false,
-            overview_actions_open: false,
         };
 
         // Slice 07 cri 7: persist OS bounds back into this window's

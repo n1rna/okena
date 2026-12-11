@@ -810,7 +810,7 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
         "ToggleOverviewSearch",
         ActionDescription {
             name: "Toggle Search Island",
-            description: "Open or close the search island on Tasks, Library and the Agents and Projects overviews",
+            description: "Open or close the search island on Tasks and Library",
             category: "Layout",
             factory: || Box::new(ToggleOverviewSearch),
         },
@@ -819,7 +819,7 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
         "FocusIslandSearch",
         ActionDescription {
             name: "Search This Page",
-            description: "Put the cursor in the search island on Tasks, Library and the Agents and Projects overviews, opening it first if it is closed. A focused terminal keeps the key for its own search",
+            description: "Put the cursor in the search island on Tasks and Library, opening it first if it is closed. A focused terminal keeps the key for its own search",
             category: "Layout",
             factory: || Box::new(FocusIslandSearch),
         },

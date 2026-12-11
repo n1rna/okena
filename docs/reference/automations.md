@@ -231,8 +231,8 @@ flow (`prompt_render`), so a knowledge store's override applies. The leading
 `[okena loop]` becomes `[okena]`, so the agent does not take the message for a
 running loop. While the agent is stopped, the chips only say so. Wherever the
 same card is drawn without a session, such as a task's detail, the chips are
-plain. On every PR card the `PR #N` chip opens a menu: **Copy PR number**,
-**Copy link**, **Open on GitHub**.
+plain. On every PR card a click on the `PR #N` chip opens the pull request,
+and the small copy button joined to its right copies its link.
 
 Waiting is free. CI running, a reviewer who has not reviewed, or GitHub not
 having merged yet spends no nudge, and an agent that stops to wait for them is
