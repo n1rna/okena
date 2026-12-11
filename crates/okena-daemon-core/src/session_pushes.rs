@@ -55,7 +55,9 @@ fn main_checkout(dir: &Path) -> Option<String> {
     } else {
         git::get_repo_root(dir)?
     };
-    Some(root.to_string_lossy().into_owned())
+    // The common dir is canonicalized, which on Windows spells it `\\?\C:\…`;
+    // project paths never are, so the recorded checkout would match none.
+    Some(okena_core::fs::canonical(&root).to_string_lossy().into_owned())
 }
 
 /// Record `pushed` on session `session_id`, once. Returns whether the session

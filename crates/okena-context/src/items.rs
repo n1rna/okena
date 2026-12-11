@@ -80,7 +80,7 @@ pub fn map_items(owner: &Owner, knowledge_root: &Path) -> MapItems {
     // An entry's doc is where the prose about it is; without one, the
     // manifest itself is the thing to read.
     let path_of = |doc: Option<&str>| -> PathBuf {
-        doc.map(|d| knowledge_root.join(d))
+        doc.map(|d| okena_core::fs::join_relative(knowledge_root, d))
             .filter(|p| p.is_file())
             .unwrap_or_else(|| manifest.clone())
     };
@@ -153,7 +153,7 @@ pub fn spec_items(owner: &Owner, root: &Path) -> Vec<ContextItem> {
     let tree = okena_openspec::tree::read_tree(root);
     let mut items = Vec::new();
     for spec in &tree.specs {
-        let path = root.join(&spec.path);
+        let path = okena_core::fs::join_relative(root, &spec.path);
         items.push(owner.item(
             ContextKind::Spec,
             owner.locator(&path),
@@ -163,7 +163,7 @@ pub fn spec_items(owner: &Owner, root: &Path) -> Vec<ContextItem> {
         ));
     }
     for change in &tree.changes {
-        let dir = root.join(&change.path);
+        let dir = okena_core::fs::join_relative(root, &change.path);
         let proposal = dir.join("proposal.md");
         items.push(owner.item(
             ContextKind::Spec,
@@ -189,7 +189,7 @@ pub fn knowledge_items(owner: &Owner, root: &Path) -> Vec<ContextItem> {
                 KnowledgeKind::Agent => ContextKind::Agent,
                 KnowledgeKind::Template => return None,
             };
-            let path = root.join(&entry.path);
+            let path = okena_core::fs::join_relative(root, &entry.path);
             Some(owner.item(
                 kind,
                 owner.locator(&path),
@@ -208,7 +208,7 @@ pub fn freeform_items(owner: &Owner, root: &Path) -> Vec<ContextItem> {
         .documents
         .into_iter()
         .map(|doc| {
-            let path = root.join(&doc.path);
+            let path = okena_core::fs::join_relative(root, &doc.path);
             owner.item(
                 ContextKind::Doc,
                 owner.locator(&path),
@@ -422,7 +422,7 @@ mod tests {
         // Its doc under docs/project is the path handed over.
         assert_eq!(
             checkout.path,
-            display(&knowledge.join("docs/project/checkout.md"))
+            display(&okena_core::fs::join_relative(&knowledge, "docs/project/checkout.md"))
         );
         // No doc: the manifest, and the id stands in for a missing name.
         let catalog = &got.items[1];
@@ -486,7 +486,7 @@ mod tests {
         assert!(got.iter().all(|i| i.reference.kind == ContextKind::Spec));
         assert_eq!(
             got[1].path,
-            display(&dir.path().join("openspec/changes/add-sso"))
+            display(&okena_core::fs::join_relative(dir.path(), "openspec/changes/add-sso"))
         );
     }
 

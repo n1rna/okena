@@ -1690,7 +1690,7 @@ mod tests {
             path: repo.clone(),
         }];
         let web_key = okena_core::specs::path_root_key(
-            &repo.join(".okena/knowledge").to_string_lossy(),
+            &repo.join(".okena").join("knowledge").to_string_lossy(),
         );
 
         // The same template in three roots, each saying which root it is.

@@ -516,9 +516,12 @@ fn one_ticket_in_two_projects_gets_a_worktree_in_each_and_is_told_which_is_which
 
     let slug = BRANCH_1.replace('/', "-");
     let brief = f.brief_in(&root);
+    let at = |dir: &str| f.root.join(dir).join(&slug).display().to_string();
     assert!(
         brief.contains(&format!(
-            "Worktrees you were given:\n- alpha ({root}/alpha-wt/{slug})\n- beta ({root}/beta-wt/{slug})"
+            "Worktrees you were given:\n- alpha ({})\n- beta ({})",
+            at("alpha-wt"),
+            at("beta-wt"),
         )),
         "{brief}"
     );
