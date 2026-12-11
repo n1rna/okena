@@ -3,10 +3,23 @@
 //! or its project. The file finder lists the same agent sessions above its
 //! files.
 
-use crate::views::window::overview_filter_state_label as state_label;
 use crate::workspace::state::{ProjectData, Workspace};
 use okena_core::agent_activity::AgentActivity;
 use okena_files::file_search::{JumpTarget, JumpTone};
+
+/// A state's word, as an agent's card shows it.
+fn state_label(state: AgentActivity) -> &'static str {
+    match state {
+        AgentActivity::Working => "Working",
+        AgentActivity::Waiting => "Waiting",
+        AgentActivity::NeedsInput => "Needs input",
+        AgentActivity::ReadyForReview => "Ready for review",
+        AgentActivity::Blocked => "Blocked",
+        AgentActivity::Done => "Done",
+        AgentActivity::Stopped => "Stopped",
+        AgentActivity::Unknown => "Needs attention",
+    }
+}
 
 /// Every agent session in the active space as a finder target: the live
 /// ones, then the closed ones, each group most recently active first.

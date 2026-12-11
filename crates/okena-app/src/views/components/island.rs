@@ -6,9 +6,7 @@
 //! laid out along the bar: the button opens a menu above it that holds them
 //! in headed groups, so the bar stays the same size however many there are.
 //! Tasks and Library each own what it narrows and what its chips mean; this
-//! is only the look, so they cannot drift apart. The Agents overview's header
-//! (`views/window/overview_bar.rs`) is a fixed row, not an island, but draws
-//! its search box, chips, buttons and menus with the same pieces.
+//! is only the look, so they cannot drift apart.
 //!
 //! Every piece comes back without a handler: the page that owns the state
 //! attaches its own click and `Cancel` listeners.

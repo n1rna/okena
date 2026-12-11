@@ -2,8 +2,6 @@ mod extension_views;
 mod grid_layout;
 mod handlers;
 mod overview_bar;
-mod overview_filter;
-pub(crate) use overview_filter::state_label as overview_filter_state_label;
 mod harness_columns;
 mod pane_switcher;
 mod project_cards;
@@ -298,14 +296,6 @@ pub struct WindowView {
     last_project_paths: HashMap<String, String>,
     /// Last observed wholesale workspace data replacement epoch.
     last_data_replacement_epoch: u64,
-    /// The Agents overview header's search box and what it narrows to. Per
-    /// window, held here rather than in `WindowState` so it is never saved.
-    agents_search: overview_bar::OverviewSearch,
-    /// Whether the header's filter menu is open. Shut by default.
-    overview_menu_open: bool,
-    /// Whether the header's Actions menu is open. One menu at a time: opening
-    /// either shuts the other.
-    overview_actions_open: bool,
 }
 
 impl WindowView {
@@ -587,9 +577,6 @@ impl WindowView {
             center_next_navigation: false,
             last_project_paths: HashMap::new(),
             last_data_replacement_epoch,
-            agents_search: overview_bar::OverviewSearch::new(cx),
-            overview_menu_open: false,
-            overview_actions_open: false,
         };
 
         // Slice 07 cri 7: persist OS bounds back into this window's

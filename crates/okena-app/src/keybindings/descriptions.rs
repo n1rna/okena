@@ -819,7 +819,7 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
         "FocusIslandSearch",
         ActionDescription {
             name: "Search This Page",
-            description: "Put the cursor in the page's search box: the island on Tasks and Library, opening it first if it is closed, or the Agents overview's header. A focused terminal keeps the key for its own search",
+            description: "Put the cursor in the search island on Tasks and Library, opening it first if it is closed. A focused terminal keeps the key for its own search",
             category: "Layout",
             factory: || Box::new(FocusIslandSearch),
         },

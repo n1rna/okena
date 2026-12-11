@@ -178,7 +178,7 @@ impl WindowView {
             return;
         }
 
-        let mut visible_projects: Vec<String> = workspace
+        let visible_projects: Vec<String> = workspace
             .visible_projects(
                 self.window_id,
                 fm.focused_project_id(),
@@ -187,11 +187,6 @@ impl WindowView {
             .iter()
             .map(|p| p.id.clone())
             .collect();
-        // Positions are the grid's, and on Agents the grid is what the
-        // header's filter left.
-        if self.shown_overview(cx) == Some(true) {
-            visible_projects = self.narrow_overview(&visible_projects, cx).shown;
-        }
         let layout = self.grid_layout(visible_projects, cx);
         let visible_projects = &layout.order;
         let num_projects = visible_projects.len();
@@ -437,41 +432,7 @@ impl WindowView {
             }
         };
 
-        // The Agents header narrows what the overview was going to show, and
-        // only that: folder filter, hidden projects and focus came first. The
-        // Projects overview (here only as the canvas) has no header.
-        if self.shown_overview(cx) != Some(true) {
-            return self.render_grid(visible_projects, cx);
-        }
-        let narrowed = self.narrow_overview(&visible_projects, cx);
-        self.prune_overview_filter(&narrowed.facets);
-        let header = self.render_agents_header(&narrowed, cx);
-        let grid = if narrowed.shown.is_empty() && narrowed.total > 0 {
-            prune_pane_map(self.window_id, &std::collections::HashSet::new());
-            self.render_overview_no_match(cx)
-        } else {
-            self.render_grid(narrowed.shown, cx)
-        };
-        div()
-            .id("overview")
-            .relative()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .child(grid),
-            )
-            .into_any_element()
+        self.render_grid(visible_projects, cx)
     }
 
     /// The grid itself — columns, rows or canvas — over `visible_projects`.
