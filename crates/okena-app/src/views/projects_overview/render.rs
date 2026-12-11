@@ -1,12 +1,13 @@
 //! Drawing the Projects overview's cards.
 //!
 //! A card reads top to bottom from what wants you to what is merely there:
-//! the repository's own checkout, what needs attention, its agents, its
-//! worktrees, its open pull requests, then whatever later sections add.
+//! the repository and where it is checked out, what needs attention, its
+//! agents on every machine, its open pull requests, then whatever later
+//! sections add.
 
 use super::ProjectsOverview;
 use super::model::{
-    Attention, CardAgent, CardExtras, CardPullRequest, CardWorktree, ProjectCard, project_cards,
+    Attention, CardAgent, CardCheckout, CardExtras, CardPullRequest, ProjectCard, project_cards,
 };
 use crate::theme::{theme, with_alpha};
 use crate::ui::tokens::{ui_text, ui_text_md, ui_text_ms, ui_text_xl};
@@ -15,7 +16,8 @@ use crate::views::components::asset_row::{
     AgentAsks, ChecksOnDemand, OnChecksOpen, checks_left_out, ci_checks_chip, ci_checks_chip_with,
     readiness_chips,
 };
-use crate::views::components::worktree_card::{PushState, chip, ci_chip_style, pr_chip_style};
+use crate::views::components::worktree_card::{chip, pr_chip_style};
+use crate::views::host_route::host_name;
 use crate::views::project_info::{PrChecks, checkout_chips, ci_rollup, stale_pr_checks};
 use gpui::prelude::*;
 use gpui::*;
@@ -53,13 +55,6 @@ impl Render for ProjectsOverview {
             )
         };
         let total = cards.len();
-        let cards: Vec<ProjectCard> = match &self.filter {
-            Some(shown) => cards
-                .into_iter()
-                .filter(|c| shown.contains(&c.project_id))
-                .collect(),
-            None => cards,
-        };
         let columns = card_columns(f32::from(self.bounds.borrow().size.width));
 
         // Checks read for a rollup the list has since moved past are read
@@ -89,8 +84,6 @@ impl Render for ProjectsOverview {
                 .grid_cols(columns)
                 .gap(px(GAP))
                 .p(px(GAP))
-                // Room for the search island floating over the bottom.
-                .pb(px(72.0))
                 .children(rendered)
                 .into_any_element()
         };
@@ -217,20 +210,13 @@ impl ProjectsOverview {
             body = body.child(self.render_attention(card, cx));
         }
         if !card.agents.is_empty() {
+            let machines = card.spans_machines();
             let rows: Vec<AnyElement> = card
                 .agents
                 .iter()
-                .map(|a| self.render_agent(&card.project_id, a, cx))
+                .map(|a| self.render_agent(&card.project_id, a, machines, cx))
                 .collect();
             body = body.child(section("Agents", card.agents.len(), rows, cx));
-        }
-        if !card.worktrees.is_empty() {
-            let rows: Vec<AnyElement> = card
-                .worktrees
-                .iter()
-                .map(|w| self.render_worktree(w, cx))
-                .collect();
-            body = body.child(section("Worktrees", card.worktrees.len(), rows, cx));
         }
         if let Some(prs) = card.pull_requests.as_ref().filter(|p| !p.is_empty()) {
             let mut rows: Vec<AnyElement> = prs
@@ -295,15 +281,22 @@ impl ProjectsOverview {
                             .child(card.name.clone()),
                     ),
             )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_muted))
-                    .child(card.path.clone()),
-            )
+            .map(|d| match card.checkouts.as_slice() {
+                [one] if !card.spans_machines() => d.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_muted))
+                        .child(one.path.clone()),
+                ),
+                many => d.children(
+                    many.iter()
+                        .map(|c| self.render_checkout(c, cx))
+                        .collect::<Vec<_>>(),
+                ),
+            })
             .when(!chips.is_empty(), |d| {
                 d.child(h_flex().gap(px(4.0)).flex_wrap().children(chips))
             })
@@ -415,15 +408,23 @@ impl ProjectsOverview {
             .into_any_element()
     }
 
-    fn render_agent(&self, card_id: &str, agent: &CardAgent, cx: &mut Context<Self>) -> AnyElement {
+    fn render_agent(
+        &self,
+        card_id: &str,
+        agent: &CardAgent,
+        machines: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let color = state_color(agent.state, &t);
         let open = agent.project_id.clone();
+        let machine = machines.then(|| format!("on {}", host_name(&agent.machine, cx)));
         let caption: Vec<String> = agent
             .task
             .iter()
             .cloned()
             .chain(agent.checkout.iter().map(|c| format!("in {c}")))
+            .chain(machine)
             .collect();
         v_flex()
             .id(SharedString::from(format!(
@@ -499,95 +500,65 @@ impl ProjectsOverview {
             .into_any_element()
     }
 
-    fn render_worktree(&self, wt: &CardWorktree, cx: &mut Context<Self>) -> AnyElement {
+    /// One machine's checkout, on a card that spans machines: the machine,
+    /// its branch and its path. Opens that checkout.
+    fn render_checkout(&self, c: &CardCheckout, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let s = &wt.summary;
-        let open = s.project_id.clone();
-        let mut chips: Vec<AnyElement> = Vec::new();
-        if wt.creating {
-            chips.push(chip("setting up".into(), t.text_muted, cx));
-        }
-        if wt.closing {
-            chips.push(chip("closing".into(), t.text_muted, cx));
-        }
-        if let Some((number, state)) = &s.pr {
-            let (color, label) = pr_chip_style(*number, state, &t);
-            chips.push(chip(label, color, cx));
-        }
-        if let Some(ci) = &wt.ci {
-            let (color, label) = ci_chip_style(&ci.status, ci.passed, ci.failed, ci.pending, &t);
-            chips.push(chip(label, color, cx));
-        }
-        if s.has_changes() {
-            chips.push(chip(
-                format!("+{} −{}", s.lines_added, s.lines_removed),
-                t.text_muted,
-                cx,
-            ));
-        }
-        let push = PushState::from_unpushed(s.unpushed);
-        if push.is_pending() && !wt.creating {
-            chips.push(chip(push.label(), t.warning, cx));
-        }
-        match wt.agents.as_slice() {
-            [] => {}
-            [one] => chips.push(chip(one.clone(), t.term_cyan, cx)),
-            many => chips.push(chip(format!("{} agents", many.len()), t.term_cyan, cx)),
-        }
-        let title = s.branch.clone().unwrap_or_else(|| s.name.clone());
-        v_flex()
+        let open = c.project_id.clone();
+        h_flex()
             .id(SharedString::from(format!(
-                "project-card-worktree-{}",
-                s.project_id
+                "project-card-checkout-{}",
+                c.project_id
             )))
             .debug_selector({
-                let id = s.project_id.clone();
-                move || format!("project-card-worktree-{id}")
+                let id = c.project_id.clone();
+                move || format!("project-card-checkout-{id}")
             })
             .w_full()
             .min_w_0()
-            .gap(px(2.0))
-            .px(px(6.0))
-            .py(px(3.0))
+            .items_center()
+            .gap(px(6.0))
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(|st| st.bg(rgb(t.bg_hover)))
             .on_click(cx.listener(move |this, _, _window, cx| {
                 cx.stop_propagation();
-                this.open_checkout(open.clone(), cx);
+                this.open_project(open.clone(), cx);
             }))
             .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_secondary))
+                    .child(host_name(&c.machine, cx)),
+            )
+            .children(c.branch.clone().map(|branch| {
                 h_flex()
-                    .w_full()
-                    .min_w_0()
+                    .flex_shrink_0()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(px(3.0))
                     .child(
                         svg()
                             .path("icons/git-branch.svg")
-                            .flex_shrink_0()
-                            .size(px(12.0))
+                            .size(px(11.0))
                             .text_color(rgb(t.text_muted)),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui_text_md(cx))
-                            .text_color(rgb(t.text_primary))
-                            .child(title),
-                    ),
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_secondary))
+                            .child(branch),
+                    )
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(c.path.clone()),
             )
-            .when(!chips.is_empty(), |d| {
-                d.child(
-                    h_flex()
-                        .pl(px(19.0))
-                        .gap(px(4.0))
-                        .flex_wrap()
-                        .children(chips),
-                )
-            })
             .into_any_element()
     }
 

@@ -2,13 +2,15 @@
 //!
 //! One card per repository the window shows. Worktrees and agent sessions are
 //! projects of their own in okena; here they are folded into the repository
-//! they belong to, so one real project is one card. Everything is read from
+//! they belong to, and the same repository checked out on several machines
+//! (this one and a devbox, say) is folded into one card too, so one real
+//! project is one card. Everything is read from
 //! the workspace mirror the daemon keeps up to date — git status, PRs, CI and
 //! agent activity all arrive on its snapshot — plus, for "your own" pull
 //! requests, the GitHub login the page asked the local daemon for once.
 
-use crate::views::components::WorktreeSummary;
 use crate::views::components::agent_state::{session_state, state_rank};
+use crate::views::host_route::connection_of;
 use crate::views::project_info::GitFacts;
 use crate::workspace::state::agent_links::{place_sessions, session_repos};
 use crate::workspace::state::{AgentSortMode, ProjectData, WindowId, Workspace};
@@ -17,6 +19,7 @@ use okena_core::api::{
     ApiGitStatus, CiCheckSummary, CiStatus, MergeState, PrInfo, PrState, RepoPullRequest,
     ReviewDecision,
 };
+use okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
 use okena_workspace::visibility::compute_visible_projects;
 use std::collections::HashSet;
 
@@ -24,8 +27,13 @@ use std::collections::HashSet;
 /// is made of, before anything is read about them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardMembers {
+    /// The checkout the card opens and takes its git facts from: the one on
+    /// this machine when there is one, else the first listed.
     pub repo_id: String,
-    /// Its worktrees that are not hidden in this window, in sidebar order.
+    /// Every machine's checkout of the repository, `repo_id` first.
+    pub repo_ids: Vec<String>,
+    /// Their worktrees that are not hidden in this window, in sidebar order.
+    /// Not listed on the card; the search island matches them.
     pub worktree_ids: Vec<String>,
 }
 
@@ -38,6 +46,9 @@ pub struct CardMembers {
 /// worktree is listed on its repository's card, and an agent session on the
 /// card of the repository it works in. A repository hidden in the window gets
 /// no card, even when some of its worktrees are shown.
+///
+/// Repositories of the same name on different machines share a card, unless
+/// their GitHub repositories are known and differ ([`github_repo`]).
 pub fn card_members(ws: &Workspace, window_id: WindowId) -> Vec<CardMembers> {
     let data = ws.data();
     let Some(window) = data.window(window_id) else {
@@ -50,19 +61,95 @@ pub fn card_members(ws: &Workspace, window_id: WindowId) -> Vec<CardMembers> {
     let visible =
         compute_visible_projects(data, None, false, false, false, &window, ws.active_space());
     let shown: HashSet<&str> = visible.iter().map(|p| p.id.as_str()).collect();
-    visible
-        .iter()
-        .filter(|p| is_repository(p))
-        .map(|repo| CardMembers {
-            repo_id: repo.id.clone(),
-            worktree_ids: repo
-                .worktree_ids
+
+    struct Group {
+        name: String,
+        github: Option<String>,
+        members: CardMembers,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for repo in visible.iter().filter(|p| is_repository(p)) {
+        let name = repo.name.to_lowercase();
+        let github = ws
+            .remote_snapshot(&repo.id)
+            .and_then(|s| s.git_status.as_ref())
+            .and_then(github_repo);
+        let worktrees = repo
+            .worktree_ids
+            .iter()
+            .filter(|id| shown.contains(id.as_str()))
+            .cloned();
+        let same = groups.iter_mut().find(|g| {
+            g.name == name
+                && match (&g.github, &github) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
+        });
+        match same {
+            Some(group) => {
+                if group.github.is_none() {
+                    group.github = github;
+                }
+                group.members.repo_ids.push(repo.id.clone());
+                group.members.worktree_ids.extend(worktrees);
+            }
+            None => groups.push(Group {
+                name,
+                github,
+                members: CardMembers {
+                    repo_id: repo.id.clone(),
+                    repo_ids: vec![repo.id.clone()],
+                    worktree_ids: worktrees.collect(),
+                },
+            }),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|g| {
+            let mut members = g.members;
+            // This machine's checkout leads.
+            if let Some(i) = members
+                .repo_ids
                 .iter()
-                .filter(|id| shown.contains(id.as_str()))
-                .cloned()
-                .collect(),
+                .position(|id| machine_of(id) == LOCAL_DAEMON_CONNECTION_ID)
+            {
+                let local = members.repo_ids.remove(i);
+                members.repo_ids.insert(0, local);
+            }
+            members.repo_id = members.repo_ids[0].clone();
+            members
         })
         .collect()
+}
+
+/// The connection a project lives on: a remote machine's id, or the local
+/// daemon's for this machine's projects.
+pub fn machine_of(project_id: &str) -> &str {
+    connection_of(project_id).unwrap_or(LOCAL_DAEMON_CONNECTION_ID)
+}
+
+/// The GitHub repository a checkout belongs to, as `owner/repo` in lower
+/// case, read off the pull request links its status carries. `None` when it
+/// carries none (no PR open, not on github.com, or no poll answered yet).
+pub fn github_repo(git: &ApiGitStatus) -> Option<String> {
+    git.pr_info
+        .iter()
+        .map(|pr| pr.url.as_str())
+        .chain(
+            git.repo_pull_requests
+                .iter()
+                .flatten()
+                .map(|p| p.pr.url.as_str()),
+        )
+        .find_map(|url| {
+            let rest = url.split_once("github.com/")?.1;
+            let mut parts = rest.split('/');
+            let (owner, repo) = (parts.next()?, parts.next()?);
+            (!owner.is_empty() && !repo.is_empty())
+                .then(|| format!("{owner}/{repo}").to_lowercase())
+        })
 }
 
 /// A top-level project: neither a worktree nor any kind of agent session.
@@ -75,7 +162,9 @@ fn is_repository(p: &ProjectData) -> bool {
 pub struct ProjectCard {
     pub project_id: String,
     pub name: String,
-    pub path: String,
+    /// Where the repository is checked out, one per machine, the card's own
+    /// (`project_id`) first.
+    pub checkouts: Vec<CardCheckout>,
     /// The repository's own checkout: branch, divergence, diff, its branch's
     /// PR.
     pub git: GitFacts,
@@ -85,10 +174,9 @@ pub struct ProjectCard {
     pub ci: Option<CiCheckSummary>,
     /// What wants you, most urgent first. Empty when nothing does.
     pub attention: Vec<Attention>,
-    /// Live sessions working in the repository or any of its worktrees,
-    /// wanting you first.
+    /// Live sessions working in the repository or any of its worktrees, on
+    /// any machine, wanting you first.
     pub agents: Vec<CardAgent>,
-    pub worktrees: Vec<CardWorktree>,
     /// The repository's open pull requests, yours first. `None` when there
     /// is no list: not on github.com, no token, or no poll answered yet.
     pub pull_requests: Option<Vec<CardPullRequest>>,
@@ -113,6 +201,8 @@ pub struct CardAgent {
     pub task: Option<String>,
     /// The worktree it works in, by name; `None` for the repository itself.
     pub checkout: Option<String>,
+    /// The connection it runs on (see [`machine_of`]).
+    pub machine: String,
     /// What it last said it is doing.
     pub status: Option<String>,
 }
@@ -124,17 +214,24 @@ impl CardAgent {
     }
 }
 
-/// One worktree on a card.
-#[derive(Clone, Debug)]
-pub struct CardWorktree {
-    pub summary: WorktreeSummary,
-    pub ci: Option<CiCheckSummary>,
-    /// The sessions working in it, by name.
-    pub agents: Vec<String>,
-    /// Still being checked out.
-    pub creating: bool,
-    /// Being closed.
-    pub closing: bool,
+/// One machine's checkout of the repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardCheckout {
+    pub project_id: String,
+    /// The connection it lives on (see [`machine_of`]).
+    pub machine: String,
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+impl ProjectCard {
+    /// Whether the repository is checked out on more than one machine, so
+    /// each agent row says which one it is on.
+    pub fn spans_machines(&self) -> bool {
+        self.checkouts
+            .iter()
+            .any(|c| c.machine != self.checkouts[0].machine)
+    }
 }
 
 /// One open pull request of the repository.
@@ -239,76 +336,82 @@ pub fn project_card(
     me: Option<&str>,
 ) -> Option<ProjectCard> {
     let repo = ws.project(&members.repo_id)?;
+    let repos: Vec<&ProjectData> = members
+        .repo_ids
+        .iter()
+        .filter_map(|id| ws.project(id))
+        .collect();
     let projects = ws.projects();
     let git_of = |id: &str| ws.remote_snapshot(id).and_then(|s| s.git_status.as_ref());
     let repo_git = git_of(&repo.id);
 
-    // Every worktree of the repository counts as "here" for its PRs and its
-    // agents, hidden or not; only the shown ones get a row.
-    let all_worktrees: Vec<&ProjectData> = repo
-        .worktree_ids
+    // Every worktree of every checkout counts as "here" for its PRs and its
+    // agents, hidden or not.
+    let worktrees_of = |r: &ProjectData| -> Vec<&ProjectData> {
+        r.worktree_ids
+            .iter()
+            .filter_map(|id| ws.project(id))
+            .collect()
+    };
+    let all_worktrees: Vec<&ProjectData> = repos.iter().flat_map(|r| worktrees_of(r)).collect();
+
+    // ── Checkouts ───────────────────────────────────────────────────────────
+    let checkouts: Vec<CardCheckout> = repos
         .iter()
-        .filter_map(|id| ws.project(id))
+        .map(|r| CardCheckout {
+            project_id: r.id.clone(),
+            machine: machine_of(&r.id).to_string(),
+            path: r.path.clone(),
+            branch: git_of(&r.id).and_then(|g| g.branch.clone()),
+        })
         .collect();
 
     // ── Agents ──────────────────────────────────────────────────────────────
     let placement = place_sessions(projects, &ws.data().project_order, AgentSortMode::default());
-    let checkout_of = |session: &ProjectData| -> Option<String> {
-        let path = session.path.trim_end_matches('/');
-        all_worktrees
-            .iter()
-            .find(|wt| {
-                placement.for_worktree(&wt.id).contains(&session.id)
-                    || wt.path.trim_end_matches('/') == path
-            })
-            .map(|wt| wt.name.clone())
-    };
-    let mut agents: Vec<CardAgent> = projects
-        .iter()
-        .filter(|p| p.agent_role().is_some() && !p.is_closed())
-        .filter(|p| p.space_id == repo.space_id)
-        .filter(|p| session_repos(p, projects).contains(&repo.id))
-        .map(|p| CardAgent {
-            project_id: p.id.clone(),
-            name: p.name.clone(),
-            state: session_state(ws, p, running),
-            task: p
-                .task_ref
-                .as_ref()
-                .map(|t| format!("{} — {}", t.display_key, t.title)),
-            checkout: checkout_of(p),
-            status: p
-                .agent
-                .as_ref()
-                .and_then(|a| a.status.clone())
-                .filter(|s| !s.trim().is_empty()),
-        })
-        .collect();
+    let mut agents: Vec<CardAgent> = Vec::new();
+    for r in &repos {
+        let worktrees = worktrees_of(r);
+        let checkout_of = |session: &ProjectData| -> Option<String> {
+            let path = session.path.trim_end_matches('/');
+            worktrees
+                .iter()
+                .find(|wt| {
+                    placement.for_worktree(&wt.id).contains(&session.id)
+                        || wt.path.trim_end_matches('/') == path
+                })
+                .map(|wt| wt.name.clone())
+        };
+        agents.extend(
+            projects
+                .iter()
+                .filter(|p| p.agent_role().is_some() && !p.is_closed())
+                .filter(|p| p.space_id == r.space_id)
+                .filter(|p| session_repos(p, projects).contains(&r.id))
+                .map(|p| CardAgent {
+                    project_id: p.id.clone(),
+                    name: p.name.clone(),
+                    state: session_state(ws, p, running),
+                    task: p
+                        .task_ref
+                        .as_ref()
+                        .map(|t| format!("{} — {}", t.display_key, t.title)),
+                    checkout: checkout_of(p),
+                    machine: machine_of(&p.id).to_string(),
+                    status: p
+                        .agent
+                        .as_ref()
+                        .and_then(|a| a.status.clone())
+                        .filter(|s| !s.trim().is_empty()),
+                }),
+        );
+    }
     agents.sort_by_key(|a| (state_rank(a.state), a.name.to_lowercase()));
 
-    // ── Worktrees ───────────────────────────────────────────────────────────
-    let worktrees: Vec<CardWorktree> = members
-        .worktree_ids
-        .iter()
-        .filter_map(|id| {
-            let project = ws.project(id)?;
-            let summary = WorktreeSummary::collect(ws, id)?;
-            Some(CardWorktree {
-                ci: git_of(id).and_then(|g| g.ci_checks.clone()),
-                agents: agents
-                    .iter()
-                    .filter(|a| a.checkout.as_deref() == Some(project.name.as_str()))
-                    .map(|a| a.name.clone())
-                    .collect(),
-                creating: project.is_creating,
-                closing: project.is_closing,
-                summary,
-            })
-        })
-        .collect();
-
     // ── Pull requests ───────────────────────────────────────────────────────
-    let branches: HashSet<String> = std::iter::once(repo_git)
+    // One GitHub repository, so one list, whichever machine's poll brought it.
+    let branches: HashSet<String> = repos
+        .iter()
+        .map(|r| git_of(&r.id))
         .chain(all_worktrees.iter().map(|wt| git_of(&wt.id)))
         .flatten()
         .filter_map(|g| g.branch.clone())
@@ -320,17 +423,20 @@ pub fn project_card(
         )
         .filter(|b| !b.is_empty())
         .collect();
-    let pull_requests = repo_pull_requests(repo_git, &all_worktrees, &git_of).map(|list| {
-        order_pull_requests(
-            list.into_iter()
-                .map(|pr| CardPullRequest {
-                    mine: me.is_some() && pr.author.as_deref() == me,
-                    from_here: branches.contains(&pr.head),
-                    pr,
-                })
-                .collect(),
-        )
-    });
+    let pull_requests = repos
+        .iter()
+        .find_map(|r| repo_pull_requests(git_of(&r.id), &worktrees_of(r), &git_of))
+        .map(|list| {
+            order_pull_requests(
+                list.into_iter()
+                    .map(|pr| CardPullRequest {
+                        mine: me.is_some() && pr.author.as_deref() == me,
+                        from_here: branches.contains(&pr.head),
+                        pr,
+                    })
+                    .collect(),
+            )
+        });
 
     // ── Needs attention ─────────────────────────────────────────────────────
     let mut attention: Vec<Attention> = agents
@@ -342,23 +448,33 @@ pub fn project_card(
             state: a.state,
         })
         .collect();
-    attention.extend(pr_attention(
-        pull_requests.as_deref(),
-        repo_git,
-        &all_worktrees,
-        &git_of,
-    ));
+    let mut flagged = HashSet::new();
+    for r in &repos {
+        for item in pr_attention(
+            pull_requests.as_deref(),
+            git_of(&r.id),
+            &worktrees_of(r),
+            &git_of,
+        ) {
+            let fresh = match &item {
+                Attention::PullRequest { number, .. } => flagged.insert(*number),
+                Attention::Agent { .. } => true,
+            };
+            if fresh {
+                attention.push(item);
+            }
+        }
+    }
 
     Some(ProjectCard {
         project_id: repo.id.clone(),
         name: repo.name.clone(),
-        path: repo.path.clone(),
+        checkouts,
         git: GitFacts::collect(ws, &repo.id),
         pr_info: repo_git.and_then(|g| g.pr_info.clone()),
         ci: repo_git.and_then(|g| g.ci_checks.clone()),
         attention,
         agents,
-        worktrees,
         pull_requests,
         extras: CardExtras::default(),
     })
@@ -578,6 +694,95 @@ mod tests {
     }
 
     #[test]
+    fn one_repository_on_two_machines_is_one_card_this_machines_first() {
+        let mut ws = workspace(vec![
+            repo("remote:dev:r1", "widgets"),
+            repo("r1", "widgets"),
+            repo("r2", "gadgets"),
+            session("remote:dev:s1", "remote:dev:r1", "t1"),
+            session("s2", "r1", "t2"),
+        ]);
+        set_git(
+            &mut ws,
+            "remote:dev:r1",
+            ApiGitStatus {
+                branch: Some("feat/x".into()),
+                repo_pull_requests: Some(vec![repo_pr(5, "someone", "feat/x")]),
+                ..Default::default()
+            },
+        );
+        let members = card_members(&ws, WindowId::Main);
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0].repo_id, "r1", "this machine's checkout leads");
+        assert_eq!(members[0].repo_ids, ["r1", "remote:dev:r1"]);
+
+        let cards = project_cards(&ws, WindowId::Main, &all_running, None);
+        let card = &cards[0];
+        assert!(card.spans_machines());
+        assert_eq!(card.checkouts.len(), 2);
+        assert_eq!(card.checkouts[1].machine, "dev");
+        assert_eq!(card.checkouts[1].branch.as_deref(), Some("feat/x"));
+        let mut agents: Vec<(&str, &str)> = card
+            .agents
+            .iter()
+            .map(|a| (a.project_id.as_str(), a.machine.as_str()))
+            .collect();
+        agents.sort();
+        assert_eq!(
+            agents,
+            [
+                ("remote:dev:s1", "dev"),
+                ("s2", okena_transport::client::LOCAL_DAEMON_CONNECTION_ID)
+            ]
+        );
+        // The devbox's poll brought the list; the card shows it once, and a
+        // branch checked out on the devbox counts as from here.
+        let prs = card.pull_requests.as_ref().unwrap();
+        assert_eq!(prs.len(), 1);
+        assert!(prs[0].from_here);
+        assert!(!cards[1].spans_machines());
+    }
+
+    #[test]
+    fn same_named_repositories_of_different_github_repos_keep_their_cards() {
+        let mut ws = workspace(vec![repo("r1", "widgets"), repo("remote:dev:r1", "widgets")]);
+        let on = |url: &str| ApiGitStatus {
+            pr_info: Some(PrInfo {
+                url: url.into(),
+                ..pr_info(1)
+            }),
+            ..Default::default()
+        };
+        set_git(&mut ws, "r1", on("https://github.com/acme/widgets/pull/1"));
+        set_git(&mut ws, "remote:dev:r1", on("https://github.com/other/widgets/pull/1"));
+        assert_eq!(card_members(&ws, WindowId::Main).len(), 2);
+
+        // The same repository whatever the case of its link.
+        set_git(&mut ws, "remote:dev:r1", on("https://github.com/Acme/Widgets/pull/2"));
+        assert_eq!(card_members(&ws, WindowId::Main).len(), 1);
+    }
+
+    #[test]
+    fn a_failing_pr_flagged_on_two_machines_needs_you_once() {
+        let mut ws = workspace(vec![repo("r1", "widgets"), repo("remote:dev:r1", "widgets")]);
+        for id in ["r1", "remote:dev:r1"] {
+            set_git(
+                &mut ws,
+                id,
+                ApiGitStatus {
+                    branch: Some("feat/a".into()),
+                    pr_info: Some(pr_info(9)),
+                    ci_checks: Some(failing()),
+                    ..Default::default()
+                },
+            );
+        }
+        let cards = project_cards(&ws, WindowId::Main, &all_running, None);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].attention.len(), 1);
+    }
+
+    #[test]
     fn one_card_per_repository_with_worktrees_and_sessions_folded_in() {
         let ws = workspace(vec![
             repo("r1", "widgets"),
@@ -593,7 +798,6 @@ mod tests {
 
         let cards = project_cards(&ws, WindowId::Main, &all_running, None);
         assert_eq!(cards.len(), 2);
-        assert_eq!(cards[0].worktrees.len(), 2);
         assert_eq!(cards[0].agents.len(), 1);
         assert_eq!(
             cards[0].agents[0].task.as_deref(),
@@ -733,7 +937,6 @@ mod tests {
             "a session in a worktree is its repo's"
         );
         assert_eq!(cards[0].agents[0].checkout.as_deref(), Some("r1-feat/a"));
-        assert_eq!(cards[0].worktrees[0].agents, ["agent s1"]);
     }
 
     #[test]
@@ -818,10 +1021,6 @@ mod tests {
                 url: "https://github.com/acme/widgets/pull/9".into(),
                 problems: vec![PrProblem::ChecksFailing(2)],
             }]
-        );
-        assert_eq!(
-            cards[0].worktrees[0].ci.as_ref().map(|c| c.status.clone()),
-            Some(CiStatus::Failure)
         );
     }
 

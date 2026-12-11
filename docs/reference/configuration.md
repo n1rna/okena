@@ -703,8 +703,8 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `Copy` | `Cmd+C` / `Ctrl+Shift+C` | Copy selection |
 | `Paste` | `Cmd+V` / `Ctrl+Shift+V` | Paste from clipboard |
 | `Search` | `Cmd+F` / `Ctrl+F` (in terminal) | Search in terminal |
-| `FocusIslandSearch` | `Cmd+F` / `Ctrl+F` (outside a terminal) | Put the cursor in the search island on Tasks, the Library and the Projects and Agents overviews, opening it if it is closed |
-| `ToggleOverviewSearch` | `Cmd+Shift+S` / `Ctrl+Shift+S` | Open or close that search island |
+| `FocusIslandSearch` | `Cmd+F` / `Ctrl+F` (outside a terminal) | Put the cursor in the page's search box: the search island on Tasks and the Library, opening it if it is closed, or the Agents overview's header |
+| `ToggleOverviewSearch` | `Cmd+Shift+S` / `Ctrl+Shift+S` | Open or close the search island on Tasks and the Library |
 | `ScrollUp` / `ScrollDown` | `Shift+PgUp` / `Shift+PgDn` | Scroll terminal output |
 | `ZoomIn` / `ZoomOut` | `Cmd+=` / `Cmd+-` | Zoom terminal font |
 | `ResetZoom` | `Cmd+0` (in terminal) | Reset terminal zoom |

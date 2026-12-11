@@ -187,9 +187,10 @@ impl WindowView {
             .iter()
             .map(|p| p.id.clone())
             .collect();
-        // Positions are the grid's, and the grid is what the search island left.
-        if let Some(agents) = self.shown_overview(cx) {
-            visible_projects = self.narrow_overview(agents, &visible_projects, cx).shown;
+        // Positions are the grid's, and on Agents the grid is what the
+        // header's filter left.
+        if self.shown_overview(cx) == Some(true) {
+            visible_projects = self.narrow_overview(&visible_projects, cx).shown;
         }
         let layout = self.grid_layout(visible_projects, cx);
         let visible_projects = &layout.order;
@@ -436,17 +437,18 @@ impl WindowView {
             }
         };
 
-        // The search island narrows what the overview was going to show, and
-        // only that: folder filter, hidden projects and focus came first.
-        let Some(agents) = self.shown_overview(cx) else {
+        // The Agents header narrows what the overview was going to show, and
+        // only that: folder filter, hidden projects and focus came first. The
+        // Projects overview (here only as the canvas) has no header.
+        if self.shown_overview(cx) != Some(true) {
             return self.render_grid(visible_projects, cx);
-        };
-        let narrowed = self.narrow_overview(agents, &visible_projects, cx);
-        self.prune_overview_filter(agents, &narrowed.facets);
-        let island = self.render_overview_island(agents, &narrowed, cx);
+        }
+        let narrowed = self.narrow_overview(&visible_projects, cx);
+        self.prune_overview_filter(&narrowed.facets);
+        let header = self.render_agents_header(&narrowed, cx);
         let grid = if narrowed.shown.is_empty() && narrowed.total > 0 {
             prune_pane_map(self.window_id, &std::collections::HashSet::new());
-            self.render_overview_no_match(agents, cx)
+            self.render_overview_no_match(cx)
         } else {
             self.render_grid(narrowed.shown, cx)
         };
@@ -459,6 +461,7 @@ impl WindowView {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(header)
             .child(
                 div()
                     .flex_1()
@@ -468,7 +471,6 @@ impl WindowView {
                     .flex_row()
                     .child(grid),
             )
-            .child(island)
             .into_any_element()
     }
 
@@ -1060,6 +1062,39 @@ fn format_native_title(enabled: bool, name: Option<String>) -> String {
 }
 
 impl WindowView {
+    /// Hand the keyboard back to the window when what holds it is no longer
+    /// drawn.
+    ///
+    /// Leaving the grid for the Projects page or a harness page stops drawing
+    /// the terminal that had the keyboard, but GPUI keeps it focused. A
+    /// keystroke then goes to the outermost view, which is not this one, so
+    /// none of the window's shortcuts (Cmd+P, Cmd+K Cmd+G, …) fire. The
+    /// terminal takes the keyboard back by itself when it is drawn again.
+    ///
+    /// Checked a frame later, against the frame this render belongs to: an
+    /// element focused just now (a dialog's input, say) is not in the last
+    /// frame yet, and must not lose the keyboard for that.
+    fn repair_stale_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        if self.focus_check_queued || focused.is_rendered(window) {
+            return;
+        }
+        self.focus_check_queued = true;
+        let root = self.focus_handle.clone();
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |this, _| this.focus_check_queued = false);
+            if window
+                .focused(cx)
+                .is_some_and(|now| now == focused && !now.is_rendered(window))
+            {
+                window.focus(&root, cx);
+            }
+        });
+    }
+
     pub(super) fn sync_native_window_title(&mut self, window: &mut Window, cx: &Context<Self>) {
         let title = self.native_window_title(cx);
         if title != self.last_native_title {
@@ -1126,6 +1161,8 @@ impl Render for WindowView {
         // Focus root if nothing else is focused (allows global keybindings to work)
         if window.focused(cx).is_none() {
             window.focus(&focus_handle, cx);
+        } else {
+            self.repair_stale_focus(window, cx);
         }
 
         div()

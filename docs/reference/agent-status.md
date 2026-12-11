@@ -55,6 +55,15 @@ shown verbatim.
   The boxes read and write the window's hidden set, the same one a column's
   hide button writes, so the choice is per window and survives a restart. They
   are gone while one session is focused or a harness view covers the grid.
+- **Agents overview header** — a row across the top of the Agents overview,
+  above the columns, always shown (`views/window/overview_bar.rs`): a search
+  box (`Cmd+F` / `Ctrl+F` outside a terminal; Enter focuses the top match,
+  Esc clears it), a chip per state somebody is in with how many (a click
+  narrows the columns to it), a Filters menu of roles while some agent has
+  one, the sort, "N of M" and Clear while anything narrows, **Next waiting →**
+  while a session waits on you, an **Actions** menu that stops, resumes or
+  closes every shown session, and **+ Agent**. It narrows the columns in the
+  view only, per window, and is never saved.
 - **File finder (`Cmd+P`)** — also lists the active space's agent sessions,
   live then closed, most recently active first. Typing filters them by name,
   ticket keys and titles, goal, last reported status and project names; a

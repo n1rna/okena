@@ -1,14 +1,16 @@
 //! The Projects overview: one card per repository, no terminals.
 //!
 //! In okena every worktree and every agent session is a project of its own,
-//! so a grid of project columns shows one real repository many times over.
-//! This page folds them back: a card per repository the window shows, leading
-//! with what needs you, then its agents, worktrees and open pull requests.
-//! Clicking a card opens the repository as focus mode does — its column with
-//! its terminals — and clicking a worktree or agent row focuses that one.
+//! and a repository checked out on two machines is two projects, so a grid
+//! of project columns shows one real repository many times over. This page
+//! folds them back: a card per repository the window shows, whatever machines
+//! it is on, leading with what needs you, then its agents on every machine
+//! and its open pull requests. Clicking a card opens the repository as focus
+//! mode does — its column with its terminals, this machine's checkout first —
+//! and clicking a machine or agent row focuses that one.
 //!
-//! Hosted by the window, which keeps the search island under it and decides
-//! when it shows (`views/window/render.rs`). Reads only the workspace mirror
+//! Hosted by the window, which decides when it shows
+//! (`views/window/project_cards.rs`). Reads only the workspace mirror
 //! the daemon keeps up to date, plus the GitHub login, asked of the local
 //! daemon once, that tells your own pull requests apart. A listed pull
 //! request's CI checks are read from its daemon when its chip opens, since
@@ -39,9 +41,6 @@ pub struct ProjectsOverview {
     /// The account the local daemon's `gh` is logged in as, once it answered.
     login: Option<String>,
     login_asked: bool,
-    /// The cards to show, by repository id, when the search island narrows
-    /// them; `None` shows every card.
-    filter: Option<HashSet<String>>,
     /// The page's size as last laid out, for how many columns of cards fit.
     bounds: Rc<RefCell<Bounds<Pixels>>>,
     scroll: ScrollHandle,
@@ -82,7 +81,6 @@ impl ProjectsOverview {
             terminals,
             login: None,
             login_asked: false,
-            filter: None,
             bounds: Rc::new(RefCell::new(Bounds::default())),
             scroll: ScrollHandle::new(),
             project_client: None,
@@ -209,14 +207,6 @@ impl ProjectsOverview {
         .detach();
     }
 
-    /// Show only the cards of these repositories, or every card with `None`.
-    pub fn set_filter(&mut self, filter: Option<HashSet<String>>, cx: &mut Context<Self>) {
-        if self.filter != filter {
-            self.filter = filter;
-            cx.notify();
-        }
-    }
-
     /// Open a repository as focus mode does: it and its worktrees, in
     /// columns with their terminals.
     fn open_project(&mut self, project_id: String, cx: &mut Context<Self>) {
@@ -328,11 +318,12 @@ mod tests {
         assert!(vcx.debug_bounds("projects-overview").is_some());
         assert!(vcx.debug_bounds("project-card-r1").is_some());
         assert!(vcx.debug_bounds("project-card-r2").is_some());
-        // The worktree and the session are rows on their repository's card,
-        // not cards of their own.
+        // The worktree and the session are no cards of their own: the
+        // session is a row on its repository's card, the worktree not even
+        // that (its branch's pull request is in the card's list).
         assert!(vcx.debug_bounds("project-card-w1").is_none());
         assert!(vcx.debug_bounds("project-card-s1").is_none());
-        assert!(vcx.debug_bounds("project-card-worktree-w1").is_some());
+        assert!(vcx.debug_bounds("project-card-worktree-w1").is_none());
         assert!(vcx.debug_bounds("project-card-agent-s1").is_some());
         // Nothing a project column draws: no start page, no info panel.
         assert!(vcx.debug_bounds("start-terminal-btn").is_none());
@@ -358,19 +349,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clicking_a_row_focuses_that_checkout_alone(cx: &mut TestAppContext) {
+    fn clicking_an_agent_row_focuses_that_session(cx: &mut TestAppContext) {
         let (fm, vcx) = page(cx);
-        let row = vcx
-            .debug_bounds("project-card-worktree-w1")
-            .expect("the worktree row");
-        vcx.simulate_click(row.center(), Modifiers::default());
-        vcx.run_until_parked();
-        vcx.update(|_, cx| {
-            let fm = fm.read(cx);
-            assert_eq!(fm.focused_project_id().map(String::as_str), Some("w1"));
-            assert!(fm.is_focus_individual());
-        });
-
         let row = vcx
             .debug_bounds("project-card-agent-s1")
             .expect("the agent row");
