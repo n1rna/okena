@@ -422,7 +422,7 @@ mod tests {
         // Its doc under docs/project is the path handed over.
         assert_eq!(
             checkout.path,
-            display(&knowledge.join("docs/project/checkout.md"))
+            display(&okena_core::fs::join_relative(&knowledge, "docs/project/checkout.md"))
         );
         // No doc: the manifest, and the id stands in for a missing name.
         let catalog = &got.items[1];
@@ -486,7 +486,7 @@ mod tests {
         assert!(got.iter().all(|i| i.reference.kind == ContextKind::Spec));
         assert_eq!(
             got[1].path,
-            display(&dir.path().join("openspec/changes/add-sso"))
+            display(&okena_core::fs::join_relative(dir.path(), "openspec/changes/add-sso"))
         );
     }
 
