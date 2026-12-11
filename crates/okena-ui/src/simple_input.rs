@@ -46,10 +46,15 @@ impl SimpleInputState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
 
-        // Start cursor blink task
+        // Start cursor blink task. On GPUI's own timer, not smol's: a smol
+        // timer fires on async-io's thread, and under GPUI's test scheduler
+        // that aborts any test whose view holds an input for over 530 ms (a
+        // refused connection takes ~2 s on Windows).
         let blink_task = cx.spawn(async move |this: WeakEntity<SimpleInputState>, cx| {
             loop {
-                smol::Timer::after(Duration::from_millis(530)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
                 let result = cx.update(|cx| {
                     this.update(cx, |state, cx| {
                         state.cursor_visible = !state.cursor_visible;
