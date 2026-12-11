@@ -169,7 +169,8 @@ pub fn render_asset_row_opts(
             SharedString::from(format!("asset-pr-{key}")),
             label,
             color,
-            pr_menu(asset),
+            pr_link(asset),
+            cx,
         ));
     }
     if let Some(DetectedState::LocalOnly) = &asset.state {
@@ -555,48 +556,82 @@ pub fn ci_checks_chip_with(
 
 /// The PR number as a chip that opens its menu: copy the number, copy the
 /// link, open the PR.
-fn pr_number_chip(id: SharedString, label: String, color: u32, menu: Vec<Action>) -> AnyElement {
-    if menu.is_empty() {
+/// A numbered PR's chip: a click opens the PR, and a small copy button
+/// joined to its right copies the link. The two read as one split chip: the
+/// same tint, square inner corners, a hairline between. Without a link, the
+/// plain chip.
+fn pr_number_chip(
+    id: SharedString,
+    label: String,
+    color: u32,
+    link: Option<String>,
+    cx: &App,
+) -> AnyElement {
+    let Some(url) = link else {
         return ChipTrigger {
             label,
             color,
             selected: false,
         }
         .into_any_element();
-    }
-    let selector = id.to_string();
-    Popover::new(id)
-        .trigger(ChipTrigger {
-            label,
-            color,
-            selected: false,
-        })
-        .content(move |_, _window, cx| {
-            let t = theme(cx);
-            v_flex()
-                .debug_selector({
-                    let selector = format!("{selector}-menu");
-                    move || selector.clone()
+    };
+    let selector = format!("asset-chip-{label}");
+    let copy_selector = format!("{id}-copy");
+    let open = url.clone();
+    let tint = |el: Stateful<Div>| {
+        el.flex_shrink_0()
+            .cursor_pointer()
+            .py(px(1.0))
+            .bg(with_alpha(color, 0.15))
+            .hover(move |s| s.bg(with_alpha(color, 0.3)))
+    };
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(1.0))
+        .child(
+            tint(div().id(id.clone()))
+                .debug_selector(move || selector.clone())
+                .px(px(5.0))
+                .rounded_l(px(3.0))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(color))
+                .child(label)
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new("Open pull request").build(window, cx)
                 })
-                .py(px(4.0))
-                .min_w(px(180.0))
-                .children(menu.iter().cloned().enumerate().map(|(i, action)| {
-                    let icon = match &action {
-                        Action::Open { .. } => "icons/external-link.svg",
-                        Action::Copy { .. } => "icons/copy.svg",
-                    };
-                    okena_ui::menu::menu_item(
-                        SharedString::from(format!("asset-pr-menu-{i}")),
-                        icon,
-                        action.label(),
-                        &t,
-                    )
-                    .on_click(cx.listener(move |state, _, window, cx| {
-                        state.dismiss(window, cx);
-                        action.run(cx);
-                    }))
-                }))
-        })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&open);
+                }),
+        )
+        .child(
+            tint(div().id(SharedString::from(copy_selector.clone())))
+                .debug_selector(move || copy_selector.clone())
+                .flex()
+                .items_center()
+                .self_stretch()
+                .px(px(3.0))
+                .rounded_r(px(3.0))
+                .child(
+                    svg()
+                        .path("icons/copy.svg")
+                        .size(px(10.0))
+                        .text_color(rgb(color)),
+                )
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new("Copy link").build(window, cx)
+                })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    Action::Copy {
+                        text: url.clone(),
+                        label: "Copy link",
+                        done: "Copied the pull request link",
+                    }
+                    .run(cx);
+                }),
+        )
         .into_any_element()
 }
 
@@ -738,12 +773,6 @@ enum Action {
 }
 
 impl Action {
-    fn label(&self) -> &'static str {
-        match self {
-            Action::Open { label, .. } | Action::Copy { label, .. } => label,
-        }
-    }
-
     fn run(&self, cx: &mut App) {
         match self {
             Action::Open { url, .. } => cx.open_url(url),
@@ -763,38 +792,19 @@ fn link_of(asset: &SessionAsset, preferred: Option<&str>) -> Option<String> {
         .or_else(|| asset.url.clone().filter(|u| !u.is_empty()))
 }
 
-/// What the PR number chip's menu offers: the number to paste in a
-/// conversation, the link, and the PR's page.
-fn pr_menu(asset: &SessionAsset) -> Vec<Action> {
-    let Some((number, _)) = pr_state(asset) else {
-        return Vec::new();
-    };
-    let mut out = vec![Action::Copy {
-        text: format!("#{number}"),
-        label: "Copy PR number",
-        done: "Copied the pull request number",
-    }];
-    if let Some(url) = link_of(asset, asset.pr.as_ref().map(|p| p.url.as_str())) {
-        let label = if url.contains("github.com/") {
-            "Open on GitHub"
-        } else {
-            "Open pull request"
-        };
-        out.push(Action::Copy {
-            text: url.clone(),
-            label: "Copy link",
-            done: "Copied the pull request link",
-        });
-        out.push(Action::Open { url, label });
-    }
-    out
+/// The link a numbered PR's chip opens, and its copy button copies. `None`
+/// for a row that is not a numbered PR, or one without a link.
+fn pr_link(asset: &SessionAsset) -> Option<String> {
+    pr_state(asset)?;
+    link_of(asset, asset.pr.as_ref().map(|p| p.url.as_str()))
 }
 
 /// The actions a row offers as icon buttons, in the order they are shown, by
 /// kind: a task opens its page, a branch copies its name — there is no page
 /// for a branch worth leaving okena for, but its name is what you paste next.
-/// A PR with a number chip offers its actions on that chip ([`pr_menu`]); one
-/// without (registered, not yet looked up) keeps the buttons.
+/// A PR with a number chip offers its actions on that chip and the copy
+/// button beside it ([`pr_number_chip`]); one without (registered, not yet
+/// looked up) keeps the buttons.
 fn actions(asset: &SessionAsset) -> Vec<Action> {
     let link = |preferred: Option<&str>| link_of(asset, preferred);
     let mut out = Vec::new();
@@ -1027,7 +1037,7 @@ mod tests {
     // `gpui::test`, which expands into itself forever.
     use super::{
         Action, PrAsk, Tone, actions, ahead_behind, ask_for, ci_ask, manual_brief, pr_indicators,
-        pr_menu, readiness_indicators, readiness_items, subtitle,
+        pr_link, readiness_indicators, readiness_items, subtitle,
     };
     use okena_core::api::{CiCheck, CiCheckSummary, CiStatus};
     use okena_core::api::{MergeState, PrInfo, PrReadiness, PrState, ReviewDecision};
@@ -1305,59 +1315,28 @@ mod tests {
     }
 
     #[test]
-    fn a_numbered_pr_offers_its_actions_on_the_number_chip_not_as_buttons() {
+    fn a_numbered_pr_offers_its_link_on_the_number_chip_not_as_buttons() {
         let row = numbered_pr_row();
         assert!(actions(&row).is_empty(), "no top-right buttons");
         assert_eq!(
-            pr_menu(&row),
-            [
-                Action::Copy {
-                    text: "#4661".into(),
-                    label: "Copy PR number",
-                    done: "Copied the pull request number",
-                },
-                Action::Copy {
-                    text: "https://github.com/acme/widgets/pull/4661".into(),
-                    label: "Copy link",
-                    done: "Copied the pull request link",
-                },
-                Action::Open {
-                    url: "https://github.com/acme/widgets/pull/4661".into(),
-                    label: "Open on GitHub",
-                },
-            ]
+            pr_link(&row).as_deref(),
+            Some("https://github.com/acme/widgets/pull/4661")
         );
-    }
-
-    #[test]
-    fn a_pr_menu_without_a_link_still_copies_the_number() {
-        let mut row = numbered_pr_row();
+        let mut row = row;
         row.url = None;
-        assert_eq!(
-            pr_menu(&row),
-            [Action::Copy {
-                text: "#4661".into(),
-                label: "Copy PR number",
-                done: "Copied the pull request number",
-            }]
-        );
-        // Not a PR on GitHub: the page is not named after it.
-        row.url = Some("https://git.example.com/acme/widgets/merge_requests/7".into());
-        assert!(pr_menu(&row).contains(&Action::Open {
-            url: "https://git.example.com/acme/widgets/merge_requests/7".into(),
-            label: "Open pull request",
-        }));
+        assert_eq!(pr_link(&row), None, "no link, a plain chip");
     }
 
     #[test]
-    fn rows_other_than_numbered_prs_have_no_number_menu() {
+    fn rows_other_than_numbered_prs_have_no_number_chip_link() {
         let mut branch = asset("feat/x", Some("feat/x"), Some("okena"));
         branch.kind = AgentAssetKind::Branch;
-        assert!(pr_menu(&branch).is_empty());
+        branch.url = Some("https://github.com/acme/okena/tree/feat/x".into());
+        assert!(pr_link(&branch).is_none());
         assert!(!actions(&branch).is_empty(), "a branch keeps its buttons");
         // A registered PR okena has not looked up yet has no number chip, so
         // it keeps its buttons.
-        assert!(pr_menu(&asset("Detect assets", None, None)).is_empty());
+        assert!(pr_link(&asset("Detect assets", None, None)).is_none());
         assert_eq!(actions(&asset("Detect assets", None, None)).len(), 2);
     }
 
@@ -1671,15 +1650,27 @@ mod gpui_tests {
     }
 
     #[gpui::test]
-    fn without_an_agent_the_chips_are_plain_and_the_number_is_a_menu(cx: &mut TestAppContext) {
+    fn without_an_agent_the_chips_are_plain_and_the_number_has_a_copy_button(
+        cx: &mut TestAppContext,
+    ) {
         let (_, vcx) = open(Mode::Plain, cx);
         assert!(vcx.debug_bounds("asset-ask-2 unresolved").is_none());
         let number = vcx
             .debug_bounds("asset-chip-PR #4661")
             .expect("the number chip");
-        vcx.simulate_click(number.center(), Modifiers::default());
+        let copy = vcx
+            .debug_bounds("asset-pr-https://github.com/acme/widgets/pull/4661-copy")
+            .expect("the copy button");
+        assert!(
+            copy.left() >= number.right() && copy.left() - number.right() <= gpui::px(2.0),
+            "joined to the chip's right"
+        );
+        vcx.simulate_click(copy.center(), Modifiers::default());
         vcx.run_until_parked();
-        let id = "asset-pr-https://github.com/acme/widgets/pull/4661-menu";
-        assert!(vcx.debug_bounds(id).is_some(), "the menu opened");
+        let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(
+            copied.as_deref(),
+            Some("https://github.com/acme/widgets/pull/4661")
+        );
     }
 }
