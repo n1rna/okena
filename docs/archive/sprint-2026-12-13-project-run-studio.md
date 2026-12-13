@@ -1,3 +1,25 @@
+> **OUTCOME — shipped 2026-12-13 on `feat/project-run-studio`.** A Linear
+> project runs as a swarm: **Run project** on the project pane (machine,
+> repository, workers, goal, agent, model) starts a run in that machine's
+> automations loop, which dispatches tickets in blocked-by order up to N at a
+> time, loops each to its PR goal, nests every worker under one group, holds
+> QA (the `project-verify` flow on the Verify ticket, with a test environment)
+> to the end, and files and dispatches fixes on a failed round, with bounded
+> rounds. Pause, resume, stop, workers, retry, skip, start now, notes and
+> messages; persisted in `automations_state.json`. The project studio draws
+> it on the agent studio's canvas with its controls. Commits: `4eb1393e`
+> plan · `c84622cb` WU1 blocked-by · `6bcabac6` WU2 model and dispatcher ·
+> `a4802d08` WU3 daemon · `14c6e0b0` WU4 Run project · `827f3ecc` WU5
+> project studio · `0ac3f0c2` test fix · WU6 docs (this commit).
+> Verification: `cargo clippy --workspace --all-targets -D warnings` clean;
+> tests of okena-core (629), okena-tasks, okena-automations, okena-knowledge
+> (153), okena-daemon-core, okena-app-core, okena-transport, okena-workspace
+> and okena-app pass; the gpui gate prints nothing. Deferred: the Library spec
+> card's **Change studio** opening the project studio; web and mobile UI;
+> cancelling agents on Stop; runs over several repositories; blockers from
+> providers other than Linear; a live end-to-end run against Linear (all
+> provider tests are mock HTTP).
+
 # Sprint — Project runs and the project studio (2026-12-13)
 
 **Goal.** One click runs a swarm of agents that implements a whole Linear
@@ -89,3 +111,25 @@ okena-core half of WU5 are independent; the rest is serial.
 
 ## Run log
 
+
+- **WU2 deviation:** the intake's outcome table was not moved into a pure
+  `intake::outcome`. A run follows its tickets through their loop phase
+  (the loop already reads the PR), so the two tables decide different
+  things; the run reuses only the intake's label constants,
+  `outcome_labels` and `team_of`.
+- **Fix tickets land in the project:** Linear's `create_task` takes a team
+  only, so `TaskDraft` gained `group_id` (sent as `projectId`), and the run
+  also merges the Verify ticket's sub-issues, which catches fixes the QA
+  agent files under it.
+- **Status without waiting:** `ProjectRunStatus` is answered from a snapshot
+  the loop publishes on save; asking the loop would block behind a busy
+  minute.
+- **Provider names differ per machine:** a run started from a client whose
+  task connection is named differently on the target machine falls back to
+  that machine's Linear connection.
+- **WU5 shape:** node kinds `Run` and `Worker` were added (not `Ticket`;
+  tickets are `Task` cards). The project studio has its own layout (bands by
+  blocked-by depth, chains per ticket) instead of the agent studio's lanes.
+- **Not done:** the Library spec card's "Change studio" still centres on the
+  change's session, not on the project studio; the studio is opened from the
+  project pane and from a task's detail.
