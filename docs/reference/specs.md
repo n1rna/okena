@@ -288,7 +288,9 @@ of a task:
   tickets by phase, what failed, the last events, and **Pause** / **Resume**,
   **Stop**, **−** / **+** workers and **Retry QA**. With no run, **Run
   project** opens a small form — machine (this one or a connected remote),
-  repository (by team, through `intake.projects`, or one picked), workers,
+  repository (it starts on the one the project's change or agents live in,
+  else the machine's first; a click cycles through the machine's
+  repositories and "by team", which uses `intake.projects`), workers,
   goal (merged or reviewed), agent and model — and starts it there. **Open
   the project studio** opens the
   [project studio](agent-studio.md#project-studio). A machine whose okena

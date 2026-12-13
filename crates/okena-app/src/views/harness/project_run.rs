@@ -101,6 +101,26 @@ impl HarnessPane {
             .collect()
     }
 
+    /// The repository a new run on `machine` starts on: the one the
+    /// selected project's change or agents live in, else the machine's only
+    /// or first repository. `None` (the intake's mapping by team) only when
+    /// the machine has no repository at all.
+    fn default_run_repo(&self, machine: &str, cx: &App) -> Option<String> {
+        let repos = self.run_repos(machine, cx);
+        let hints = self
+            .tasks
+            .selected_project
+            .as_ref()
+            .map(|group| self.run_repo_hints(group, cx))
+            .unwrap_or_default();
+        let workspace = self.workspace.read(cx);
+        let with_paths: Vec<(String, String)> = repos
+            .iter()
+            .filter_map(|(id, _)| workspace.project(id).map(|p| (id.clone(), p.path.clone())))
+            .collect();
+        pick_repo(&with_paths, &hints).or_else(|| repos.first().map(|(id, _)| id.clone()))
+    }
+
     fn run_client(&self, machine: &str, cx: &App) -> Result<RemoteActionClient, String> {
         host_route::client_for_host(&self.client, machine, cx)
     }
@@ -202,9 +222,10 @@ impl HarnessPane {
         let agent =
             cx.new(|cx| SimpleInputState::new(cx).placeholder("claude (empty: the default)"));
         let model = cx.new(|cx| SimpleInputState::new(cx).placeholder("opus (empty: the brief's)"));
+        let repo = self.default_run_repo(&machine, cx);
         self.tasks.projects.run.form = Some(RunForm {
             machine,
-            repo: None,
+            repo,
             max_parallel: DEFAULT_PARALLEL,
             goal: LoopGoal::Merged,
             agent,
@@ -796,15 +817,39 @@ impl HarnessPane {
     }
 }
 
-/// The next machine, wrapping; the repository goes back to the default.
+/// The next machine, wrapping; the repository goes back to that machine's
+/// default.
 fn cycle_machine(this: &mut HarnessPane, cx: &mut Context<HarnessPane>) {
     let machines = this.run_machines(cx);
+    let Some(current) = this.tasks.projects.run.form.as_ref().map(|f| f.machine.clone()) else {
+        return;
+    };
+    let at = machines.iter().position(|(id, _)| *id == current);
+    let next = machines[at.map_or(0, |i| (i + 1) % machines.len())].0.clone();
+    let repo = this.default_run_repo(&next, cx);
     if let Some(form) = this.tasks.projects.run.form.as_mut() {
-        let at = machines.iter().position(|(id, _)| *id == form.machine);
-        let next = at.map_or(0, |i| (i + 1) % machines.len());
-        form.machine = machines[next].0.clone();
-        form.repo = None;
+        form.machine = next;
+        form.repo = repo;
     }
+}
+
+/// The repository, of `repos` as (id, path), that the first hint that lies
+/// in one of them lies in: the deepest such repository, so a repository
+/// nested in another wins for its own paths.
+fn pick_repo(repos: &[(String, String)], hints: &[String]) -> Option<String> {
+    let inside = |hint: &str, root: &str| {
+        let root = root.trim_end_matches('/');
+        !root.is_empty()
+            && (hint == root || hint.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
+    };
+    hints.iter().find_map(|hint| {
+        let hint = hint.trim_end_matches('/');
+        repos
+            .iter()
+            .filter(|(_, root)| inside(hint, root))
+            .max_by_key(|(_, root)| root.len())
+            .map(|(id, _)| id.clone())
+    })
 }
 
 /// The next repository on the form's machine, then back to "by team".
@@ -833,7 +878,38 @@ fn cycle_repo(this: &mut HarnessPane, cx: &mut Context<HarnessPane>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{current, summary};
+    use super::{current, pick_repo, summary};
+
+    fn repos() -> Vec<(String, String)> {
+        vec![
+            ("web".into(), "/src/acme-web".into()),
+            ("api".into(), "/src/acme".into()),
+            ("tools".into(), "/src/acme/tools".into()),
+        ]
+    }
+
+    #[test]
+    fn a_run_starts_in_the_repository_its_change_lives_in() {
+        assert_eq!(pick_repo(&repos(), &["/src/acme".into()]).as_deref(), Some("api"));
+    }
+
+    #[test]
+    fn an_agent_worktree_inside_a_repository_picks_that_repository() {
+        let hints = ["/src/acme/.claude/worktrees/add-search".to_string()];
+        assert_eq!(pick_repo(&repos(), &hints).as_deref(), Some("api"));
+    }
+
+    #[test]
+    fn the_deepest_repository_wins_and_a_shared_prefix_is_not_a_parent() {
+        assert_eq!(pick_repo(&repos(), &["/src/acme/tools/x".into()]).as_deref(), Some("tools"));
+        assert_eq!(pick_repo(&repos(), &["/src/acme-webby".into()]), None);
+    }
+
+    #[test]
+    fn the_first_hint_that_lands_in_a_repository_wins() {
+        let hints = ["/elsewhere".to_string(), "/src/acme-web/".into(), "/src/acme".into()];
+        assert_eq!(pick_repo(&repos(), &hints).as_deref(), Some("web"));
+    }
     use okena_core::project_run::{ProjectRun, ProjectRunSpec, RunStatus, RunTicket, TicketPhase};
 
     #[test]

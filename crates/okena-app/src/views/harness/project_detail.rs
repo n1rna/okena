@@ -262,6 +262,37 @@ impl HarnessPane {
             .filter(|d| d.group.id == group.id)
     }
 
+    /// Where the project's work lives, most telling first: the root of its
+    /// change, the roots its agents' links name, then the agents' own
+    /// checkouts. A run's form picks its repository from these.
+    pub(super) fn run_repo_hints(&self, group: &TaskGroup, cx: &App) -> Vec<String> {
+        let mut hints = Vec::new();
+        let found = self.change_of(group, cx);
+        if let Some(found) = &found {
+            hints.extend(found.root.clone());
+            if let Some(status) = self.tasks.projects.changes.get(&found.change) {
+                hints.extend(status.link.as_ref().and_then(|l| l.root.clone()));
+            }
+        }
+        let tasks = self.project_tasks(group);
+        let workspace = self.workspace.read(cx);
+        let sessions = project_sessions(
+            workspace.projects(),
+            &group.name,
+            group.url.as_deref(),
+            &tasks,
+            found.as_ref().map(|f| f.change.as_str()),
+        );
+        hints.extend(sessions.iter().filter_map(|s| s.link.root.clone()));
+        hints.extend(
+            sessions
+                .iter()
+                .filter_map(|s| workspace.project(&s.project_id).map(|p| p.path.clone())),
+        );
+        hints.retain(|h| !h.is_empty());
+        hints
+    }
+
     /// The change `group` carries, from the workspace's links and its tasks.
     fn change_of(&self, group: &TaskGroup, cx: &App) -> Option<ProjectChange> {
         let tasks = self.project_tasks(group);
