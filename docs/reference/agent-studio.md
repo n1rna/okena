@@ -17,11 +17,15 @@ Edges show how they hang together. Every card acts on a click. Desktop only.
   group or ticket of its own, i.e. the agent that shaped it — else on the
   session it was opened from. Every agent on the change is a card either way.
 - **Moving between sessions:** **Studio** on another agent's card re-centres
-  on it; **← Back** returns.
+  on it; **← Back** returns. Selecting another agent session in the sidebar
+  re-centres the open studio on that session too, and **← Back** returns from
+  that as well. Selecting a project that is not an agent session closes the
+  studio and shows the project.
 
 The studio covers the window's main area (the grid, a harness view or an
-extension page) until closed with **Close** or Esc. The sidebar stays. Opening
-a session's terminal or a project from a card closes the studio and focuses it.
+extension page) until closed with **Close** or Esc. The sidebar stays. Closing
+focuses the session the studio was showing. Opening a session's terminal or a
+project from a card closes the studio and focuses that one instead.
 A card does what clicking it says; it carries no button that repeats its own
 click (no **Open terminal** or **Open PR**), only buttons for other actions.
 
