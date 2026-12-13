@@ -339,6 +339,20 @@ pub trait TaskProvider: Send + Sync {
         })
     }
 
+    /// Every "blocked by" relation on the tasks of one group: what a project
+    /// run orders its tickets by. Blockers outside the group are included,
+    /// with their state.
+    fn group_blockers(
+        &self,
+        _axis: &okena_core::tasks::GroupAxis,
+        _group_id: &str,
+    ) -> Result<Vec<okena_core::tasks::TaskBlocker>, TaskError> {
+        Err(TaskError::Unsupported {
+            provider: self.id(),
+            what: "reading blocked-by relations",
+        })
+    }
+
     /// Branch name to use when starting a worktree for `task`.
     ///
     /// okena's own format for every provider, rebuilt from the task rather
