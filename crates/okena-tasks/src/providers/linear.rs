@@ -134,6 +134,7 @@ mutation CreateIssue(
   $description: String
   $parentId: String
   $labelIds: [String!]
+  $projectId: String
 ) {
   issueCreate(
     input: {
@@ -142,6 +143,7 @@ mutation CreateIssue(
       description: $description
       parentId: $parentId
       labelIds: $labelIds
+      projectId: $projectId
     }
   ) {
     success
@@ -1063,6 +1065,7 @@ impl TaskProvider for LinearProvider {
                 "description": draft.description,
                 "parentId": parent_id,
                 "labelIds": label_ids,
+                "projectId": draft.group_id,
             }),
         )?;
 
@@ -1931,11 +1934,13 @@ mod mock_tests {
             .create_task(&TaskDraft {
                 title: "Split payments".into(),
                 parent_external_id: Some("QBL-9".into()),
+                group_id: Some("p1".into()),
                 ..Default::default()
             })
             .expect("creates");
         let vars = variables(&sent, "CreateIssue");
         assert_eq!(vars["parentId"], UUID);
+        assert_eq!(vars["projectId"], "p1");
         assert_eq!(vars["teamId"], "team-1");
     }
 

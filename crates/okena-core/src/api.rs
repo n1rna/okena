@@ -3737,6 +3737,31 @@ pub enum ActionRequest {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         goal: String,
     },
+
+    // ─── Project runs (docs/reference/automations.md#project-runs) ───
+    /// Run every ticket of one project (a Linear project, as `/build` files
+    /// an OpenSpec change): agents in blocked-by order, up to
+    /// `spec.max_parallel` at a time, each looped to `spec.goal`, then QA on
+    /// the Verify ticket. Run by the daemon's automations loop, so it goes on
+    /// with no client connected. Refused while automations or loops are off
+    /// on this machine, or while another run on the same project is active.
+    /// Replies the [`crate::project_run::ProjectRun`].
+    ProjectRunStart {
+        spec: crate::project_run::ProjectRunSpec,
+    },
+    /// The runs on this machine, active first, then the newest that ended:
+    /// `{runs: [ProjectRun]}`. With `group_id`, only that project's.
+    ProjectRunStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
+    },
+    /// Steer a run: pause, resume, stop, change its parallelism, retry, skip
+    /// or start a ticket now, add a note for later workers, message a
+    /// worker, run QA again. Replies the run as it now is.
+    ProjectRunControl {
+        run_id: String,
+        control: crate::project_run::RunControl,
+    },
 }
 
 impl ActionRequest {
