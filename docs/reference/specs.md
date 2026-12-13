@@ -358,9 +358,15 @@ The section is a heading (**SPEC**, with a ⋯ menu) over one card
 Under the card: "Linked from <source>" in muted text, with **Undo** as a text
 link only when detection made the link, then the other open agents on the
 change (a click opens one). The ⋯ menu holds the rest: Open change, Open in
-Linear, Change link…, Undo auto-link, Make this a task (when there is no
-ticket), Detect again, Unlink. A session on its starter's change shows the
-card with "via the session that started it" and only the Open entries.
+Linear, **New agent on this spec** (when there is a change), Change link…,
+Undo auto-link, Make this a task (when there is no ticket), Detect again,
+Unlink. A session on its starter's change shows the card with "via the
+session that started it" and only the Open entries and New agent.
+
+**New agent on this spec** starts another agent on the same change
+(`agent_start_in_group`): its own session, terminal and panel, in the same
+directory, carrying the change, listed in this session's group in the Agents
+list. See [agent groups](agent-status.md#agent-groups).
 
 The unlinked placeholder is one card: a sentence (not linked; looking…; no
 match found; detection failed), one primary button, and the other actions as

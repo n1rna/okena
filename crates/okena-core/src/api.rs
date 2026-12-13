@@ -2871,6 +2871,12 @@ pub enum ActionRequest {
         question: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         suggestions: Vec<crate::harness::AgentSuggestion>,
+        /// The terminal the agent reporting runs in. A *pane agent* — one
+        /// opened in another pane of the session's window — has its report
+        /// kept for its pane (`AgentSessionState::panes`) rather than taking
+        /// over the session's own. Absent from older agents: the session's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_id: Option<String>,
     },
     /// Submit the plan for the verification run of the agent in `terminal_id`.
     ///
@@ -3713,6 +3719,23 @@ pub enum ActionRequest {
     /// the change was not found.
     SpecChangeLocate {
         change: String,
+    },
+
+    // ─── Agent groups (docs/reference/agent-status.md#agent-groups) ───
+    /// Start another agent on the same work as the session `project_id`: in
+    /// its directory, on its task (linked, not a work session), carrying its
+    /// OpenSpec link, and nested under its group's top session through
+    /// `started_by`. Briefed to work alongside the group when the session has
+    /// a change or a task; a bare agent otherwise. Replies
+    /// `{project_id, name, root, group}`.
+    AgentStartInGroup {
+        project_id: String,
+        /// Agent to launch. `None` uses `settings.harness.agent_command`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_command: Option<String>,
+        /// What to tell it. Empty composes the default for the group's work.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        goal: String,
     },
 }
 

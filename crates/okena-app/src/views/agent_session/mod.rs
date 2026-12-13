@@ -816,6 +816,47 @@ impl AgentSessionPanel {
         .detach();
     }
 
+    /// Start another agent on this session's work — its change, its task —
+    /// grouped with it in the Agents list (`AgentStartInGroup`). Its own
+    /// session, terminal and panel; the group is only how they are listed.
+    pub(super) fn start_in_group(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let daemon_id =
+            okena_transport::client::strip_prefix(&self.project_id, client.connection_id());
+        cx.spawn(async move |_this, cx| {
+            let result = crate::blocking::unblock(move || {
+                client.post_action(okena_core::api::ActionRequest::AgentStartInGroup {
+                    project_id: daemon_id,
+                    agent_command: None,
+                    goal: String::new(),
+                })
+            })
+            .await;
+            cx.update(|cx| match result {
+                Ok(answer) => {
+                    let name = answer
+                        .as_ref()
+                        .and_then(|a| a.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("another agent")
+                        .to_string();
+                    crate::views::panels::toast::ToastManager::success(
+                        format!("Started {name} in this group"),
+                        cx,
+                    );
+                }
+                Err(error) if is_older_daemon(&error) => {
+                    crate::views::panels::toast::ToastManager::error(OLDER_DAEMON, cx)
+                }
+                Err(error) => crate::views::panels::toast::ToastManager::error(
+                    format!("Could not start another agent: {error}"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
     /// Whether a reopen is on its way, so the closed view can hold its button.
     pub fn reopening(&self) -> bool {
         self.sending
