@@ -526,8 +526,17 @@ impl ProjectRun {
     }
 }
 
+/// The run a project shows: the active one, else the one changed last.
+pub fn shown(runs: Vec<ProjectRun>) -> Option<ProjectRun> {
+    let active = runs.iter().position(|r| r.status.is_active());
+    match active {
+        Some(i) => runs.into_iter().nth(i),
+        None => runs.into_iter().max_by_key(|r| r.updated_at),
+    }
+}
+
 /// What a person does to a run.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RunControl {
     Pause,

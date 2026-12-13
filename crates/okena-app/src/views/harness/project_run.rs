@@ -199,7 +199,8 @@ impl HarnessPane {
 
     fn open_run_form(&mut self, cx: &mut Context<Self>) {
         let machine = self.client.connection_id().to_string();
-        let agent = cx.new(|cx| SimpleInputState::new(cx).placeholder("claude (empty: the default)"));
+        let agent =
+            cx.new(|cx| SimpleInputState::new(cx).placeholder("claude (empty: the default)"));
         let model = cx.new(|cx| SimpleInputState::new(cx).placeholder("opus (empty: the brief's)"));
         self.tasks.projects.run.form = Some(RunForm {
             machine,
@@ -267,6 +268,31 @@ impl HarnessPane {
             });
         })
         .detach();
+    }
+
+    /// Open the project studio on `group`, on the machine its run is on
+    /// (this one when the pane knows of no run).
+    pub(super) fn open_project_studio(&self, group: &TaskGroup, cx: &mut App) {
+        let pane = &self.tasks.projects.run;
+        let machine = (pane.loaded_for.as_deref() == Some(group.id.as_str()))
+            .then(|| current(&pane.runs).map(|(m, _)| m.clone()))
+            .flatten()
+            .filter(|m| m != self.client.connection_id());
+        let centre = okena_core::project_studio::StudioCentre {
+            provider: self.tasks.provider.clone(),
+            group_id: group.id.clone(),
+            title: group.name.clone(),
+            url: group.url.clone(),
+        };
+        self.request_broker.update(cx, |broker, cx| {
+            broker.push_overlay_request(
+                okena_workspace::requests::OverlayRequest::ProjectStudio {
+                    connection_id: machine,
+                    centre,
+                },
+                cx,
+            );
+        });
     }
 
     /// Send `control` to the machine running `run_id`.
@@ -338,6 +364,19 @@ impl HarnessPane {
                     .child(self.run_button("project-run-start", "Run project", cx));
             }
         }
+        let studio_group = group.clone();
+        body = body.child(
+            div()
+                .id("project-run-studio")
+                .cursor_pointer()
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(t.button_primary_bg))
+                .hover(|s| s.underline())
+                .child("Open the project studio")
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.open_project_studio(&studio_group, cx);
+                })),
+        );
         if !pane.older.is_empty() {
             body = body.child(
                 div()
@@ -356,7 +395,12 @@ impl HarnessPane {
         body.into_any_element()
     }
 
-    fn run_button(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    fn run_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         div()
             .id(id)
@@ -405,7 +449,12 @@ impl HarnessPane {
             .into_any_element()
     }
 
-    fn render_run_card(&self, machine: &str, run: &ProjectRun, cx: &mut Context<Self>) -> AnyElement {
+    fn render_run_card(
+        &self,
+        machine: &str,
+        run: &ProjectRun,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let tone = match run.status {
             RunStatus::Running => t.term_blue,
@@ -449,7 +498,9 @@ impl HarnessPane {
                     .text_color(rgb(t.text_primary))
                     .child(summary(run)),
             )
-            .child(super::project_detail::bar_element(done, total, t.success, cx));
+            .child(super::project_detail::bar_element(
+                done, total, t.success, cx,
+            ));
         let counts = run.counts();
         if !counts.is_empty() {
             card = card.child(
@@ -487,15 +538,36 @@ impl HarnessPane {
         let id = |s: &str| format!("run-{}-{s}", run.id);
         match run.status {
             RunStatus::Running => {
-                row = row.child(self.control_button(id("pause"), "Pause", machine, run, RunControl::Pause, cx));
+                row = row.child(self.control_button(
+                    id("pause"),
+                    "Pause",
+                    machine,
+                    run,
+                    RunControl::Pause,
+                    cx,
+                ));
             }
             RunStatus::Paused | RunStatus::Stopped | RunStatus::Failed => {
-                row = row.child(self.control_button(id("resume"), "Resume", machine, run, RunControl::Resume, cx));
+                row = row.child(self.control_button(
+                    id("resume"),
+                    "Resume",
+                    machine,
+                    run,
+                    RunControl::Resume,
+                    cx,
+                ));
             }
             _ => {}
         }
         if run.status.is_active() {
-            row = row.child(self.control_button(id("stop"), "Stop", machine, run, RunControl::Stop, cx));
+            row = row.child(self.control_button(
+                id("stop"),
+                "Stop",
+                machine,
+                run,
+                RunControl::Stop,
+                cx,
+            ));
             let n = run.spec.max_parallel;
             row = row
                 .child(self.control_button(
@@ -503,7 +575,9 @@ impl HarnessPane {
                     "−",
                     machine,
                     run,
-                    RunControl::SetParallel { max_parallel: n.saturating_sub(1).max(1) },
+                    RunControl::SetParallel {
+                        max_parallel: n.saturating_sub(1).max(1),
+                    },
                     cx,
                 ))
                 .child(muted(format!("{n} workers")))
@@ -512,12 +586,21 @@ impl HarnessPane {
                     "+",
                     machine,
                     run,
-                    RunControl::SetParallel { max_parallel: (n + 1).min(MAX_PARALLEL) },
+                    RunControl::SetParallel {
+                        max_parallel: (n + 1).min(MAX_PARALLEL),
+                    },
                     cx,
                 ));
         }
         if matches!(run.qa.phase, QaPhase::Abandoned | QaPhase::GaveUp) {
-            row = row.child(self.control_button(id("qa"), "Retry QA", machine, run, RunControl::RetryQa, cx));
+            row = row.child(self.control_button(
+                id("qa"),
+                "Retry QA",
+                machine,
+                run,
+                RunControl::RetryQa,
+                cx,
+            ));
         }
         card.child(row).into_any_element()
     }
@@ -541,24 +624,28 @@ impl HarnessPane {
                 .text_color(rgb(muted_color))
                 .child(text)
         };
-        let value_button = |id: &'static str, text: String, cx: &mut Context<Self>, f: fn(&mut HarnessPane, &mut Context<HarnessPane>)| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(rgb(t.border))
-                .hover(|s| s.bg(rgb(t.bg_hover)))
-                .text_size(ui_text_ms(cx))
-                .text_color(rgb(t.text_primary))
-                .child(text)
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    f(this, cx);
-                    cx.notify();
-                }))
-        };
+        let value_button =
+            |id: &'static str,
+             text: String,
+             cx: &mut Context<Self>,
+             f: fn(&mut HarnessPane, &mut Context<HarnessPane>)| {
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(rgb(t.border))
+                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_primary))
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        f(this, cx);
+                        cx.notify();
+                    }))
+            };
         let machines = self.run_machines(cx);
         let machine_name = machines
             .iter()
@@ -573,7 +660,12 @@ impl HarnessPane {
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| "By team (intake mapping)".to_string());
         let row = |l: AnyElement, v: AnyElement| {
-            h_flex().w_full().gap(px(8.0)).items_center().child(l).child(v)
+            h_flex()
+                .w_full()
+                .gap(px(8.0))
+                .items_center()
+                .child(l)
+                .child(v)
         };
         let input = |e: &Entity<SimpleInputState>| {
             div()
@@ -598,7 +690,8 @@ impl HarnessPane {
             .bg(rgb(t.bg_secondary))
             .child(row(
                 label("Machine").into_any_element(),
-                value_button("run-form-machine", machine_name, cx, cycle_machine).into_any_element(),
+                value_button("run-form-machine", machine_name, cx, cycle_machine)
+                    .into_any_element(),
             ))
             .child(row(
                 label("Repository").into_any_element(),
@@ -609,11 +702,16 @@ impl HarnessPane {
                 h_flex()
                     .gap(px(4.0))
                     .items_center()
-                    .child(value_button("run-form-fewer", "−".into(), cx, |this, _| {
-                        if let Some(f) = this.tasks.projects.run.form.as_mut() {
-                            f.max_parallel = f.max_parallel.saturating_sub(1).max(1);
-                        }
-                    }))
+                    .child(value_button(
+                        "run-form-fewer",
+                        "−".into(),
+                        cx,
+                        |this, _| {
+                            if let Some(f) = this.tasks.projects.run.form.as_mut() {
+                                f.max_parallel = f.max_parallel.saturating_sub(1).max(1);
+                            }
+                        },
+                    ))
                     .child(
                         div()
                             .text_size(ui_text_md(cx))
@@ -647,8 +745,14 @@ impl HarnessPane {
                 )
                 .into_any_element(),
             ))
-            .child(row(label("Agent").into_any_element(), input(&form.agent).into_any_element()))
-            .child(row(label("Model").into_any_element(), input(&form.model).into_any_element()))
+            .child(row(
+                label("Agent").into_any_element(),
+                input(&form.agent).into_any_element(),
+            ))
+            .child(row(
+                label("Model").into_any_element(),
+                input(&form.model).into_any_element(),
+            ))
             .child(
                 h_flex()
                     .gap(px(6.0))
@@ -705,7 +809,14 @@ fn cycle_machine(this: &mut HarnessPane, cx: &mut Context<HarnessPane>) {
 
 /// The next repository on the form's machine, then back to "by team".
 fn cycle_repo(this: &mut HarnessPane, cx: &mut Context<HarnessPane>) {
-    let Some(machine) = this.tasks.projects.run.form.as_ref().map(|f| f.machine.clone()) else {
+    let Some(machine) = this
+        .tasks
+        .projects
+        .run
+        .form
+        .as_ref()
+        .map(|f| f.machine.clone())
+    else {
         return;
     };
     let repos = this.run_repos(&machine, cx);
@@ -732,7 +843,10 @@ mod tests {
         let mut done = ProjectRun::new("b", ProjectRunSpec::new("linear", "p"), 0);
         done.status = RunStatus::Done;
         done.updated_at = 9;
-        let runs = vec![("local".to_string(), done.clone()), ("local".to_string(), old)];
+        let runs = vec![
+            ("local".to_string(), done.clone()),
+            ("local".to_string(), old),
+        ];
         assert_eq!(current(&runs).unwrap().1.id, "a");
         assert_eq!(current(&[("local".to_string(), done)]).unwrap().1.id, "b");
     }
