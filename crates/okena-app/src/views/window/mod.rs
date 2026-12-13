@@ -651,15 +651,26 @@ impl WindowView {
             {
                 this.studio_seen_focus = focused_project.clone();
                 let id = focused_project.clone().unwrap_or_default();
-                let is_session = this
+                // The machine the session lives on; a local one has none.
+                let session_on = this
                     .workspace
                     .read(cx)
                     .project(&id)
-                    .is_some_and(|p| p.is_agent_session());
-                if is_session {
-                    studio.update(cx, |studio, cx| studio.follow(id, cx));
-                } else {
-                    this.agent_studio = None;
+                    .filter(|p| p.is_agent_session())
+                    .map(|p| {
+                        p.connection_id.clone().unwrap_or_else(|| {
+                            okena_transport::client::LOCAL_DAEMON_CONNECTION_ID.to_string()
+                        })
+                    });
+                match session_on {
+                    // The studio reads from one machine: a session on it is
+                    // followed in place (Back returns), one on another
+                    // machine gets a studio reading from there.
+                    Some(on) if on == studio.read(cx).connection_id() => {
+                        studio.update(cx, |studio, cx| studio.follow(id, cx));
+                    }
+                    Some(_) => this.open_agent_studio(id, false, cx),
+                    None => this.agent_studio = None,
                 }
             }
 

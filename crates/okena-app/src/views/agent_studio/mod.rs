@@ -224,6 +224,11 @@ impl AgentStudio {
         &self.project_id
     }
 
+    /// The machine the studio reads from.
+    pub fn connection_id(&self) -> &str {
+        self.ctx.client.connection_id()
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
     }

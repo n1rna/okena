@@ -279,17 +279,20 @@ impl WindowView {
             |this, studio, event: &crate::views::agent_studio::AgentStudioEvent, cx| match event {
                 crate::views::agent_studio::AgentStudioEvent::Close => {
                     if this.agent_studio.as_ref() == Some(&studio) {
-                        // Leave on the session the studio was showing.
+                        // Leave on the session the studio was showing. A
+                        // project studio has none: stay where it was opened.
                         let centre = studio.read(cx).project_id().to_string();
                         this.agent_studio = None;
-                        this.studio_seen_focus = Some(centre.clone());
-                        crate::views::components::project_nav::focus_project(
-                            &this.workspace,
-                            &this.focus_manager,
-                            this.window_id,
-                            &centre,
-                            cx,
-                        );
+                        if !centre.is_empty() {
+                            this.studio_seen_focus = Some(centre.clone());
+                            crate::views::components::project_nav::focus_project(
+                                &this.workspace,
+                                &this.focus_manager,
+                                this.window_id,
+                                &centre,
+                                cx,
+                            );
+                        }
                         cx.notify();
                     }
                 }
