@@ -1,3 +1,22 @@
+> **OUTCOME — shipped 2026-12-13.** Agents on one piece of work are one
+> group in both Agents views: sessions grouped by who started them (also the
+> explicit umbrella), their task's parent, the same task or the same OpenSpec
+> change; agents opened in a session's other panes are pane agents with their
+> own state and report, lines under the session's card. Folding a group hides
+> only its quiet members; the Active view lists groups placed by their
+> strongest member. "New agent on this spec / task / beside it" in the sidebar
+> card menu, the session panel's ⋯ menu and the spec card's ⋯ menu starts
+> another agent in the group (`AgentStartInGroup`). Commit map: WU1 → 1a0a7c94,
+> WU2 + WU3 (daemon, wire, action) → 6f3a02d2, WU4 (+ WU3 entry points) →
+> 6d257d8e, WU5 → the docs commit that archived this file. Verification:
+> `cargo clippy --workspace --all-targets -- -D warnings` clean; tests green
+> for okena-state (236), okena-core (613), okena-cli, okena-app-core (420),
+> okena-daemon-core (481), okena-workspace (664), okena-views-sidebar (111),
+> okena-app (571), okena-transport (99); the daemon gpui gate prints nothing.
+> Deferred: moving a pane agent into a session of its own, a per-pane session
+> panel and usage, grouping in the studio / web / mobile clients, and a
+> remembered "expanded" state per group (the existing fold set is reused).
+
 # Sprint — Agent groups (2026-12-13)
 
 **Goal.** Several agents on one piece of work — a project, an OpenSpec change,
@@ -136,3 +155,14 @@ the orchestrator's card, in both the Active view and the by-project view.
 WU1 → WU2 → WU3 → WU4 → WU5; WU2 and WU3 share the wire commit.
 
 ## Run log
+
+- A hook event was first counted as a pane-agent signal, but it is sticky
+  until the pane closes (no exit event) and broke "a plain shell has no agent
+  activity"; dropped. Only the foreground process and a live agent status
+  count, plus the launch/title as before.
+- Grouping two sessions on one task (with no parent task) changed the order
+  of agents under a shared worktree in the Projects tree; the `agent_links`
+  tests that relied on siblings now use distinct tasks, and one asserts the
+  new grouped order.
+- The spec card's actions gained `SpecAction::NewAgent` (okena-core
+  `spec_card.rs`), offered whenever the link names a change, inherited or not.
