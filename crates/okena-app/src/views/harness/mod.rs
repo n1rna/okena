@@ -132,6 +132,9 @@ pub(crate) struct TasksState {
     /// sub-tasks. Per-task, so switching tasks does not carry a choice made
     /// about a different breakdown.
     pub(crate) strategy: std::collections::HashMap<String, tasks_view::StartStrategy>,
+    /// What the task's launcher is set to do — start work, refine, break
+    /// down — when it was changed from the default. Per-task, like `strategy`.
+    pub(crate) action: std::collections::HashMap<String, tasks_view::TaskAction>,
     /// What the list is narrowed to. Empty means everything.
     pub(crate) filter: task_filter::TaskFilter,
     /// The island's search box. Its text is mirrored into `filter`, so the
@@ -431,6 +434,7 @@ impl HarnessPane {
                 start_form: None,
                 queued_starts: Vec::new(),
                 strategy: std::collections::HashMap::new(),
+                action: std::collections::HashMap::new(),
                 filter: task_filter::TaskFilter::default(),
                 search: task_search,
                 focus: cx.focus_handle(),
