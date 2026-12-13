@@ -45,6 +45,8 @@ pub(crate) struct ProjectsState {
     locate_unsupported: bool,
     /// The selected project's write-up, parsed as Markdown.
     description: MarkdownCache,
+    /// The RUN section: the project's runs and the form that starts one.
+    pub(super) run: super::project_run::RunPane,
 }
 
 /// A change and what the daemon read of it, as a heading or the pane shows it.
@@ -85,6 +87,7 @@ impl HarnessPane {
         self.tasks.selected_project = Some(group.clone());
         self.load_project_detail(group.id.clone(), cx);
         self.request_project_change(&group, cx);
+        self.load_runs(cx);
         cx.notify();
     }
 
@@ -493,11 +496,19 @@ impl HarnessPane {
             body = body.child(muted("Loading…".into()));
         }
 
+        let change = spec.as_ref().map(|s| s.found.change.clone());
         body = body.child(self.detail_label("SPEC", cx));
         body = body.child(match spec {
             Some(spec) => self.render_project_spec(&group, spec, cx),
             None => muted("No OpenSpec change linked to this project.".into()).into_any_element(),
         });
+
+        body = body.child(self.detail_label("RUN", cx));
+        body = body.child(self.render_project_run(
+            &group,
+            change,
+            cx,
+        ));
 
         body = body.child(self.detail_label_with_count("AGENTS", Some(sessions.len()), cx));
         if sessions.is_empty() {
@@ -700,6 +711,11 @@ impl HarnessPane {
 
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
+}
+
+/// A thin progress bar, `done` of `total`, for the pane's other sections.
+pub(super) fn bar_element(done: usize, total: usize, color: u32, cx: &App) -> AnyElement {
+    bar(done, total, color, cx)
 }
 
 /// A thin progress bar, `done` of `total`.

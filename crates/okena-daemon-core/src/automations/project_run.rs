@@ -141,6 +141,15 @@ impl Engine {
         {
             return Err(format!("this project already has a run ({})", r.status.label()));
         }
+        // The connection the client knows the project by may be named
+        // differently here: fall back to this machine's Linear connection.
+        let known = spec.provider.clone();
+        let has = tokio::task::spawn_blocking(move || okena_tasks::provider_for(&known).is_some())
+            .await
+            .unwrap_or(false);
+        if !has {
+            spec.provider = super::intake::connection(config);
+        }
         spec.max_parallel = spec
             .max_parallel
             .clamp(1, okena_core::project_run::MAX_PARALLEL);

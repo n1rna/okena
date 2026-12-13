@@ -16,7 +16,7 @@ use super::{Engine, gh, now_secs};
 
 /// The task connection the intake reads: the configured one, else the first
 /// Linear connection, else the legacy `linear` credential.
-fn connection(config: &AutomationsConfig) -> String {
+pub(super) fn connection(config: &AutomationsConfig) -> String {
     if !config.intake.connection.trim().is_empty() {
         return config.intake.connection.trim().to_string();
     }
