@@ -903,7 +903,17 @@ pub fn execute_action(
             state,
             question,
             suggestions,
-        } => tasks::report_status(ws, project_id, status, state, question, suggestions, cx),
+            terminal_id,
+        } => tasks::report_status(
+            ws,
+            project_id,
+            status,
+            state,
+            question,
+            suggestions,
+            terminal_id,
+            cx,
+        ),
         ActionRequest::AgentReportSpec { project_id, spec } => {
             spec_work::report(ws, project_id, spec, cx)
         }
@@ -1137,6 +1147,21 @@ pub fn execute_action(
             task,
             purpose,
             context,
+            backend,
+            terminals,
+            settings,
+            cx,
+        ),
+        ActionRequest::AgentStartInGroup {
+            project_id,
+            agent_command,
+            goal,
+        } => tasks::start_in_group(
+            ws,
+            window_id,
+            project_id,
+            agent_command,
+            goal,
             backend,
             terminals,
             settings,

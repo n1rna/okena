@@ -54,6 +54,23 @@ pub fn split_panes(
     split
 }
 
+/// The session at the top of `id`'s group by who started whom: follow
+/// `started_by` (as `starter_of` reads it, for live sessions only) up as far
+/// as it goes. `id` itself when nothing started it. A loop in the records
+/// stops at the first session seen twice.
+pub fn umbrella_of(id: &str, starter_of: impl Fn(&str) -> Option<String>) -> String {
+    let mut seen = vec![id.to_string()];
+    let mut at = id.to_string();
+    while let Some(next) = starter_of(&at) {
+        if seen.contains(&next) || seen.len() > 32 {
+            break;
+        }
+        seen.push(next.clone());
+        at = next;
+    }
+    at
+}
+
 /// A group in list order: its top session and the rest, depth-first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
@@ -169,6 +186,23 @@ mod tests {
     fn plain_shells_are_nobodys_agents() {
         let split = split_panes(true, Some("a"), &ids(&["a", "s"]), |t| t == "a");
         assert!(split.others.is_empty());
+    }
+
+    #[test]
+    fn the_umbrella_is_the_top_of_the_started_by_chain() {
+        let starter = |id: &str| match id {
+            "c" => Some("b".to_string()),
+            "b" => Some("a".to_string()),
+            _ => None,
+        };
+        assert_eq!(umbrella_of("c", starter), "a");
+        assert_eq!(umbrella_of("a", starter), "a");
+        let looped = |id: &str| match id {
+            "x" => Some("y".to_string()),
+            _ => Some("x".to_string()),
+        };
+        // Terminates; which of the two it stops at does not matter.
+        assert!(["x", "y"].contains(&umbrella_of("x", looped).as_str()));
     }
 
     #[test]

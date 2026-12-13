@@ -153,7 +153,9 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::LibraryStorePush { .. } => ActionClientKind::LongMutation,
         // Same shape as drafting in the Library: creates a project, runs its
         // hooks, and launches an agent. Hooks are arbitrary shell with no bound.
-        ActionRequest::AgentStartSession { .. } => ActionClientKind::LongMutation,
+        ActionRequest::AgentStartSession { .. } | ActionRequest::AgentStartInGroup { .. } => {
+            ActionClientKind::LongMutation
+        }
         // Installing clones and may build from source for minutes; an
         // action may start an agent; an agent's destructive call waits for
         // the user for up to ten minutes.
