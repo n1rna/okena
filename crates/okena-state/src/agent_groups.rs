@@ -71,6 +71,16 @@ pub fn umbrella_of(id: &str, starter_of: impl Fn(&str) -> Option<String>) -> Str
     at
 }
 
+/// What the action that starts another agent in a session's group is called
+/// there: after the work the session is on, which the new agent shares.
+pub fn start_label(on_spec: bool, on_task: bool) -> &'static str {
+    match (on_spec, on_task) {
+        (true, _) => "New agent on this spec",
+        (false, true) => "New agent on this task",
+        (false, false) => "New agent beside it",
+    }
+}
+
 /// A group in list order: its top session and the rest, depth-first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
@@ -203,6 +213,13 @@ mod tests {
         };
         // Terminates; which of the two it stops at does not matter.
         assert!(["x", "y"].contains(&umbrella_of("x", looped).as_str()));
+    }
+
+    #[test]
+    fn the_start_action_names_the_shared_work() {
+        assert_eq!(start_label(true, true), "New agent on this spec");
+        assert_eq!(start_label(false, true), "New agent on this task");
+        assert_eq!(start_label(false, false), "New agent beside it");
     }
 
     #[test]
