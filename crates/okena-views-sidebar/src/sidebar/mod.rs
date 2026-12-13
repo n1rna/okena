@@ -406,7 +406,7 @@ impl Sidebar {
                         && !this.show_closed_agents
                         && this.agent_list_view(cx).is_active();
                     if this.sidebar_settings(cx).host_stats.is_on()
-                        || (active_view && ticks % 15 == 0)
+                        || (active_view && ticks.is_multiple_of(15))
                     {
                         cx.notify();
                     }

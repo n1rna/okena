@@ -74,7 +74,7 @@ pub fn change_in_path(path: &str) -> Option<String> {
 /// a separator.
 fn key_at(s: &str) -> Option<String> {
     let letters = s.chars().take_while(|c| c.is_ascii_alphabetic()).count();
-    if !(2..=10).contains(&letters) || s[letters..].chars().next() != Some('-') {
+    if !(2..=10).contains(&letters) || !s[letters..].starts_with('-') {
         return None;
     }
     let rest = &s[letters + 1..];
@@ -295,7 +295,7 @@ pub fn parse_answer(output: &str) -> Option<ClassifierAnswer> {
                 _ => {}
             }
         }
-        let Some(open) = open else { return None };
+        let open = open?;
         if let Ok(answer) = serde_json::from_str::<ClassifierAnswer>(&output[open..=close]) {
             return Some(answer);
         }

@@ -132,7 +132,7 @@ fn change_chip(change: &str, status: Option<&SpecChangeStatus>, root: &str) -> C
         Some(dir) => match dir.find(MARK) {
             Some(at) => ChipTarget::LibraryDoc {
                 root_key: spec_root_key(&dir[..at]),
-                path: format!("{}/proposal.md", &dir[at + 1..].trim_end_matches('/')),
+                path: format!("{}/proposal.md", dir[at + 1..].trim_end_matches('/')),
             },
             None => ChipTarget::LibraryDoc {
                 root_key: spec_root_key(root),

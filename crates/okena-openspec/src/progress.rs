@@ -339,7 +339,7 @@ mod tests {
             &root.join(".claude/worktrees/spec-add-x/openspec/changes/add-x/tasks.md"),
             "- [x] new\n",
         );
-        let found = find_change(&[root.clone()], "add-x", &no_git).expect("found");
+        let found = find_change(std::slice::from_ref(&root), "add-x", &no_git).expect("found");
         assert!(found.source.contains("spec-add-x"));
         assert_eq!(found.tasks.as_deref(), Some("- [x] new\n"));
     }

@@ -715,7 +715,7 @@ fn active_view_data() -> WorkspaceData {
     let now = okena_ui::ago::now_millis();
     let hour = 60 * 60 * 1000;
     let mut data = WorkspaceData::empty();
-    let mut stamped = |id: &str, ago: u64| {
+    let stamped = |id: &str, ago: u64| {
         let mut p = agent(id, false);
         p.last_activity_at = Some(now - ago);
         p

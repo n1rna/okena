@@ -55,7 +55,7 @@ pub fn value_of<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .filter_map(|a| parse(a))
         .filter(|(n, _)| *n == name)
         .map(|(_, v)| v)
-        .last()
+        .next_back()
 }
 
 #[cfg(test)]

@@ -635,8 +635,10 @@ mod tests {
         assert_eq!(s.agent_list_view, AgentListView::ByProject);
         let json = serde_json::to_value(WindowState::default()).unwrap();
         assert!(json.get("agent_list_view").is_none());
-        let mut active = WindowState::default();
-        active.agent_list_view = AgentListView::Active;
+        let active = WindowState {
+            agent_list_view: AgentListView::Active,
+            ..Default::default()
+        };
         let json = serde_json::to_value(&active).unwrap();
         assert_eq!(json["agent_list_view"], "active");
     }

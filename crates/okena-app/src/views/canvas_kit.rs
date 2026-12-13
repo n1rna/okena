@@ -18,7 +18,9 @@ pub use okena_core::canvas::{
 pub const DRAG_THRESHOLD: f32 = 3.0;
 
 /// What the pointer is doing with a canvas. `K` names a card.
+#[derive(Default)]
 pub enum Drag<K> {
+    #[default]
     None,
     /// Moving the whole canvas.
     Pan {
@@ -49,11 +51,6 @@ pub enum DragEnd<K> {
     Clicked { key: K, shift: bool },
 }
 
-impl<K> Default for Drag<K> {
-    fn default() -> Self {
-        Drag::None
-    }
-}
 
 impl<K> Drag<K> {
     /// A press on the background at `from` (canvas-local screen pixels).

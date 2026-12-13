@@ -50,6 +50,9 @@ pub struct ServiceDefinition {
 }
 
 /// Filesystem result prepared away from the service-manager reactor.
+// Built once per config (re)load and consumed at once, so the size of
+// `Loaded` (a whole `OkenaProjectConfig`, `test_env:` included) costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum PreparedProjectConfig {
     Missing,
