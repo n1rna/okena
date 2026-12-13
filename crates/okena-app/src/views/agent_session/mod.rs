@@ -40,12 +40,12 @@ use okena_terminal::TerminalsRegistry;
 /// Whether `error` is a daemon refusing an action because it predates it:
 /// serde's message about an unknown tag, not anything the action returned.
 /// A remote machine (a devbox) running an older okena answers this way.
-pub(super) fn is_older_daemon(error: &str) -> bool {
+pub(crate) fn is_older_daemon(error: &str) -> bool {
     error.contains("unknown variant `")
 }
 
 /// What to show instead of the raw refusal from an older daemon.
-pub(super) const OLDER_DAEMON: &str =
+pub(crate) const OLDER_DAEMON: &str =
     "This machine runs an older okena that can't do this yet. Update it to use this here.";
 
 /// Where the panel is being shown, and so how much it draws.

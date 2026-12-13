@@ -21,6 +21,7 @@ mod library_spec;
 mod library_view;
 mod markdown;
 mod new_task_form;
+mod project_detail;
 mod roots_page;
 mod sections;
 mod spec_task;
@@ -161,6 +162,12 @@ pub(crate) struct TasksState {
     /// How a set of ticked tasks is split among agents. One for the view
     /// rather than per task: the set is the thing being decided about.
     pub(crate) selection_strategy: tasks_view::SelectionStrategy,
+    /// The project whose heading is selected, shown in the detail pane in
+    /// place of a task. Never both: selecting one clears the other.
+    pub(crate) selected_project: Option<okena_core::tasks::TaskGroup>,
+    /// The selected project read in full, and the OpenSpec changes found for
+    /// projects in the list.
+    pub(crate) projects: project_detail::ProjectsState,
 }
 
 /// A start that has been asked for and is waiting for the one before it.
@@ -444,6 +451,8 @@ impl HarnessPane {
                 last_projects: Vec::new(),
                 checked: std::collections::HashSet::new(),
                 selection_strategy: tasks_view::SelectionStrategy::default(),
+                selected_project: None,
+                projects: Default::default(),
             },
             library,
             knowledge_draft,

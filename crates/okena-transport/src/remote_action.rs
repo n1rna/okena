@@ -127,6 +127,7 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         // A studio reads the change the same way.
         ActionRequest::SpecBuildStart { .. }
         | ActionRequest::SpecChangeStatus { .. }
+        | ActionRequest::SpecChangeLocate { .. }
         | ActionRequest::AgentStudio { .. } => ActionClientKind::LongMutation,
         // Detection reads git, GitHub and Linear before it answers; a link
         // may look its ticket up; candidates list Linear; turning a session
@@ -203,7 +204,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::TaskSetState { .. }
         | ActionRequest::TaskComment { .. }
         | ActionRequest::TaskGetMany { .. }
-        | ActionRequest::TaskGroupList { .. } => ActionClientKind::Search,
+        | ActionRequest::TaskGroupList { .. }
+        | ActionRequest::TaskGroupDetail { .. } => ActionClientKind::Search,
         _ => ActionClientKind::Fast,
     }
 }
