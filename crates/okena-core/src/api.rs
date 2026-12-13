@@ -3697,6 +3697,23 @@ pub enum ActionRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
+    /// One group in full — a Linear project's write-up, lead, dates,
+    /// milestones and every task in it, open or closed — answered as a
+    /// [`crate::tasks::TaskGroupDetail`]. `group_id` is the provider's id, as
+    /// a task's `groups` carries it.
+    TaskGroupDetail {
+        provider: String,
+        axis: crate::tasks::GroupAxis,
+        group_id: String,
+    },
+    /// Find an OpenSpec change by its id without a session on it: in the
+    /// roots sessions' links name, the projects holding an `openspec/` tree
+    /// and the machine's registered stores. Answered as a
+    /// [`crate::spec_work::SpecChangeStatus`] whose `source` is unset when
+    /// the change was not found.
+    SpecChangeLocate {
+        change: String,
+    },
 }
 
 impl ActionRequest {

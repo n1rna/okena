@@ -31,7 +31,7 @@ use super::HarnessPane;
 ///
 /// Keyed on the normalized category, not the provider's state name, so a team
 /// that renames "In Progress" to "Cooking" still gets the right colour.
-fn state_color(state: TaskState, t: &crate::theme::ThemeColors) -> u32 {
+pub(super) fn state_color(state: TaskState, t: &crate::theme::ThemeColors) -> u32 {
     match state {
         TaskState::InProgress => t.success,
         TaskState::InReview => t.warning,
@@ -654,6 +654,8 @@ impl HarnessPane {
         self.tasks.ancestors_generation += 1;
         self.tasks.selected = None;
         self.tasks.opened = None;
+        self.tasks.selected_project = None;
+        self.tasks.projects = Default::default();
         self.tasks.checked.clear();
         self.tasks.filter = super::task_filter::TaskFilter::default();
         self.tasks
@@ -788,6 +790,7 @@ impl HarnessPane {
                             for project in this.tasks.whole_projects.clone() {
                                 this.load_project_issues(project, cx);
                             }
+                            this.request_project_changes(cx);
                         }
                         Err(e) => {
                             // A rejected credential is the one failure with a
@@ -1936,6 +1939,7 @@ impl HarnessPane {
         // The form and a task's detail share the one panel, so picking a row
         // hides the form. Only hides it: the draft comes back with New.
         self.tasks.new_task_open = false;
+        self.tasks.selected_project = None;
         self.tasks.selected = Some(external_id.clone());
         self.fetch_children(external_id, cx);
         cx.notify();
@@ -2065,7 +2069,7 @@ impl HarnessPane {
     }
 
     /// A clickable row for a task in the hierarchy section.
-    fn render_related_task(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_related_task(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let id = task.id.external_id.clone();
         let state_label = status_name(task).to_string();
@@ -2253,7 +2257,7 @@ impl HarnessPane {
     }
 
     /// Fold or unfold a project or milestone heading.
-    fn toggle_list_heading(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn toggle_list_heading(&mut self, key: &str, cx: &mut Context<Self>) {
         if !self.tasks.sections_collapsed.remove(key) {
             self.tasks.sections_collapsed.insert(key.to_string());
         }
@@ -2319,6 +2323,15 @@ impl HarnessPane {
             });
 
         let toggle = key.clone();
+        let fold_key = key.clone();
+        let selected = project.is_some_and(|p| {
+            self.tasks
+                .selected_project
+                .as_ref()
+                .is_some_and(|s| s.id == p.id)
+        });
+        let spec_chip = project.and_then(|p| self.project_spec_chip(&key, p, cx));
+        let select = project.cloned();
         h_flex()
             .id(SharedString::from(format!("task-{key}")))
             .cursor_pointer()
@@ -2327,17 +2340,27 @@ impl HarnessPane {
             .gap(px(6.0))
             .px(px(12.0))
             .py(px(5.0))
-            .bg(rgb(t.bg_secondary))
+            .bg(rgb(if selected { t.bg_selection } else { t.bg_secondary }))
             .border_b_1()
             .border_color(rgb(t.border))
             .hover(|s| s.bg(rgb(t.bg_hover)))
+            // The chevron folds; the rest of the heading selects the project.
             .child(
                 div()
-                    .w(px(10.0))
+                    .id(SharedString::from(format!("task-{key}-fold")))
+                    .w(px(14.0))
                     .flex_shrink_0()
                     .text_size(ui_text_ms(cx))
                     .text_color(rgb(t.text_muted))
-                    .child(if collapsed { "›" } else { "⌄" }),
+                    .hover(|s| s.text_color(rgb(t.text_primary)))
+                    .child(if collapsed { "›" } else { "⌄" })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_list_heading(&toggle, cx);
+                        }),
+                    ),
             )
             .child(div().size(px(7.0)).flex_shrink_0().rounded_full().bg(dot))
             .child(
@@ -2363,6 +2386,7 @@ impl HarnessPane {
                     .and_then(|p| p.progress)
                     .map(|done| muted(format!("· {done}%"))),
             )
+            .children(spec_chip)
             .child(div().flex_1())
             .children(project.map(|p| {
                 let id = p.id.clone();
@@ -2394,7 +2418,11 @@ impl HarnessPane {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _window, cx| this.toggle_list_heading(&toggle, cx)),
+                cx.listener(move |this, _, _window, cx| match select.clone() {
+                    Some(group) => this.select_project(group, cx),
+                    // "No project" has nothing to show: it still folds.
+                    None => this.toggle_list_heading(&fold_key, cx),
+                }),
             )
             .into_any_element()
     }
@@ -3775,7 +3803,7 @@ impl HarnessPane {
     ///
     /// The permalink used to be printed in full: a long opaque string nobody
     /// reads and could not click. Two icons do what the text only hinted at.
-    fn link_button(
+    pub(super) fn link_button(
         &self,
         id: String,
         icon: &'static str,
@@ -3816,7 +3844,7 @@ impl HarnessPane {
     }
 
     /// A heading with a count beside it, when there is one to give.
-    fn detail_label_with_count(
+    pub(super) fn detail_label_with_count(
         &self,
         label: &'static str,
         count: Option<usize>,
@@ -3847,7 +3875,7 @@ impl HarnessPane {
     ///
     /// Takes an owned string as well as a literal: an axis heading is the
     /// provider's word for the thing, known only at runtime.
-    fn detail_label(&self, label: impl Into<SharedString>, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn detail_label(&self, label: impl Into<SharedString>, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         div()
             .pt(px(6.0))
@@ -4743,6 +4771,8 @@ impl HarnessPane {
                         self.render_new_task_form(1.0 - fraction, cx)
                     } else if picked.len() >= 2 {
                         self.render_selection_pane(picked, 1.0 - fraction, cx)
+                    } else if self.tasks.selected_project.is_some() {
+                        self.render_project_detail(1.0 - fraction, cx)
                     } else {
                         self.render_task_detail(1.0 - fraction, cx)
                     })

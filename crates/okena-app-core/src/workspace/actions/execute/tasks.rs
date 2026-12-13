@@ -473,6 +473,25 @@ pub(super) fn group_tasks(
     }
 }
 
+/// One group in full: its write-up, dates, milestones and every task in it.
+pub(super) fn group_detail(
+    provider: String,
+    axis: okena_core::tasks::GroupAxis,
+    group_id: String,
+) -> ActionResult {
+    let p = match resolve(&provider) {
+        Ok(p) => p,
+        Err(e) => return ActionResult::Err(e),
+    };
+    match p.group_detail(&axis, &group_id) {
+        Ok(detail) => match serde_json::to_value(&detail) {
+            Ok(v) => ActionResult::Ok(Some(v)),
+            Err(e) => ActionResult::Err(format!("could not serialize the group: {e}")),
+        },
+        Err(e) => ActionResult::Err(describe(e)),
+    }
+}
+
 /// Read a kind off the wire.
 ///
 /// Unknown values fall back to `Task` rather than failing: a newer client — or
