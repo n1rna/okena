@@ -21,6 +21,8 @@ Edges show how they hang together. Every card acts on a click. Desktop only.
 The studio covers the window's main area (the grid, a harness view or an
 extension page) until closed with **Close** or Esc. The sidebar stays. Opening
 a session's terminal or a project from a card closes the studio and focuses it.
+A card does what clicking it says; it carries no button that repeats its own
+click (no **Open terminal** or **Open PR**), only buttons for other actions.
 
 ## The lanes
 
@@ -68,7 +70,7 @@ waiting on someone, red failed, magenta notable, grey idle.
 
 | Card | Shows | Click |
 |---|---|---|
-| Agent | the hero: a wider card with a larger title. Name, what it works on, state chip (`working`, `waiting · 3m`, `needs input`, …), what it is doing in words with how long it has been idle, agent command and model (`--model` from its launch), branch — with `pushed · no PR`, `local only · no PR` or `N not pushed · no PR` when the branch has no PR yet —, uncommitted changes, tokens and cost, its last status message | focuses its terminal; **Open terminal**; the branch row opens the branch |
+| Agent | the hero: a wider card with a larger title. Name, what it works on, state chip (`working`, `waiting · 3m`, `needs input`, …), what it is doing in words with how long it has been idle, agent command and model (`--model` from its launch), branch — with `pushed · no PR`, `local only · no PR` or `N not pushed · no PR` when the branch has no PR yet —, uncommitted changes, tokens and cost, its last status message | focuses its terminal; the branch row opens the branch |
 | Sub-agent | sessions it started (`started_by`), the agents on its sub-tickets, and the agent that started it | focuses that session; **Studio** re-centres |
 | Agent on the change | the other open sessions on the same OpenSpec change, with their ticket and group | same |
 | Project | the repository the work is in | focuses the project |
@@ -102,8 +104,8 @@ legend hides or shows its cards. The agent and **Needs you** always show.
 What needs a person is a red, amber or magenta card above the agent, with a
 breathing ring, and the card it comes from rings too. Most urgent first:
 
-1. **Blocking** — the agent waits on a permission prompt (**Approve in
-   terminal**: okena never answers a prompt for you), asks a question
+1. **Blocking** — the agent waits on a permission prompt (the card opens
+   its terminal to approve it: okena never answers a prompt for you), asks a question
    (**Answer** opens a box at the bottom; Enter sends it to the agent as the
    panel's instruction does; the agent's suggestions are buttons), or is
    blocked; a sub-agent or agent on the change needs input or is blocked; a
