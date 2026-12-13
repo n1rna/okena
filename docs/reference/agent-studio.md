@@ -8,9 +8,10 @@ Edges show how they hang together. Every card acts on a click. Desktop only.
 
 ## Opening it
 
-- **From a session:** the network icon beside the ⋯ menu on the session panel
-  (the column's info panel and the Agents overview lanes), or **Open studio**
-  in the ⋯ menu. One click.
+- **From a session:** **Open studio** in the ⋯ menu on the session panel (the
+  column's info panel and the Agents overview lanes), its network icon beside
+  the menu while it is pinned there (it is by default), or `Cmd+Alt+O` /
+  `Ctrl+Alt+O` for the focused session.
 - **From a change:** **Change studio** in the panel's SPEC section. The studio
   centres on the session that drives the change — the one on it with no task
   group or ticket of its own, i.e. the agent that shaped it — else on the
