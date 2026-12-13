@@ -47,8 +47,12 @@ const TICKETS_STALE_AFTER: Duration = crate::views::known_tasks::STATE_STALE_AFT
 const TICKET_PROVIDER: &str = "linear";
 
 pub enum AgentStudioEvent {
-    /// The person closed the studio, or acted somewhere it covers.
+    /// The person closed the studio: the window focuses the session it was
+    /// centred on.
     Close,
+    /// A card focused a session or project itself; close without moving the
+    /// focus again.
+    Left,
     /// The person turned the empty-state cards on or off: the window keeps
     /// it for the next studio it opens.
     ShowEmpty(bool),
@@ -231,6 +235,12 @@ impl AgentStudio {
 
     fn daemon_id(&self, client_id: &str) -> String {
         okena_transport::client::strip_prefix(client_id, self.ctx.client.connection_id())
+    }
+
+    /// Follow the sidebar: centre on the session the person selected, keeping
+    /// the way back.
+    pub fn follow(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.center_on(project_id, cx);
     }
 
     /// Point the studio at another session, keeping the way back.
@@ -614,7 +624,7 @@ impl AgentStudio {
                     &id,
                     cx,
                 );
-                cx.emit(AgentStudioEvent::Close);
+                cx.emit(AgentStudioEvent::Left);
             }
             StudioAction::OpenStudio(id) => self.center_on(id, cx),
             StudioAction::OpenUrl(url) => cx.open_url(&url),
