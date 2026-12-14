@@ -2,7 +2,9 @@
 //! read from the daemon. Everything that decides what is shown is in
 //! `okena_core::agent_studio`; this only translates.
 
-use crate::views::agent_session::{AgentSessionInfo, RelatedAgent, SessionActivity};
+use crate::views::agent_session::{
+    AgentSessionInfo, RelatedAgent, RelatedWorkspace, SessionActivity,
+};
 use crate::workspace::state::Workspace;
 use okena_app_core::workspace::actions::execute::{sessions_on_change, spec_link_of};
 use okena_core::agent_activity::AgentActivity;
@@ -227,15 +229,11 @@ pub(super) fn collect(
             name: p.name.clone(),
             path: p.path.clone(),
         });
+    let now = now_ms();
     let worktrees: Vec<WorktreeFacts> = info
         .workspaces
         .iter()
-        .map(|w| WorktreeFacts {
-            project_id: w.project_id.clone(),
-            name: w.name.clone(),
-            repo: w.repo.clone(),
-            branch: w.branch.clone(),
-        })
+        .map(|w| worktree_facts(ws, w, None, now))
         .collect();
 
     let tasks: Vec<TaskFacts> = info
@@ -277,6 +275,7 @@ pub(super) fn collect(
         related,
         project: repo,
         worktrees,
+        hidden_worktrees: Vec::new(),
         tasks,
         spec,
         wireframes: facts.map(|f| f.wireframes.clone()).unwrap_or_default(),
@@ -359,6 +358,42 @@ pub(crate) fn wireframe_detection(
     okena_core::wireframe::detect(&signals)
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// A checkout as its worktrees row shows it: when it was last active, and
+/// what its git status already says — uncommitted changes, unpushed
+/// commits, its branch's PR.
+fn worktree_facts(
+    ws: &Workspace,
+    w: &RelatedWorkspace,
+    owner: Option<String>,
+    now: u64,
+) -> WorktreeFacts {
+    let git = ws
+        .remote_snapshot(&w.project_id)
+        .and_then(|s| s.git_status.as_ref());
+    let last = ws.project(&w.project_id).and_then(|p| p.last_activity_at);
+    WorktreeFacts {
+        project_id: w.project_id.clone(),
+        name: w.name.clone(),
+        repo: w.repo.clone(),
+        branch: w.branch.clone(),
+        last_activity_ms: last,
+        age: last.map(|t| okena_core::studio_worktrees::age(now, t)),
+        dirty: git.is_some_and(|g| g.lines_added + g.lines_removed > 0),
+        unpushed: git.and_then(|g| g.unpushed),
+        pr: git
+            .and_then(|g| g.pr_info.as_ref())
+            .map(|p| (p.number, p.state.clone())),
+        owner,
+    }
+}
+
 /// A project's tickets as the tracker has them, for a studio with no run.
 pub(super) fn plain_tickets(tasks: &[Task]) -> Vec<RunTicket> {
     tasks
@@ -395,18 +430,21 @@ pub(super) fn collect_project(
         }
     };
     let mut sessions = HashMap::new();
-    let mut wanted: Vec<(String, Option<String>)> = Vec::new();
+    // Each session the run started, with the ticket it is on.
+    let mut wanted: Vec<(String, Option<String>, String)> = Vec::new();
     if let Some(run) = run {
         for t in &run.tickets {
             if let Some(s) = &t.session {
-                wanted.push((s.clone(), t.pr_url.clone()));
+                wanted.push((s.clone(), t.pr_url.clone(), t.key.clone()));
             }
         }
         if let Some(s) = &run.qa.session {
-            wanted.push((s.clone(), None));
+            wanted.push((s.clone(), None, "QA".to_string()));
         }
     }
-    for (daemon_id, pr_url) in wanted {
+    let now = now_ms();
+    let mut worktrees: Vec<WorktreeFacts> = Vec::new();
+    for (daemon_id, pr_url, key) in wanted {
         let Some(id) = client_id(&daemon_id) else {
             continue;
         };
@@ -416,6 +454,11 @@ pub(super) fn collect_project(
         let Some(project) = ws.project(&id) else {
             continue;
         };
+        for w in &info.workspaces {
+            if !worktrees.iter().any(|o| o.project_id == w.project_id) {
+                worktrees.push(worktree_facts(ws, w, Some(key.clone()), now));
+            }
+        }
         let ci = pr_url.as_deref().and_then(|url| {
             info.assets
                 .iter()
@@ -476,6 +519,8 @@ pub(super) fn collect_project(
         repo_project,
         machine: crate::views::host_route::host_name(connection_id, cx),
         wireframes,
+        worktrees,
+        hidden_worktrees: Vec::new(),
     }
 }
 

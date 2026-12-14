@@ -233,6 +233,32 @@ impl AgentStudio {
         &self.project_id
     }
 
+    /// What the window keeps this studio's hidden worktrees under: the
+    /// session's id, or the project's provider and group.
+    fn centre_key(&self) -> String {
+        match &self.project {
+            Some(p) => format!("project:{}:{}", p.provider, p.group_id),
+            None => self.project_id.clone(),
+        }
+    }
+
+    fn hidden_worktrees(&self, cx: &App) -> Vec<String> {
+        self.ctx
+            .workspace
+            .read(cx)
+            .studio_hidden_worktrees(self.ctx.window_id, &self.centre_key())
+    }
+
+    /// Hide or show again worktrees on this studio's worktrees card; the
+    /// window remembers it in its layout.
+    fn set_worktrees_hidden(&mut self, ids: Vec<String>, hide: bool, cx: &mut Context<Self>) {
+        let (window_id, centre) = (self.ctx.window_id, self.centre_key());
+        self.ctx.workspace.update(cx, |ws, cx| {
+            ws.set_studio_worktrees_hidden(window_id, &centre, &ids, hide, cx)
+        });
+        cx.notify();
+    }
+
     /// The machine the studio reads from.
     pub fn connection_id(&self) -> &str {
         self.ctx.client.connection_id()
@@ -494,7 +520,7 @@ impl AgentStudio {
     /// The project studio's input, as it stands.
     fn project_input(&self, cx: &App) -> Option<ProjectStudioInput> {
         let centre = self.project.as_ref()?;
-        Some(collect::collect_project(
+        let mut input = collect::collect_project(
             self.ctx.workspace.read(cx),
             &self.ctx.terminals,
             self.ctx.client.connection_id(),
@@ -502,7 +528,9 @@ impl AgentStudio {
             self.run.run.as_ref(),
             &self.run.tickets,
             cx,
-        ))
+        );
+        input.hidden_worktrees = self.hidden_worktrees(cx);
+        Some(input)
     }
 
     /// The session's wireframes, its change's `design/` screens no record
@@ -651,13 +679,14 @@ impl AgentStudio {
                 .filtered(&self.hidden, self.show_empty);
             return Some((full, shown));
         }
-        let input = collect::collect(
+        let mut input = collect::collect(
             self.ctx.workspace.read(cx),
             &self.ctx.terminals,
             &self.project_id,
             self.facts.as_ref(),
             &self.tickets,
         )?;
+        input.hidden_worktrees = self.hidden_worktrees(cx);
         let mut full = okena_core::agent_studio::assemble(&input);
         self.offer_drawing_here(&mut full);
         let shown = full
@@ -784,6 +813,8 @@ impl AgentStudio {
                     cx,
                 );
             }
+            StudioAction::HideWorktrees(ids) => self.set_worktrees_hidden(ids, true, cx),
+            StudioAction::ShowWorktrees(ids) => self.set_worktrees_hidden(ids, false, cx),
             StudioAction::Toggle(id) => {
                 if let Some(i) = self.open.iter().position(|o| *o == id) {
                     self.open.remove(i);

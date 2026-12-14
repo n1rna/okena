@@ -25,6 +25,7 @@ use crate::api::{CiCheckSummary, CiStatus, VerificationRun, VerificationVerdict}
 use crate::project_run::{
     MAX_PARALLEL, ProjectRun, QaPhase, RunControl, RunStatus, RunTicket, TicketPhase, TicketRole,
 };
+use crate::studio_worktrees::WorktreeFacts;
 use crate::test_env::{EnvState, Target, TestEnvRecord};
 use std::collections::{BTreeMap, HashMap};
 
@@ -78,6 +79,12 @@ pub struct ProjectStudioInput {
     /// The wireframes of the run's change, each with the session (client id)
     /// that holds it.
     pub wireframes: Vec<ChangeWireframe>,
+    /// The checkouts the run's workers work in, each with its ticket as
+    /// `owner`: compact cards under the repository
+    /// ([`crate::studio_worktrees`]).
+    pub worktrees: Vec<WorktreeFacts>,
+    /// Worktrees the person hid on this studio, by client project id.
+    pub hidden_worktrees: Vec<String>,
 }
 
 /// A wireframe of the run's change and the session it is kept on.
@@ -431,6 +438,14 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
                 stack: 0,
             },
         );
+    }
+
+    // The workers' worktrees, compact, under the repository.
+    let has_repo = nodes.iter().any(|n| n.id == "repo");
+    for node in crate::studio_worktrees::cards(&input.worktrees, &input.hidden_worktrees) {
+        let from = if has_repo { "repo" } else { AGENT };
+        edges.push(edge(from, &node.id, EdgeKind::Structure, Tone::Muted));
+        nodes.push(node);
     }
 
     // ── Tickets, by band ──
@@ -937,9 +952,9 @@ fn qa_cards(
 /// Where every card goes, by id: its top-left corner in canvas units, the
 /// run's card centred on the origin.
 ///
-/// The run with what needs you above it and the repository left of it; then
-/// one band per blocked-by depth, fixes, and QA, left to right. A band is up
-/// to three lanes — tickets, their agents, their PRs (QA: its plan and test
+/// The run with what needs you above it and the repository left of it, the
+/// workers' worktrees under the repository; then one band per blocked-by
+/// depth, fixes, and QA, left to right. A band is up to three lanes — tickets, their agents, their PRs (QA: its plan and test
 /// environment) — and holds its chains top to bottom, centred on the run.
 pub fn layout(input: &ProjectStudioInput, graph: &StudioGraph) -> HashMap<String, (f32, f32)> {
     let (_, slots) = assemble_slotted(input);
@@ -960,16 +975,26 @@ pub fn layout(input: &ProjectStudioInput, graph: &StudioGraph) -> HashMap<String
         above -= GAP_Y + h;
         out.insert(id.clone(), (-w / 2.0, above));
     }
-    let mut left_y = -hub_h / 2.0;
-    if let Some((w, h)) = size("repo") {
-        out.insert("repo".into(), (-hub_w / 2.0 - GAP_X - w, -h / 2.0));
-        left_y = h / 2.0 + GAP_Y;
+    let left = -hub_w / 2.0 - GAP_X;
+    let mut below = match size("repo") {
+        Some((w, h)) => {
+            out.insert("repo".into(), (left - w, -h / 2.0));
+            h / 2.0 + GAP_Y
+        }
+        None => -hub_h / 2.0,
+    };
+    // The worktrees cards stacked under it, right-aligned with it.
+    for node in graph.nodes.iter().filter(|n| n.kind == NodeKind::Worktree) {
+        let (w, h) = node_size(node);
+        out.insert(node.id.clone(), (left - w, below));
+        below += h + GAP_Y;
     }
+    // The change's wireframes under them.
     for w in &input.wireframes {
         let id = format!("wireframe:{}", wireframe_ref(&w.owner, &w.record.id));
         if let Some((cw, h)) = size(&id) {
-            out.insert(id, (-hub_w / 2.0 - GAP_X - cw, left_y));
-            left_y += h + GAP_Y;
+            out.insert(id, (left - cw, below));
+            below += h + GAP_Y;
         }
     }
 
@@ -1237,8 +1262,51 @@ mod tests {
     }
 
     #[test]
+    fn the_workers_worktrees_are_one_card_under_the_repository() {
+        let mut i = input();
+        i.run.as_mut().unwrap().repo_path = "/src/acme".into();
+        i.worktrees = (0..6)
+            .map(|n| WorktreeFacts {
+                project_id: format!("w{n}"),
+                name: format!("acme (ENG-{n})"),
+                repo: Some("acme".into()),
+                branch: Some(format!("eng-{n}")),
+                last_activity_ms: Some(n),
+                owner: Some(format!("ENG-{n}")),
+                ..Default::default()
+            })
+            .collect();
+        i.hidden_worktrees = vec!["w5".into()];
+        let g = assemble(&i);
+        let card = g.node("worktrees").expect("one card");
+        assert_eq!(card.title, "Worktrees (5)");
+        assert!(
+            g.edges
+                .iter()
+                .any(|e| e.from == "repo" && e.to == "worktrees")
+        );
+        let at = layout(&i, &g);
+        let (repo, wt) = (
+            node_rect(g.node("repo").unwrap(), at["repo"]),
+            node_rect(card, at["worktrees"]),
+        );
+        assert!(wt.y >= repo.bottom(), "under the repository");
+        assert!(wt.right() <= at[AGENT].0, "left of the run");
+    }
+
+    #[test]
     fn bands_go_left_to_right_and_no_cards_overlap() {
-        let i = input();
+        let mut i = input();
+        i.run.as_mut().unwrap().repo_path = "/src/acme".into();
+        i.worktrees = (0..9)
+            .map(|n| WorktreeFacts {
+                project_id: format!("w{n}"),
+                name: format!("w{n}"),
+                repo: Some(if n % 2 == 0 { "web" } else { "api" }.into()),
+                last_activity_ms: Some(n),
+                ..Default::default()
+            })
+            .collect();
         let g = assemble(&i);
         let at = layout(&i, &g);
         assert_eq!(at.len(), g.nodes.len(), "every card placed");

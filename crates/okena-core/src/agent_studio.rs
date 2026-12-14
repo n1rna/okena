@@ -186,13 +186,7 @@ pub struct ProjectFacts {
     pub path: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct WorktreeFacts {
-    pub project_id: String,
-    pub name: String,
-    pub repo: Option<String>,
-    pub branch: Option<String>,
-}
+pub use crate::studio_worktrees::WorktreeFacts;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskFacts {
@@ -232,6 +226,9 @@ pub struct StudioInput {
     pub related: Vec<RelatedSession>,
     pub project: Option<ProjectFacts>,
     pub worktrees: Vec<WorktreeFacts>,
+    /// Worktrees the person hid on this studio, by client project id
+    /// ([`crate::studio_worktrees`]).
+    pub hidden_worktrees: Vec<String>,
     pub tasks: Vec<TaskFacts>,
     pub spec: Option<SpecFacts>,
     /// The screens found in the change's `design/` folder.
@@ -426,6 +423,10 @@ pub enum StudioAction {
     Send(String),
     /// Open or shut a card's folded list, by card id.
     Toggle(String),
+    /// Hide these worktrees on this studio (client project ids).
+    HideWorktrees(Vec<String>),
+    /// Show these hidden worktrees again.
+    ShowWorktrees(Vec<String>),
     /// Steer the project run the studio is on.
     Run(crate::project_run::RunControl),
     /// Let the person type a note every later worker of the run is told.
@@ -462,6 +463,9 @@ pub struct NodeRow {
     /// Two lines instead of one.
     pub tall: bool,
     pub action: Option<StudioAction>,
+    /// Small buttons at the end of the line, shown on its hover: a
+    /// worktree's **Diff** and **Hide**.
+    pub buttons: Vec<(String, StudioAction)>,
 }
 
 impl NodeRow {
@@ -473,6 +477,7 @@ impl NodeRow {
             highlight: false,
             tall: false,
             action: None,
+            buttons: Vec::new(),
         }
     }
 
@@ -1152,23 +1157,15 @@ pub fn assemble(input: &StudioInput) -> StudioGraph {
         nodes.push(node);
         edges.push(edge(AGENT, "project", EdgeKind::Structure, Tone::Muted));
     }
-    for w in &input.worktrees {
-        let id = format!("worktree:{}", w.project_id);
-        let mut node = StudioNode::new(&id, NodeKind::Worktree, w.name.clone());
-        node.subtitle = w.repo.clone();
-        if let Some(b) = &w.branch {
-            node.rows.push(NodeRow::new(b.clone()).detail("branch"));
-        }
-        node.action = Some(StudioAction::FocusProject(w.project_id.clone()));
-        node.buttons
-            .push(("Diff".into(), StudioAction::OpenDiff(w.project_id.clone())));
-        nodes.push(node);
+    // One compact card per repository, a row per worktree.
+    for node in crate::studio_worktrees::cards(&input.worktrees, &input.hidden_worktrees) {
         let from = if input.project.is_some() {
             "project"
         } else {
             AGENT
         };
-        edges.push(edge(from, &id, EdgeKind::Structure, Tone::Muted));
+        edges.push(edge(from, &node.id, EdgeKind::Structure, Tone::Muted));
+        nodes.push(node);
     }
 
     // ── Task ──
@@ -2578,6 +2575,7 @@ mod tests {
             name: "web (export)".into(),
             repo: Some("web".into()),
             branch: Some("feat/export".into()),
+            ..Default::default()
         }];
         i.tasks = vec![TaskFacts {
             key: "ENG-2".into(),
@@ -2644,7 +2642,7 @@ mod tests {
         let g = assemble(&i);
 
         assert!(has_edge(&g, AGENT, "project"));
-        assert!(has_edge(&g, "project", "worktree:w1"));
+        assert!(has_edge(&g, "project", "worktrees"));
         assert!(has_edge(&g, AGENT, "task:ENG-2"));
         assert!(has_edge(&g, "task:ENG-2", "spec"), "task → spec");
         assert!(has_edge(&g, "spec", "wireframe:change:add-export"));
