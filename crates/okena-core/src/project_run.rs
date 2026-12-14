@@ -60,6 +60,11 @@ pub struct ProjectRunSpec {
     pub verify: Option<String>,
     #[serde(default = "default_qa_rounds")]
     pub max_qa_rounds: u32,
+    /// Hold build tickets until a wireframe of the change is approved, even
+    /// when no session on the change said one is wanted
+    /// (`docs/reference/wireframes.md`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wireframe: bool,
 }
 
 impl ProjectRunSpec {
@@ -77,6 +82,7 @@ impl ProjectRunSpec {
             model: None,
             verify: None,
             max_qa_rounds: DEFAULT_QA_ROUNDS,
+            wireframe: false,
         }
     }
 }
@@ -412,6 +418,11 @@ pub struct ProjectRun {
     /// Newest first, at most [`EVENTS_KEPT`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<RunEvent>,
+    /// What the run's build tickets wait on while the change wants a
+    /// wireframe no person approved yet ("waiting on wireframe review").
+    /// `None`: nothing; refreshed every minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireframe_gate: Option<String>,
 }
 
 impl ProjectRun {
@@ -431,6 +442,7 @@ impl ProjectRun {
             updated_at: now,
             last_error: None,
             events: Vec::new(),
+            wireframe_gate: None,
         }
     }
 

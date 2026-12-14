@@ -354,9 +354,14 @@ pub fn plan(run: &mut ProjectRun, intake_owned: &[String], claimed: &[String]) -
     queued.sort_by(|a, b| {
         (!a.start_now, key_number(&a.key), &a.key).cmp(&(!b.start_now, key_number(&b.key), &b.key))
     });
+    // A change that wants a wireframe nobody approved yet starts no build
+    // ticket on its own; a person's Start now still does.
+    let gated = run.wireframe_gate.is_some();
     for t in queued {
         if t.start_now {
             out.start.push(t.issue_id.clone());
+        } else if gated {
+            continue;
         } else if slots > 0 {
             slots -= 1;
             out.start.push(t.issue_id.clone());
@@ -677,6 +682,18 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_run_waiting_on_a_wireframe_starts_nothing_but_start_now() {
+        let mut r = run();
+        r.wireframe_gate = Some("waiting on wireframe review".into());
+        assert!(plan(&mut r, &[], &[]).start.is_empty());
+        assert_eq!(phase(&r, "ENG-1"), TicketPhase::Queued, "queued, not failed");
+        r.ticket_mut("ENG-2").unwrap().start_now = true;
+        assert_eq!(plan(&mut r, &[], &[]).start, vec!["b"]);
+        r.wireframe_gate = None;
+        assert!(plan(&mut r, &[], &[]).start.contains(&"a".to_string()));
     }
 
     #[test]

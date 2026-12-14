@@ -3794,6 +3794,70 @@ pub enum ActionRequest {
         #[serde(default)]
         reviewer: Option<String>,
     },
+    // ─── Wireframes (docs/reference/wireframes.md) ───
+    /// Register a wireframe, or a new revision of one, from the session
+    /// `project_id` (the agent drawing it). Kept on the session that waits on
+    /// it: the one whose placeholder names `project_id` as its maker, else
+    /// `project_id` itself. Replies the [`crate::wireframe::WireframeRecord`].
+    WireframeRegister {
+        project_id: String,
+        wireframe: crate::wireframe::WireframeUpdate,
+    },
+    /// The wireframes session `project_id` waits on or draws, with their
+    /// feedback: `{wireframes: [WireframeRecord], owners: {id: project_id}}`.
+    WireframeStatus {
+        project_id: String,
+    },
+    /// A person's verdict on wireframe `wireframe_id` of session
+    /// `project_id`: the status moves, and the agents are told (approval:
+    /// the maker and the waiting session; changes: the maker, with the
+    /// feedback). A `change:<id>` id adopts the change's `design/` screens
+    /// into a record first. Replies `{wireframe, told: [project_id],
+    /// shared: [ticket]}`.
+    WireframeReview {
+        project_id: String,
+        wireframe_id: String,
+        verdict: crate::wireframe::ReviewVerdict,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        screens: Vec<crate::wireframe::ScreenNote>,
+    },
+    /// Start a wireframe for session `project_id`: tell its own agent
+    /// (`mode: agent`), start a wireframe agent in its group
+    /// (`new_agent`), or only record that it is drawn on another machine
+    /// (`elsewhere`, with `machine`). Briefed by the `wireframe-create` flow.
+    /// Replies `{wireframe, started?: project_id, branch?, change?, origin?,
+    /// root?}`.
+    WireframeCreate {
+        project_id: String,
+        #[serde(default)]
+        mode: crate::wireframe::CreateMode,
+        /// What the person wants drawn, in their words.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
+        /// For a wireframe drawn here for a session on another daemon: where
+        /// its record is, and the branch to push the screens to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<crate::wireframe::RelayRequest>,
+    },
+    /// Post wireframe `wireframe_id` of session `project_id` on its tickets
+    /// (each PNG uploaded, one comment per ticket). Replies `{shared:
+    /// [ticket], skipped: [reason]}`.
+    WireframeShare {
+        project_id: String,
+        wireframe_id: String,
+    },
+    /// Ask the agent that drew wireframe `wireframe_id` to render `screen`
+    /// (its `.jsx`) into the running OpenPencil app. Replies `{told}`.
+    WireframeOpen {
+        project_id: String,
+        wireframe_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        screen: String,
+    },
 }
 
 impl ActionRequest {

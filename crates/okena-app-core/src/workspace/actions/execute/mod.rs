@@ -1552,6 +1552,14 @@ pub fn execute_action(
         | ActionRequest::TestEnvSave { .. } => {
             ActionResult::Err("test environments are handled by the daemon".to_string())
         }
+        ActionRequest::WireframeRegister { .. }
+        | ActionRequest::WireframeStatus { .. }
+        | ActionRequest::WireframeReview { .. }
+        | ActionRequest::WireframeCreate { .. }
+        | ActionRequest::WireframeShare { .. }
+        | ActionRequest::WireframeOpen { .. } => {
+            ActionResult::Err("wireframes are handled by the daemon".to_string())
+        }
         ActionRequest::AgentHandoverAttach {
             bundle,
             repo_project_id,
