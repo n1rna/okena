@@ -41,6 +41,7 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::SessionToSpec => include_str!("templates/briefs/session-to-spec.md"),
         Flow::SessionToTask => include_str!("templates/briefs/session-to-task.md"),
         Flow::ProjectVerify => include_str!("templates/briefs/project-verify.md"),
+        Flow::WireframeCreate => include_str!("templates/briefs/wireframe-create.md"),
     }
 }
 
@@ -162,6 +163,34 @@ pub const PARTIALS: &[(&str, &str)] = &[
     (
         "loop-review-requested",
         include_str!("templates/partials/loop-review-requested.md"),
+    ),
+    (
+        "wireframe-approved",
+        include_str!("templates/partials/wireframe-approved.md"),
+    ),
+    (
+        "wireframe-approved-maker",
+        include_str!("templates/partials/wireframe-approved-maker.md"),
+    ),
+    (
+        "wireframe-changes-requested",
+        include_str!("templates/partials/wireframe-changes-requested.md"),
+    ),
+    (
+        "wireframe-open",
+        include_str!("templates/partials/wireframe-open.md"),
+    ),
+    (
+        "wireframe-wait",
+        include_str!("templates/partials/wireframe-wait.md"),
+    ),
+    (
+        "wireframe-pull",
+        include_str!("templates/partials/wireframe-pull.md"),
+    ),
+    (
+        "wireframe-relay",
+        include_str!("templates/partials/wireframe-relay.md"),
     ),
     (
         "orchestrator-wake",
