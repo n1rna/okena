@@ -234,6 +234,46 @@ same card is drawn without a session, such as a task's detail, the chips are
 plain. On every PR card a click on the `PR #N` chip opens the pull request,
 and the small copy button joined to its right copies its link.
 
+The `review required` chip gets the PR reviewed and carried to merge. It is a
+button wherever the card belongs to an open session, running or stopped,
+since the daemon does the asking and the loop does the waiting; drawn without
+a session it is plain. A click opens a picker that reads the PR once
+(`pr_review_candidates`, one `gh api graphql` call) and lists people, best
+first:
+
+1. GitHub's suggested reviewers for the PR (`suggestedReviewers`);
+2. `merge.reviewers`, starting from the login the rotation asks next;
+3. up to five people who reviewed the repository's 15 most recently merged
+   PRs, those with the most reviews first.
+
+The PR's author is never offered, since GitHub refuses it, and each login
+appears once, in the best place it ranks. Each line shows the login, the
+name when GitHub has one, why the person is offered, and `requested` when
+their review is already requested. **Next in rotation** heads the list: it
+asks the reviewer already requested, else the rotation's next login, else
+the first person listed.
+
+A click (`pr_request_review`, on the daemon that owns the session):
+
+- marks a draft ready for review (`gh pr ready`): asking for a review says
+  the PR is ready, and a loop neither asks reviewers on a draft nor arms
+  auto-merge on one. If that fails, nothing else happens and the error says why;
+- requests the review (`gh pr edit --add-reviewer`), unless that person's
+  review is already requested. Taking the rotation's next login moves the
+  shared rotation on, as the loop would;
+- loops the session to `merged`: a running loop keeps going with its goal
+  raised, otherwise a new loop starts on this PR. The loop records the
+  reviewer, so it asks nobody else, and reminds and escalates from now;
+- tells the agent with the `loop-review-requested` partial: a review was
+  requested from that person and okena carries the PR to merge, so it waits
+  and addresses review threads rather than acting on its own. A stopped
+  agent is not told; the loop wakes it once it runs again.
+
+The chip then reads `review requested · <login>`, and the loop strip under the
+card shows the phase. While automations or loops are turned off on the
+machine, the picker says so and offers nobody. A machine running an older
+okena gets the usual "update it" message.
+
 Waiting is free. CI running, a reviewer who has not reviewed, or GitHub not
 having merged yet spends no nudge, and an agent that stops to wait for them is
 not nudged. A loop can wait a weekend for a review and still have its whole
@@ -244,7 +284,7 @@ failed, and you are told.
 
 These steps never spend the budget:
 
-- **Asking a reviewer.** Once CI is green (or at once with `wait_for_ci_before_review: false`), the loop asks the next login from `merge.reviewers`. The list is shared across loops, so each loop takes the next login, and the PR's author is skipped. A PR that already has a review request keeps that reviewer.
+- **Asking a reviewer.** Once CI is green (or at once with `wait_for_ci_before_review: false`), the loop asks the next login from `merge.reviewers`. The list is shared across loops, so each loop takes the next login, and the PR's author is skipped. A PR that already has a review request keeps that reviewer. A reviewer picked from the `review required` chip is the loop's reviewer from then on.
 - **Reminding.** After `remind_minutes` without a review, while nothing is left for the agent, the loop leaves a comment mentioning the reviewer (the `loop-remind-reviewer` partial).
 - **Escalating.** After `escalate_minutes` you get a notification, and a Slack post with `slack.events.loop_escalations`. The same path tells you when a PR is closed unmerged or the budget runs out.
 - **Auto-merge** (`merged` only). The loop arms auto-merge with `gh pr merge --auto --<method>` on a non-draft PR. If GitHub clears it (a merge-queue eviction), it is armed again once per new head commit. **Stop loop**, `--goal off`, closing the session, and switching the goal to `reviewed` all disarm the auto-merge the loop armed (`gh pr merge --disable-auto`).
