@@ -587,11 +587,10 @@ impl AgentStudio {
             (12.5, 16.5)
         };
         let height = row_height(node, row) * z;
+        let row_id = SharedString::from(format!("studio-row-{}-{index}", node.id));
         let mut el = h_flex()
-            .id(SharedString::from(format!(
-                "studio-row-{}-{index}",
-                node.id
-            )))
+            .id(row_id.clone())
+            .group(row_id.clone())
             .h(px(height))
             .mx(px(CARD_PADDING * z * 0.5))
             .px(px(CARD_PADDING * z * 0.5))
@@ -634,6 +633,32 @@ impl AgentStudio {
                     .text_size(text(font - 1.5))
                     .text_color(rgb(t.text_muted))
                     .child(d)
+            }))
+            // A worktree's Diff and Hide: shown on the line's hover.
+            .children(row.buttons.iter().enumerate().map(|(i, (label, action))| {
+                let action = action.clone();
+                div()
+                    .id(SharedString::from(format!("{row_id}-btn-{i}")))
+                    .flex_shrink_0()
+                    .px(px(5.0 * z))
+                    .rounded(px(4.0 * z))
+                    .border_1()
+                    .border_color(rgb(t.border))
+                    .bg(rgb(t.bg_primary))
+                    .text_size(text(font - 2.0))
+                    .text_color(rgb(t.text_secondary))
+                    .cursor_pointer()
+                    .opacity(0.0)
+                    .group_hover(row_id.clone(), |s| s.opacity(1.0))
+                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                    .child(label.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.act(action.clone(), window, cx);
+                        }),
+                    )
             }));
         if let Some(action) = row.action.clone() {
             el = el
