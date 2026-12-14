@@ -268,6 +268,20 @@ pub trait TaskProvider: Send + Sync {
         })
     }
 
+    /// Upload a file the provider can show in a comment (a wireframe's PNG),
+    /// and return the address to link it by.
+    fn upload_file(
+        &self,
+        _filename: &str,
+        _content_type: &str,
+        _bytes: Vec<u8>,
+    ) -> Result<String, TaskError> {
+        Err(TaskError::Unsupported {
+            provider: self.id(),
+            what: "uploading files",
+        })
+    }
+
     /// A task's comments, oldest first: what a ticket claim is read from
     /// (`okena_core::claims`).
     fn list_comments(&self, _id: &TaskId) -> Result<Vec<TaskComment>, TaskError> {

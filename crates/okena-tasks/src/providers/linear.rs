@@ -407,6 +407,15 @@ query IssueComments($id: String!) {
 }
 "#;
 
+const MUTATION_FILE_UPLOAD: &str = r#"
+mutation FileUpload($contentType: String!, $filename: String!, $size: Int!) {
+  fileUpload(contentType: $contentType, filename: $filename, size: $size) {
+    success
+    uploadFile { uploadUrl assetUrl headers { key value } }
+  }
+}
+"#;
+
 const MUTATION_DELETE_COMMENT: &str = r#"
 mutation DeleteComment($id: String!) {
   commentDelete(id: $id) { success }
@@ -1267,6 +1276,69 @@ impl TaskProvider for LinearProvider {
         }
     }
 
+    /// Linear's two steps: `fileUpload` hands out a signed upload URL and
+    /// the asset URL, then the bytes are PUT there with the headers it names.
+    fn upload_file(
+        &self,
+        filename: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, TaskError> {
+        let data = self.graphql(
+            "linear.file_upload",
+            MUTATION_FILE_UPLOAD,
+            serde_json::json!({
+                "contentType": content_type,
+                "filename": filename,
+                "size": bytes.len(),
+            }),
+        )?;
+        let file = data
+            .get("fileUpload")
+            .filter(|f| f.get("success").and_then(|v| v.as_bool()).unwrap_or(false))
+            .and_then(|f| f.get("uploadFile"))
+            .ok_or_else(|| TaskError::Protocol {
+                provider: PROVIDER_ID,
+                message: "fileUpload reported failure".into(),
+            })?;
+        let field = |k: &str| file.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let (Some(upload_url), Some(asset_url)) = (field("uploadUrl"), field("assetUrl")) else {
+            return Err(TaskError::Protocol {
+                provider: PROVIDER_ID,
+                message: "fileUpload returned no upload URL".into(),
+            });
+        };
+        let mut req = HttpRequest::put(upload_url)
+            .bytes(content_type, bytes)
+            .header("Cache-Control", "public, max-age=31536000")
+            .label("linear.file_put")
+            .timeout(TIMEOUT);
+        for h in file
+            .get("headers")
+            .and_then(|h| h.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(k), Some(v)) = (
+                h.get("key").and_then(|v| v.as_str()),
+                h.get("value").and_then(|v| v.as_str()),
+            ) {
+                req = req.header(k, v);
+            }
+        }
+        let resp = http::send(req).map_err(|e| TaskError::Transport {
+            provider: PROVIDER_ID,
+            message: e.to_string(),
+        })?;
+        if !resp.is_success() {
+            return Err(TaskError::Transport {
+                provider: PROVIDER_ID,
+                message: format!("upload: HTTP {}", resp.status()),
+            });
+        }
+        Ok(asset_url)
+    }
+
     fn list_comments(&self, id: &TaskId) -> Result<Vec<TaskComment>, TaskError> {
         check_provider(id)?;
         let data = self.graphql(
@@ -1875,6 +1947,16 @@ mod mock_tests {
     /// Answer each GraphQL operation by name, recording its variables.
     fn linear_api(sent: Sent) -> testing::MockGuard {
         testing::mock(move |req| {
+            if req.method() == okena_transport::http::Method::Put {
+                if let Ok(mut log) = sent.lock() {
+                    log.push((
+                        "PUT".into(),
+                        json!({ "url": req.url(), "len": req.raw_len(),
+                                "auth": req.header_value("x-goog-meta") }),
+                    ));
+                }
+                return ok(json!({}));
+            }
             let body = req.json_body().cloned().unwrap_or(Value::Null);
             let operation = body["query"]
                 .as_str()
@@ -1891,6 +1973,11 @@ mod mock_tests {
                     json!({ "data": { "issueUpdate": { "success": true, "issue": issue_node() } } })
                 }
                 "CreateComment" => json!({ "data": { "commentCreate": { "success": true } } }),
+                "FileUpload" => json!({ "data": { "fileUpload": { "success": true, "uploadFile": {
+                    "uploadUrl": "https://storage.example.com/put/abc",
+                    "assetUrl": "https://uploads.example.com/abc/login.png",
+                    "headers": [{ "key": "x-goog-meta", "value": "m" }],
+                } } } }),
                 "IssueComments" => json!({ "data": { "issue": { "comments": { "nodes": [
                     { "id": "c2", "body": "second", "createdAt": "2026-01-02T00:00:00.000Z" },
                     { "id": "c1", "body": "first", "createdAt": "2026-01-01T00:00:00.000Z" },
@@ -1968,6 +2055,25 @@ mod mock_tests {
         let vars = variables(&sent, "UpdateIssue");
         assert_eq!(vars["id"], UUID);
         assert_eq!(vars["input"], json!({ "description": "Two cards" }));
+    }
+
+    #[test]
+    fn an_upload_asks_for_a_url_then_puts_the_bytes_there() {
+        let _net = NET.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = Sent::default();
+        let _mock = linear_api(sent.clone());
+
+        let url = provider()
+            .upload_file("login.png", "image/png", vec![1, 2, 3])
+            .expect("uploads");
+        assert_eq!(url, "https://uploads.example.com/abc/login.png");
+        let vars = variables(&sent, "FileUpload");
+        assert_eq!(vars["filename"], "login.png");
+        assert_eq!(vars["size"], 3);
+        let put = variables(&sent, "PUT");
+        assert_eq!(put["url"], "https://storage.example.com/put/abc");
+        assert_eq!(put["len"], 3);
+        assert_eq!(put["auth"], "m", "the headers fileUpload names are sent");
     }
 
     #[test]
