@@ -199,7 +199,7 @@ agent, and wakes the agent with a nudge when there is something new for it.
   - `reviewed`: approved, CI green, no unresolved review threads.
   - `merged`: GitHub says MERGED, and nothing less.
 - **Setting one.** Any of these sets the goal; `off` (or **Stop loop**) ends the loop:
-  - the agent panel's **Loop** (the default goal) and **Merge it** buttons;
+  - the agent panel's **Loop until merged** button (it raises a loop running to `reviewed`, too);
   - `okena project loop <session> --goal reviewed|merged|on|off`;
   - `"loop": "reviewed"` or `"loop": "merged"` on a job or an intake trigger, which loops the session it starts. An intake loop starts out knowing the ticket's branch.
 - **Finding the PR.** The supervisor takes the first it finds: a PR the agent registered or a removed worktree left (tracked), then the newest open PR of a branch the session works on (the intake's branch, branches the agent pushed, worktrees of its tasks, its own checkout). Until one exists the phase is `implementing`.
@@ -295,7 +295,7 @@ These steps never spend the budget:
 "automations": {
   "loops": {
     "enabled": true,
-    "default_goal": "reviewed",       // what Loop and `--goal on` mean
+    "default_goal": "merged",         // what `--goal on` and a loop set without a goal mean
     "stall_minutes": 20,
     "max_nudges": 8,
     "merge": {

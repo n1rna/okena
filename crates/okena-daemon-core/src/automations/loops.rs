@@ -492,7 +492,7 @@ impl Engine {
             .await;
         log::info!("[automations] loop on {name}: goal {}", goal.label());
         put_back(self, state);
-        // Act at once: "Merge it" arms auto-merge now, not in a minute.
+        // Act at once: "Loop until merged" arms auto-merge now, not in a minute.
         if self.config().enabled {
             tick_one(self, config, &session).await;
         }
