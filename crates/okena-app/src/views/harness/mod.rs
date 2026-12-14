@@ -29,6 +29,7 @@ mod spec_task;
 mod store_git;
 pub(crate) mod task_filter;
 mod task_tree;
+mod task_wireframes;
 mod tasks_view;
 
 use crate::views::components::SimpleInputState;

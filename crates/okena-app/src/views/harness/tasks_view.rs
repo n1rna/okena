@@ -3463,6 +3463,7 @@ impl HarnessPane {
             )
         });
         if let Some(info) = session_info.as_ref() {
+            body = body.children(self.render_task_wireframes(&task, info, cx));
             body = body.child(self.render_session_facts(info, cx));
         }
 

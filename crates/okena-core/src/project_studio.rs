@@ -75,6 +75,28 @@ pub struct ProjectStudioInput {
     pub repo_project: Option<String>,
     /// The machine the run is on, by name.
     pub machine: String,
+    /// The wireframes of the run's change, each with the session (client id)
+    /// that holds it.
+    pub wireframes: Vec<ChangeWireframe>,
+}
+
+/// A wireframe of the run's change and the session it is kept on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangeWireframe {
+    /// The session holding it (client id): the studio's actions on it go
+    /// there.
+    pub owner: String,
+    pub record: crate::wireframe::WireframeRecord,
+}
+
+/// The id a project studio's wireframe actions carry: `owner#record`.
+pub fn wireframe_ref(owner: &str, id: &str) -> String {
+    format!("{owner}#{id}")
+}
+
+/// `owner` and record id back out of [`wireframe_ref`].
+pub fn split_wireframe_ref(r: &str) -> Option<(&str, &str)> {
+    r.rsplit_once('#')
 }
 
 /// Where a card goes: its column, and in that column's band, its chain
@@ -284,6 +306,13 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
                 }
                 hub.buttons.push(("Note".into(), StudioAction::RunNote));
             }
+            if let Some(why) = &r.wireframe_gate {
+                hub.rows.push(
+                    NodeRow::new("Build tickets wait")
+                        .detail(why.clone())
+                        .tone(Tone::Warn),
+                );
+            }
             if let Some(e) = &r.last_error {
                 asks.push(Ask {
                     from: AGENT.into(),
@@ -314,6 +343,71 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
             stack: 0,
         },
     );
+
+    // The change's wireframes, left of the run, under the repository.
+    for w in &input.wireframes {
+        let r = &w.record;
+        let qualified = wireframe_ref(&w.owner, &r.id);
+        let id = format!("wireframe:{qualified}");
+        let mut card = StudioNode::new(&id, NodeKind::Wireframe, r.title.clone());
+        card.subtitle = Some(format!(
+            "rev {} · {} screen{}",
+            r.revision,
+            r.screens.len(),
+            if r.screens.len() == 1 { "" } else { "s" }
+        ));
+        card.status = Some(r.status.label().to_string());
+        card.tone = match r.status {
+            crate::wireframe::WireframeStatus::Draft => Tone::Muted,
+            crate::wireframe::WireframeStatus::InReview => Tone::Warn,
+            crate::wireframe::WireframeStatus::ChangesRequested => Tone::Live,
+            crate::wireframe::WireframeStatus::Approved => Tone::Good,
+        };
+        for screen in &r.screens {
+            card.rows.push(NodeRow::new(
+                screen.title.clone().unwrap_or_else(|| screen.name.clone()),
+            ));
+        }
+        cap_rows(&mut card.rows);
+        card.action = Some(StudioAction::OpenStudio(w.owner.clone()));
+        let reviewable = !r.screens.is_empty() || r.made_on.is_some();
+        let mut buttons: Vec<(String, StudioAction)> = Vec::new();
+        if reviewable && r.status != crate::wireframe::WireframeStatus::Approved {
+            buttons.push((
+                "Approve".into(),
+                StudioAction::ReviewWireframe {
+                    id: qualified.clone(),
+                    approve: true,
+                },
+            ));
+        }
+        if !r.screens.is_empty() {
+            buttons.push((
+                "Request changes".into(),
+                StudioAction::ReviewWireframe {
+                    id: qualified.clone(),
+                    approve: false,
+                },
+            ));
+        }
+        buttons.push((
+            "View large".into(),
+            StudioAction::OpenStudio(w.owner.clone()),
+        ));
+        card.buttons = buttons.clone();
+        if r.status.wants_review() {
+            card.attention = Some(Urgency::Review);
+            asks.push(Ask {
+                from: id.clone(),
+                urgency: Urgency::Review,
+                title: format!("Wireframe to review: {} (rev {})", r.title, r.revision),
+                rows: Vec::new(),
+                buttons,
+            });
+        }
+        nodes.push(card);
+        edges.push(edge(&id, AGENT, EdgeKind::Structure, Tone::Muted));
+    }
 
     // The repository, left of the run.
     if let Some(r) = run.filter(|r| !r.repo_path.is_empty()) {
@@ -866,8 +960,17 @@ pub fn layout(input: &ProjectStudioInput, graph: &StudioGraph) -> HashMap<String
         above -= GAP_Y + h;
         out.insert(id.clone(), (-w / 2.0, above));
     }
+    let mut left_y = -hub_h / 2.0;
     if let Some((w, h)) = size("repo") {
         out.insert("repo".into(), (-hub_w / 2.0 - GAP_X - w, -h / 2.0));
+        left_y = h / 2.0 + GAP_Y;
+    }
+    for w in &input.wireframes {
+        let id = format!("wireframe:{}", wireframe_ref(&w.owner, &w.record.id));
+        if let Some((cw, h)) = size(&id) {
+            out.insert(id, (-hub_w / 2.0 - GAP_X - cw, left_y));
+            left_y += h + GAP_Y;
+        }
     }
 
     // Lane widths, per band.
@@ -949,6 +1052,58 @@ mod tests {
             })
             .collect();
         t
+    }
+
+    #[test]
+    fn a_change_wireframe_holds_the_run_and_asks_for_review() {
+        let mut i = input();
+        let run = i.run.as_mut().unwrap();
+        run.wireframe_gate = Some("waiting on wireframe review: Login".into());
+        i.wireframes = vec![ChangeWireframe {
+            owner: "s1".into(),
+            record: crate::wireframe::WireframeRecord {
+                id: "wf-1".into(),
+                title: "Login".into(),
+                status: crate::wireframe::WireframeStatus::InReview,
+                revision: 1,
+                screens: vec![crate::wireframe::WireframeScreen {
+                    name: "login".into(),
+                    image: Some("login.png".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        }];
+        let g = assemble(&i);
+        let card = g
+            .node("wireframe:s1#wf-1")
+            .expect("a card for the wireframe");
+        assert_eq!(card.status.as_deref(), Some("in review"));
+        assert_eq!(
+            card.buttons[0].1,
+            StudioAction::ReviewWireframe {
+                id: "s1#wf-1".into(),
+                approve: true
+            }
+        );
+        assert_eq!(
+            split_wireframe_ref("remote:s1#wf-1"),
+            Some(("remote:s1", "wf-1"))
+        );
+        assert!(
+            g.node(AGENT)
+                .unwrap()
+                .rows
+                .iter()
+                .any(|r| r.text == "Build tickets wait")
+        );
+        assert!(
+            g.attention()
+                .iter()
+                .any(|n| n.title.starts_with("Wireframe to review"))
+        );
+        let at = layout(&i, &g);
+        assert!(at.contains_key("wireframe:s1#wf-1"), "placed");
     }
 
     fn input() -> ProjectStudioInput {

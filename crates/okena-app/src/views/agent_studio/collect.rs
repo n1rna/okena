@@ -280,6 +280,9 @@ pub(super) fn collect(
         tasks,
         spec,
         wireframes: facts.map(|f| f.wireframes.clone()).unwrap_or_default(),
+        design_root: facts.and_then(|f| f.design_root.clone()),
+        wireframe_records: wireframe_records(ws, project_id),
+        wireframe_detection: wireframe_detection(ws, project_id, facts, tickets, &info),
         assets: info.assets.clone(),
         looped: info.looped.clone(),
         runs: project.verification_runs.clone(),
@@ -290,6 +293,70 @@ pub(super) fn collect(
             .unwrap_or_default(),
         services,
     })
+}
+
+/// The wireframes session `project_id` waits on or draws, with the session
+/// that draws each named by its id in this mirror (a remote session's ids are
+/// prefixed by its connection).
+pub(crate) fn wireframe_records(
+    ws: &Workspace,
+    project_id: &str,
+) -> Vec<okena_core::wireframe::WireframeRecord> {
+    let Some(agent) = ws.project(project_id).and_then(|p| p.agent.as_ref()) else {
+        return Vec::new();
+    };
+    agent
+        .wireframes
+        .iter()
+        .cloned()
+        .map(|mut r| {
+            r.made_by = r.made_by.as_deref().map(|m| {
+                ws.projects()
+                    .iter()
+                    .find(|p| same_session(m, &p.id))
+                    .map_or_else(|| m.to_string(), |p| p.id.clone())
+            });
+            r
+        })
+        .collect()
+}
+
+/// Whether session `project_id`'s work looks like it needs a wireframe:
+/// the change's decision, its tickets' labels and titles, what it is doing,
+/// the files it changed and screens already designed.
+pub(crate) fn wireframe_detection(
+    ws: &Workspace,
+    project_id: &str,
+    facts: Option<&StudioFacts>,
+    tickets: &HashMap<String, Task>,
+    info: &AgentSessionInfo,
+) -> okena_core::wireframe::Detection {
+    let spec_wants = facts
+        .and_then(|f| f.spec.link.as_ref())
+        .and_then(|l| l.wireframe)
+        .or_else(|| spec_link_of(ws.projects(), project_id).and_then(|(l, _)| l.wireframe));
+    let known: Vec<&Task> = info
+        .tasks
+        .iter()
+        .filter_map(|t| tickets.get(&t.display_key))
+        .collect();
+    let subject = info.subject();
+    let mut texts: Vec<&str> = info.tasks.iter().map(|t| t.title.as_str()).collect();
+    texts.extend(subject.as_deref());
+    texts.extend(info.status.as_deref());
+    let signals = okena_core::wireframe::Signals {
+        spec_wants,
+        labels: known
+            .iter()
+            .flat_map(|t| t.labels.iter().map(String::as_str))
+            .collect(),
+        texts,
+        changed: facts
+            .map(|f| f.changed.iter().map(String::as_str).collect())
+            .unwrap_or_default(),
+        design_screens: facts.map_or(0, |f| f.wireframes.len()),
+    };
+    okena_core::wireframe::detect(&signals)
 }
 
 /// A project's tickets as the tracker has them, for a studio with no run.
@@ -377,6 +444,29 @@ pub(super) fn collect_project(
     let repo_project = run
         .filter(|r| !r.repo_id.is_empty())
         .and_then(|r| client_id(&r.repo_id));
+    // The change's wireframes, on the sessions of this machine.
+    let wireframes = run
+        .and_then(|r| r.spec.change.as_deref())
+        .map(|change| {
+            ws.projects()
+                .iter()
+                .filter(|p| {
+                    let daemon = okena_transport::client::strip_prefix(&p.id, connection_id);
+                    client_id(&daemon).as_deref() == Some(p.id.as_str())
+                })
+                .flat_map(|p| {
+                    wireframe_records(ws, &p.id)
+                        .into_iter()
+                        .filter(|r| r.change.as_deref() == Some(change))
+                        .map(|record| okena_core::project_studio::ChangeWireframe {
+                            owner: p.id.clone(),
+                            record,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     ProjectStudioInput {
         title: centre.title.clone(),
         url: centre.url.clone(),
@@ -385,6 +475,7 @@ pub(super) fn collect_project(
         sessions,
         repo_project,
         machine: crate::views::host_route::host_name(connection_id, cx),
+        wireframes,
     }
 }
 

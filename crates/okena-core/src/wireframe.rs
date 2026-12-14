@@ -224,7 +224,7 @@ pub struct WireframeRelay {
 }
 
 /// How a wireframe is started.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CreateMode {
     /// Tell the session's own agent to draw it (`wireframe-create`).
@@ -461,10 +461,9 @@ pub fn placeholder(
     made_on: Option<String>,
     now: u64,
 ) -> WireframeRecord {
-    if let Some(i) = records
-        .iter()
-        .position(|r| r.change.is_some() && r.change == change && r.status != WireframeStatus::Approved)
-    {
+    if let Some(i) = records.iter().position(|r| {
+        r.change.is_some() && r.change == change && r.status != WireframeStatus::Approved
+    }) {
         let r = &mut records[i];
         if made_by.is_some() {
             r.made_by = made_by;
@@ -566,7 +565,9 @@ pub fn parse_feedback(typed: &str, screens: &[WireframeScreen]) -> (String, Vec<
     for line in typed.lines() {
         let bare = line.trim().trim_start_matches(['-', '*']).trim();
         if let Some((name, note)) = bare.split_once(':')
-            && screens.iter().any(|s| s.name.eq_ignore_ascii_case(name.trim()))
+            && screens
+                .iter()
+                .any(|s| s.name.eq_ignore_ascii_case(name.trim()))
             && !note.trim().is_empty()
         {
             notes.push(ScreenNote {
@@ -606,7 +607,9 @@ pub fn with_discovered(
                     || [&s.image, &s.source]
                         .iter()
                         .filter_map(|p| p.as_deref())
-                        .any(|p| p.ends_with(&format!("/{screen}.png")) || p == format!("{screen}.png"))
+                        .any(|p| {
+                            p.ends_with(&format!("/{screen}.png")) || p == format!("{screen}.png")
+                        })
             })
         })
     };
@@ -676,27 +679,68 @@ pub struct Detection {
 
 /// Labels that mark a ticket as UI work.
 const UI_LABELS: &[&str] = &[
-    "frontend", "front-end", "ui", "ux", "design", "web", "webapp", "mobile", "ios",
-    "android", "screen", "wireframe",
+    "frontend",
+    "front-end",
+    "ui",
+    "ux",
+    "design",
+    "web",
+    "webapp",
+    "mobile",
+    "ios",
+    "android",
+    "screen",
+    "wireframe",
 ];
 
 /// Words in a title that mark UI work. Matched as whole words.
 const UI_WORDS: &[&str] = &[
-    "ui", "ux", "frontend", "front-end", "screen", "screens", "page", "pages", "dialog",
-    "modal", "form", "button", "layout", "dashboard", "wireframe", "mockup", "design",
-    "redesign", "sidebar", "navbar", "view", "component", "onboarding", "settings page",
+    "ui",
+    "ux",
+    "frontend",
+    "front-end",
+    "screen",
+    "screens",
+    "page",
+    "pages",
+    "dialog",
+    "modal",
+    "form",
+    "button",
+    "layout",
+    "dashboard",
+    "wireframe",
+    "mockup",
+    "design",
+    "redesign",
+    "sidebar",
+    "navbar",
+    "view",
+    "component",
+    "onboarding",
+    "settings page",
 ];
 
 /// Paths that are UI code.
 fn is_ui_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     let ext = p.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    if matches!(ext, "tsx" | "jsx" | "vue" | "svelte" | "css" | "scss" | "html") {
+    if matches!(
+        ext,
+        "tsx" | "jsx" | "vue" | "svelte" | "css" | "scss" | "html"
+    ) {
         return true;
     }
     [
-        "frontend/", "web/", "client/", "apps/web/", "app/components/", "src/components/",
-        "src/pages/", "src/views/", "ui/",
+        "frontend/",
+        "web/",
+        "client/",
+        "apps/web/",
+        "app/components/",
+        "src/components/",
+        "src/pages/",
+        "src/views/",
+        "ui/",
     ]
     .iter()
     .any(|prefix| p.starts_with(prefix) || p.contains(&format!("/{prefix}")))
@@ -811,10 +855,17 @@ impl Gate {
 /// The gate for work that `wanted` a wireframe, over the records on it.
 /// Open when none is wanted or one is approved.
 pub fn gate(wanted: bool, records: &[&WireframeRecord]) -> Gate {
-    if !wanted || records.iter().any(|r| r.status == WireframeStatus::Approved) {
+    if !wanted
+        || records
+            .iter()
+            .any(|r| r.status == WireframeStatus::Approved)
+    {
         return Gate::Open;
     }
-    let why = if records.iter().any(|r| r.status == WireframeStatus::InReview) {
+    let why = if records
+        .iter()
+        .any(|r| r.status == WireframeStatus::InReview)
+    {
         "waiting on wireframe review"
     } else if records
         .iter()
@@ -834,21 +885,19 @@ pub fn gate(wanted: bool, records: &[&WireframeRecord]) -> Gate {
 /// What needs a person, for the studio and the panel: the first wireframe in
 /// review, as a line.
 pub fn attention(records: &[WireframeRecord]) -> Option<(String, String)> {
-    records
-        .iter()
-        .find(|r| r.status.wants_review())
-        .map(|r| (r.id.clone(), format!("Wireframe to review: {} (rev {})", r.title, r.revision)))
+    records.iter().find(|r| r.status.wants_review()).map(|r| {
+        (
+            r.id.clone(),
+            format!("Wireframe to review: {} (rev {})", r.title, r.revision),
+        )
+    })
 }
 
 // ─── Linear ─────────────────────────────────────────────────────────────────
 
 /// The comment okena posts on a ticket: title, revision and status, each
 /// screen's image, and where it came from.
-pub fn linear_comment(
-    record: &WireframeRecord,
-    images: &[(String, String)],
-    from: &str,
-) -> String {
+pub fn linear_comment(record: &WireframeRecord, images: &[(String, String)], from: &str) -> String {
     let mut out = format!(
         "**Wireframe: {}** · revision {} · {}\n",
         record.title,
@@ -905,9 +954,15 @@ mod tests {
         assert_eq!(S::Draft.after(E::Submit), Ok(S::InReview));
         assert_eq!(S::Draft.after(E::Save), Ok(S::Draft));
         assert_eq!(S::InReview.after(E::Approve), Ok(S::Approved));
-        assert_eq!(S::InReview.after(E::RequestChanges), Ok(S::ChangesRequested));
+        assert_eq!(
+            S::InReview.after(E::RequestChanges),
+            Ok(S::ChangesRequested)
+        );
         assert_eq!(S::ChangesRequested.after(E::Submit), Ok(S::InReview));
-        assert_eq!(S::Approved.after(E::RequestChanges), Ok(S::ChangesRequested));
+        assert_eq!(
+            S::Approved.after(E::RequestChanges),
+            Ok(S::ChangesRequested)
+        );
         assert_eq!(S::Approved.after(E::Submit), Ok(S::InReview));
         assert!(S::Approved.after(E::Approve).is_err());
         assert!(S::Approved.after(E::Save).is_err());
@@ -930,7 +985,14 @@ mod tests {
         // Before any review, a re-register replaces the screens in place.
         register(&mut records, update(&["login", "reset"]), None, 2).unwrap();
         assert_eq!(records[0].revision, 1);
-        review(&mut records[0], ReviewVerdict::RequestChanges, "Bigger button", vec![], 3).unwrap();
+        review(
+            &mut records[0],
+            ReviewVerdict::RequestChanges,
+            "Bigger button",
+            vec![],
+            3,
+        )
+        .unwrap();
         assert_eq!(records[0].status, WireframeStatus::ChangesRequested);
         let mut next = update(&["login"]);
         next.id = Some(r.id.clone());
@@ -943,7 +1005,15 @@ mod tests {
     #[test]
     fn a_registration_without_an_id_finds_the_changes_wireframe() {
         let mut records = Vec::new();
-        placeholder(&mut records, "Login", Some("add-login".into()), vec![], Some("s2".into()), None, 1);
+        placeholder(
+            &mut records,
+            "Login",
+            Some("add-login".into()),
+            vec![],
+            Some("s2".into()),
+            None,
+            1,
+        );
         let r = register(&mut records, update(&["login"]), Some("s2"), 2).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(r.status, WireframeStatus::InReview);
@@ -972,11 +1042,17 @@ mod tests {
             r,
             ReviewVerdict::RequestChanges,
             "",
-            vec![ScreenNote { screen: "login".into(), text: "no logo".into() }],
+            vec![ScreenNote {
+                screen: "login".into(),
+                text: "no logo".into(),
+            }],
             2,
         )
         .unwrap();
-        assert_eq!(feedback_text(r.open_feedback().unwrap()), "- login: no logo");
+        assert_eq!(
+            feedback_text(r.open_feedback().unwrap()),
+            "- login: no logo"
+        );
         review(r, ReviewVerdict::Approve, "", vec![], 3).unwrap();
         assert_eq!(r.status, WireframeStatus::Approved);
         assert!(r.open_feedback().is_none());
@@ -986,8 +1062,10 @@ mod tests {
     #[test]
     fn typed_feedback_splits_into_screen_notes() {
         let screens = vec![screen("login"), screen("reset")];
-        let (text, notes) =
-            parse_feedback("Make it calmer.\n- login: drop the logo\nreset: one field\nratio: 2", &screens);
+        let (text, notes) = parse_feedback(
+            "Make it calmer.\n- login: drop the logo\nreset: one field\nratio: 2",
+            &screens,
+        );
         assert_eq!(text, "Make it calmer.\nratio: 2");
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].screen, "login");
@@ -1065,7 +1143,15 @@ mod tests {
         });
         assert!(!backend.needed);
         // "review" contains "view" but is not the word.
-        assert!(!detect(&Signals { texts: vec!["review the PR"], ..Default::default() }).reasons.iter().any(|r| r.contains("view")));
+        assert!(
+            !detect(&Signals {
+                texts: vec!["review the PR"],
+                ..Default::default()
+            })
+            .reasons
+            .iter()
+            .any(|r| r.contains("view"))
+        );
     }
 
     #[test]
@@ -1079,7 +1165,10 @@ mod tests {
             offer(&[], &needed, false),
             CreateOffer::Suggested(vec!["labelled `ui`".into()])
         );
-        assert_eq!(offer(&[], &Detection::default(), false), CreateOffer::Manual);
+        assert_eq!(
+            offer(&[], &Detection::default(), false),
+            CreateOffer::Manual
+        );
         assert_eq!(offer(&[], &needed, true), CreateOffer::None);
         let mut records = Vec::new();
         register(&mut records, update(&["a"]), None, 1).unwrap();
@@ -1089,7 +1178,10 @@ mod tests {
     #[test]
     fn the_gate_opens_on_approval_and_says_what_it_waits_on() {
         assert_eq!(gate(false, &[]), Gate::Open);
-        assert_eq!(gate(true, &[]), Gate::Waiting("waiting on a wireframe (none yet)".into()));
+        assert_eq!(
+            gate(true, &[]),
+            Gate::Waiting("waiting on a wireframe (none yet)".into())
+        );
         let mut records = Vec::new();
         register(&mut records, update(&["a"]), None, 1).unwrap();
         assert_eq!(
@@ -1127,7 +1219,10 @@ mod tests {
 
     #[test]
     fn screens_go_to_the_changes_design_folder() {
-        assert_eq!(design_dir(Some("add-login")), "openspec/changes/add-login/design");
+        assert_eq!(
+            design_dir(Some("add-login")),
+            "openspec/changes/add-login/design"
+        );
         assert_eq!(design_dir(None), "design");
         assert_eq!(design_dir(Some(" ")), "design");
     }
