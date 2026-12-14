@@ -1412,6 +1412,21 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             project_id: s(&project_id),
             goal,
         },
+        ActionRequest::PrReviewCandidates { project_id, pr_url } => {
+            ActionRequest::PrReviewCandidates {
+                project_id: s(&project_id),
+                pr_url,
+            }
+        }
+        ActionRequest::PrRequestReview {
+            project_id,
+            pr_url,
+            reviewer,
+        } => ActionRequest::PrRequestReview {
+            project_id: s(&project_id),
+            pr_url,
+            reviewer,
+        },
         ActionRequest::AgentHookEvent {
             terminal_id,
             event,

@@ -65,6 +65,19 @@ pub enum Request {
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
     LoopStatus(oneshot::Sender<serde_json::Value>),
+    /// Who could review a session's PR, for the picker.
+    PrReviewCandidates {
+        project_id: String,
+        pr_url: String,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    /// Get a session's PR reviewed and loop it to merged.
+    PrRequestReview {
+        project_id: String,
+        pr_url: String,
+        reviewer: Option<String>,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
     /// A tool call from the agent in `terminal_id`, checked against the
     /// orchestrator's mode.
     OrchestratorTool {
@@ -324,6 +337,26 @@ impl Engine {
             }
             Request::LoopStatus(reply) => {
                 let _ = reply.send(self.loop_status(&config));
+            }
+            Request::PrReviewCandidates {
+                project_id,
+                pr_url,
+                reply,
+            } => {
+                let result = self.review_candidates(&config, &project_id, &pr_url).await;
+                let _ = reply.send(result);
+            }
+            Request::PrRequestReview {
+                project_id,
+                pr_url,
+                reviewer,
+                reply,
+            } => {
+                let result = self
+                    .request_review(&config, &project_id, &pr_url, reviewer.as_deref())
+                    .await;
+                self.save();
+                let _ = reply.send(result);
             }
             Request::OrchestratorTool {
                 terminal_id,

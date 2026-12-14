@@ -1488,6 +1488,8 @@ pub fn execute_action(
         | ActionRequest::PullRequestsMine
         | ActionRequest::LoopSet { .. }
         | ActionRequest::LoopStatus
+        | ActionRequest::PrReviewCandidates { .. }
+        | ActionRequest::PrRequestReview { .. }
         | ActionRequest::OrchestratorTool { .. }
         | ActionRequest::OrchestratorOpen
         | ActionRequest::OrchestratorStatus

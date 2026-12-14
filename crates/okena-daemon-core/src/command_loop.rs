@@ -3026,6 +3026,8 @@ pub async fn daemon_command_loop(
                 | ActionRequest::AutomationsApproveRun { .. }
                 | ActionRequest::LoopSet { .. }
                 | ActionRequest::LoopStatus
+                | ActionRequest::PrReviewCandidates { .. }
+                | ActionRequest::PrRequestReview { .. }
                 | ActionRequest::OrchestratorTool { .. }
                 | ActionRequest::OrchestratorOpen
                 | ActionRequest::OrchestratorStatus
@@ -3075,6 +3077,27 @@ pub async fn daemon_command_loop(
                             .and_then(|r| r)
                         }
                         ActionRequest::LoopStatus => ask(Request::LoopStatus).await,
+                        ActionRequest::PrReviewCandidates { project_id, pr_url } => {
+                            ask(|reply| Request::PrReviewCandidates {
+                                project_id,
+                                pr_url,
+                                reply,
+                            })
+                            .await
+                            .and_then(|r| r)
+                        }
+                        ActionRequest::PrRequestReview {
+                            project_id,
+                            pr_url,
+                            reviewer,
+                        } => ask(|reply| Request::PrRequestReview {
+                            project_id,
+                            pr_url,
+                            reviewer,
+                            reply,
+                        })
+                        .await
+                        .and_then(|r| r),
                         ActionRequest::OrchestratorTool {
                             terminal_id,
                             tool,
