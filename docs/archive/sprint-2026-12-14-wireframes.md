@@ -1,3 +1,26 @@
+> **OUTCOME (2026-12-14).** Shipped on `feat/wireframes`, all eight WUs.
+>
+> | Commit | WU |
+> |---|---|
+> | `86683742` | plan |
+> | `0113619d` | WU1 core types, pure rules, wire variants, settings, run gate field |
+> | `57821602` | WU3 `wireframe-create` flow and the `wireframe-*` partials |
+> | `8935a452` | WU5 Linear `fileUpload` + PUT |
+> | `5f86fef6` | WU2/WU3/WU6 daemon actions, MCP tools, project-run gate |
+> | `27b15e1f` | WU4/WU7 studio and project studio cards, panel and task detail sections, Create wireframe, devbox relay, Open in OpenPencil |
+> | `6c13051d` | prompt waits (needs-you), `/build` wireframe decision |
+> | (docs) | WU8 `reference/wireframes.md`, agent-studio, specs, knowledge, automations, crate CLAUDE.mds |
+>
+> Verification: `cargo clippy --workspace --all-targets -D warnings` clean;
+> okena-core 660, okena-daemon-core 664 (incl. 8 wireframe), okena-knowledge
+> 155, okena-automations 102, okena-cli 173, okena-app 590 tests pass; the
+> daemon GPUI gate prints nothing.
+>
+> Deferred: project-map packages as a detection signal; the panel and task
+> detail detect without changed files (the studio has them); per-screen
+> Request changes outside the studio's answer box; Approve from the lightbox
+> of a project studio card (it opens the session's studio).
+
 # Sprint — Wireframes as a session resource (2026-12-14)
 
 **Goal.** A wireframe is a first-class resource of an agent session, like a
@@ -237,3 +260,13 @@ WU1 → WU2 → (WU3 ‖ WU5 ‖ WU6) → WU4 → WU7 → WU8.
 ## Run log
 
 <!-- Append as you work. -->
+
+- The relay needs the repository's key on the request: `RelayRequest::repo`
+  added (`github.com/owner/name` from `origin`), matched against this
+  machine's clones.
+- "Needs you" comes from the agent's own report (the brief and the
+  `wireframe-wait` partial tell it to report `ready_for_review` / `blocked`),
+  not a daemon-set state, so it never fights the agent's own report; the
+  studio and project studio add their own needs-you card.
+- Image keys changed from the screen name to `record/screen`, so two
+  wireframes with a `login` screen do not share a thumbnail.

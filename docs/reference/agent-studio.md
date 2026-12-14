@@ -55,7 +55,7 @@ two lines. Positions are kept while the studio is open, and reset when it
 moves to another session.
 
 Edges: agent → sub-agents (a parent → agent), agent → other agents on the
-change (dashed), agent → task → spec → wireframes (agent → spec without a
+change (dashed), agent → task → spec → wireframes → the agent drawing one (agent → spec without a
 task), agent → project → worktrees, agent → PR → CI, PR → loop, PR → tests
 (agent → … without a PR), agent → Earlier PRs, agent → test environments,
 agent → resources, and from whatever needs you to its card above the agent,
@@ -83,7 +83,7 @@ waiting on someone, red failed, magenta notable, grey idle.
 | Worktree | each checkout, its repository and branch | focuses it; **Diff** opens what changed |
 | Task | each ticket: key, title, provider state, labels | opens the ticket |
 | Spec change | title, change id, phase, ticked/total as a bar, each task group with its ticket, ticket state and ticks (this agent's group highlighted), the Verify ticket | a group's row opens its ticket; **Linear project** |
-| Wireframe | `design/<screen>.png` as a thumbnail, and whether a `.jsx` is beside it | opens the image large (click or Esc closes) |
+| Wireframe | each [wireframe](wireframes.md) the session waits on or draws, and the change's `design/` screens no wireframe covers as a draft: the first screen as a thumbnail, a status chip (`draft`, `in review`, `changes requested`, `approved`), the revision, each screen with its files, the open feedback, the tickets it was posted on. **Approve**, **Request changes** (the answer box; a `screen: …` line is a note on that screen), **Open in OpenPencil**, **Add to Linear**. One in review is also a needs-you card. With none: **Wireframe suggested** with its reasons when the work reads as UI, else a faded card, both with **Ask this agent** and **New wireframe agent** (and **Draw on this desktop** for a session on another machine) | opens the screen large: the large view pages through the wireframe's screens and carries Approve, Request changes and Open in OpenPencil (click elsewhere or Esc closes) |
 | Pull request | number and title, state, merge state, review decision, unresolved threads, merge queue, uncommitted changes. Only open and draft PRs, and the PR of the branch the agent is on whatever its state, get this card | opens the PR |
 | Earlier PRs | one card for everything else: merged and closed PRs and branches with no PR the agent is no longer on, as `3 merged · 9 closed · 1 branch`. **Show the list** opens it in place into a dense list, one line each — number, title, a state chip — newest first, up to 24; **Hide the list** shuts it. Titled **Other branches** when it holds no PR | the card opens or shuts the list; a line opens its PR or branch |
 | CI | passed/total as a bar, each check, failing first | a check opens its run |
@@ -183,7 +183,9 @@ The graph is built on the client by `okena_core::agent_studio::assemble` from:
 - `TaskGetMany` — the session's tickets and the change's tickets, at most
   once a minute;
 - `ReadPathFileBytes` — each wireframe image, once per size and modification
-  time.
+  time (a registered screen: once per revision and update);
+- `AgentSessionState::wireframes` from the mirror, and `StudioFacts::changed`
+  (the files the session changed, for [detection](wireframes.md#create-wireframe)).
 
 Everything goes through the client of the daemon that owns the session, so a
 devbox session's studio reads the devbox. It is read every 3 s while open.

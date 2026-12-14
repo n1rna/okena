@@ -495,7 +495,8 @@ or steer it there or in the project studio
   "goal": "merged",              // or "reviewed"
   "agent_command": null, "model": null,
   "verify": null,                // the Verify ticket's key; null: told apart by title or label
-  "max_qa_rounds": 3
+  "max_qa_rounds": 3,
+  "wireframe": false             // hold build tickets until a wireframe of the change is approved
 }
 ```
 
@@ -527,6 +528,12 @@ Each minute, and right after any control, an active run:
      skipped, and every blocker outside the run is closed.
    - Tickets marked **Start now** go first and ignore both the blockers and
      the cap; the rest go in key order, up to `max_parallel` working at once.
+   - While the run's change wants a [wireframe](wireframes.md#spec-work-and-project-runs)
+     nobody approved yet — a session on the change reported
+     `wireframe: true`, or the run's spec sets `"wireframe": true` — no
+     queued ticket starts but those marked **Start now**. The reason is on
+     the run (`wireframe_gate`, "waiting on wireframe review: …") and in
+     its events, checked each minute.
    - A ticket the label intake is working on is left to it. The intake, in
      turn, skips every ticket an active run owns.
    - A ticket carrying `<prefix>:running` that the run did not start is

@@ -191,7 +191,7 @@ group and ticket it builds, the Linear project, the Verify ticket, and a phase
 |---|---|
 | `spec_build_start` | At start: the root, the title, phase `shaping`. |
 | Starting work on a ticket | The ticket's description names the change (``Part of OpenSpec change `<id>` `` or `openspec/changes/<id>/`, as `/build`'s agent brief does): the change, the ticket, phase `building`. |
-| `okena_report_spec` (MCP) | The agent, whenever it learns something: only the fields given change, an empty string clears one. |
+| `okena_report_spec` (MCP) | The agent, whenever it learns something: only the fields given change, an empty string clears one. `wireframe: true/false` is the change's decision on whether a person sees a [wireframe](wireframes.md) before the UI is built; `/build` reports it, and a project run on a change that wants one holds its build tickets until one is approved. |
 | A Library **New change** | The scaffolded change (`spec_change`). |
 
 A session with no link of its own is on the change of the session that started
