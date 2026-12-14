@@ -314,11 +314,9 @@ impl Engine {
         // A change that wants a wireframe holds its build tickets until a
         // person approves one (docs/reference/wireframes.md).
         let gate = match run.spec.change.as_deref() {
-            Some(change) => crate::wireframe::change_gate(
-                &self.workspace.lock(),
-                change,
-                run.spec.wireframe,
-            ),
+            Some(change) => {
+                crate::wireframe::change_gate(&self.workspace.lock(), change, run.spec.wireframe)
+            }
             None if run.spec.wireframe => okena_core::wireframe::Gate::Waiting(
                 "waiting on a wireframe (the run names no change to find it on)".into(),
             ),
@@ -331,7 +329,9 @@ impl Engine {
         if waiting != run.wireframe_gate {
             let text = match &waiting {
                 Some(why) => format!("Build tickets wait: {why}"),
-                None if run.wireframe_gate.is_some() => "The wireframe is approved: build tickets start".into(),
+                None if run.wireframe_gate.is_some() => {
+                    "The wireframe is approved: build tickets start".into()
+                }
                 None => String::new(),
             };
             if !text.is_empty() {

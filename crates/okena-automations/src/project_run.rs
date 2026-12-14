@@ -689,7 +689,11 @@ mod tests {
         let mut r = run();
         r.wireframe_gate = Some("waiting on wireframe review".into());
         assert!(plan(&mut r, &[], &[]).start.is_empty());
-        assert_eq!(phase(&r, "ENG-1"), TicketPhase::Queued, "queued, not failed");
+        assert_eq!(
+            phase(&r, "ENG-1"),
+            TicketPhase::Queued,
+            "queued, not failed"
+        );
         r.ticket_mut("ENG-2").unwrap().start_now = true;
         assert_eq!(plan(&mut r, &[], &[]).start, vec!["b"]);
         r.wireframe_gate = None;

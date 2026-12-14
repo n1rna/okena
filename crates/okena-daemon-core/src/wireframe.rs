@@ -46,7 +46,10 @@ fn records(ws: &Workspace, session: &str) -> Vec<WireframeRecord> {
         .unwrap_or_default()
 }
 
-fn agent_mut<'w>(ws: &'w mut Workspace, session: &str) -> Result<&'w mut AgentSessionState, String> {
+fn agent_mut<'w>(
+    ws: &'w mut Workspace,
+    session: &str,
+) -> Result<&'w mut AgentSessionState, String> {
     let project = ws
         .data
         .projects
@@ -270,8 +273,9 @@ pub(crate) fn create_vars(
     let p = ws
         .project(session)
         .ok_or_else(|| format!("project not found: {session}"))?;
-    let link = okena_app_core::workspace::actions::execute::spec_link_of(&ws.data.projects, session)
-        .map(|(l, _)| l);
+    let link =
+        okena_app_core::workspace::actions::execute::spec_link_of(&ws.data.projects, session)
+            .map(|(l, _)| l);
     let change = relay
         .and_then(|r| r.change.clone())
         .or_else(|| link.as_ref().and_then(|l| l.change.clone()));
@@ -281,7 +285,11 @@ pub(crate) fn create_vars(
         .filter(|t| !t.trim().is_empty())
         .or_else(|| link.as_ref().and_then(|l| l.title.clone()))
         .or_else(|| change.clone())
-        .or_else(|| tasks.first().map(|t| format!("{} {}", t.display_key, t.title)))
+        .or_else(|| {
+            tasks
+                .first()
+                .map(|t| format!("{} {}", t.display_key, t.title))
+        })
         .unwrap_or_else(|| p.name.clone());
     let mut work = Vec::new();
     if let Some(c) = &change {
@@ -307,7 +315,10 @@ pub(crate) fn create_vars(
         if note.is_empty() {
             String::new()
         } else {
-            format!("\n\nWhat the person asked for:\n\n> {}", note.replace('\n', "\n> "))
+            format!(
+                "\n\nWhat the person asked for:\n\n> {}",
+                note.replace('\n', "\n> ")
+            )
         },
     );
     vars.insert("change", change.clone().unwrap_or_default());
@@ -360,16 +371,16 @@ pub(crate) fn placeholder(
         made_on,
         now,
     );
-    if branch.is_some() || relay.is_some() {
-        if let Some(r) = agent.wireframes.iter_mut().find(|r| r.id == record.id) {
-            if branch.is_some() {
-                r.branch = branch;
-            }
-            if relay.is_some() {
-                r.relay = relay;
-            }
-            record = r.clone();
+    if (branch.is_some() || relay.is_some())
+        && let Some(r) = agent.wireframes.iter_mut().find(|r| r.id == record.id)
+    {
+        if branch.is_some() {
+            r.branch = branch;
         }
+        if relay.is_some() {
+            r.relay = relay;
+        }
+        record = r.clone();
     }
     ws.notify_data(cx);
     Ok(record)
@@ -496,7 +507,10 @@ pub(crate) fn share(plan: &SharePlan, poster: &dyn Poster) -> (Vec<String>, Vec<
     let mut uploads: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for (provider, key) in &plan.tickets {
         if plan.record.shared_on(key) {
-            skipped.push(format!("{key}: revision {} is already there", plan.record.revision));
+            skipped.push(format!(
+                "{key}: revision {} is already there",
+                plan.record.revision
+            ));
             continue;
         }
         if !uploads.contains_key(provider) {
@@ -512,7 +526,11 @@ pub(crate) fn share(plan: &SharePlan, poster: &dyn Poster) -> (Vec<String>, Vec<
                         Ok(url) => images.push((s.name.clone(), url)),
                         Err(e) => skipped.push(format!("{}: upload failed: {e}", s.name)),
                     },
-                    Err(e) => skipped.push(format!("{}: {} could not be read: {e}", s.name, path.display())),
+                    Err(e) => skipped.push(format!(
+                        "{}: {} could not be read: {e}",
+                        s.name,
+                        path.display()
+                    )),
                 }
             }
             uploads.insert(provider.clone(), images);
@@ -540,8 +558,12 @@ pub(crate) fn record_shares(
     if tickets.is_empty() {
         return;
     }
-    let Ok(agent) = agent_mut(ws, owner) else { return };
-    let Some(r) = agent.wireframes.iter_mut().find(|r| r.id == id) else { return };
+    let Ok(agent) = agent_mut(ws, owner) else {
+        return;
+    };
+    let Some(r) = agent.wireframes.iter_mut().find(|r| r.id == id) else {
+        return;
+    };
     for t in tickets {
         r.shared.push(wf::WireframeShare {
             ticket: t.clone(),
@@ -594,7 +616,12 @@ pub(crate) fn open_message(
 
 /// The `wireframe-wait` words for the session waiting on a wireframe being
 /// drawn `by` someone else.
-pub(crate) fn wait_message(owner: &str, record: &WireframeRecord, by: &str, render: Render<'_>) -> Message {
+pub(crate) fn wait_message(
+    owner: &str,
+    record: &WireframeRecord,
+    by: &str,
+    render: Render<'_>,
+) -> Message {
     let mut vars: BTreeMap<&str, String> = BTreeMap::new();
     vars.insert("title", record.title.clone());
     vars.insert("by", by.to_string());
@@ -681,7 +708,10 @@ impl Ctx {
     }
 
     /// Run an action through the command loop.
-    async fn action(&self, request: okena_core::api::ActionRequest) -> Result<Option<Value>, String> {
+    async fn action(
+        &self,
+        request: okena_core::api::ActionRequest,
+    ) -> Result<Option<Value>, String> {
         use okena_core::api::CommandResult;
         use okena_remote_server::bridge::{BridgeMessage, RemoteCommand};
         let bridge = self
@@ -696,7 +726,10 @@ impl Ctx {
             })
             .await
             .map_err(|_| "the daemon is shutting down".to_string())?;
-        match answer.await.map_err(|_| "no answer from the daemon".to_string())? {
+        match answer
+            .await
+            .map_err(|_| "no answer from the daemon".to_string())?
+        {
             CommandResult::Ok(v) => Ok(v),
             CommandResult::Err(e) => Err(e),
             other => Err(format!("unexpected answer: {other:?}")),
@@ -749,7 +782,10 @@ async fn run(action: okena_core::api::ActionRequest, ctx: &Ctx) -> Result<Value,
     use okena_core::api::ActionRequest as A;
     let render = |t: &str, v: &BTreeMap<&str, String>| ctx.render(t, v);
     match action {
-        A::WireframeRegister { project_id, wireframe } => {
+        A::WireframeRegister {
+            project_id,
+            wireframe,
+        } => {
             let (owner, record) =
                 ctx.with_ws(|ws, cx| register(ws, &project_id, wireframe, now_millis(), cx))?;
             Ok(json!({ "owner": owner, "wireframe": record }))
@@ -777,13 +813,24 @@ async fn run(action: okena_core::api::ActionRequest, ctx: &Ctx) -> Result<Value,
                 None
             };
             let record = ctx.with_ws(|ws, cx| {
-                review(ws, &project_id, &wireframe_id, verdict, &text, screens, adopt, now_millis(), cx)
+                review(
+                    ws,
+                    &project_id,
+                    &wireframe_id,
+                    verdict,
+                    &text,
+                    screens,
+                    adopt,
+                    now_millis(),
+                    cx,
+                )
             })?;
             let messages = review_messages(&ctx.workspace.lock(), &project_id, &record, &render);
             let told = ctx.tell(messages).await;
             let mut shared = Vec::new();
             let mut skipped = Vec::new();
-            if verdict == ReviewVerdict::Approve && ctx.settings.lock().wireframes.share_on_approve {
+            if verdict == ReviewVerdict::Approve && ctx.settings.lock().wireframes.share_on_approve
+            {
                 match ctx.share(&project_id, &record.id).await {
                     Ok((s, k)) => {
                         shared = s;
@@ -838,7 +885,10 @@ async fn run(action: okena_core::api::ActionRequest, ctx: &Ctx) -> Result<Value,
 }
 
 /// The change's `design/` screens as a draft, for adopting on review.
-fn discovered(projects: &[okena_workspace::state::ProjectData], owner: &str) -> Option<WireframeRecord> {
+fn discovered(
+    projects: &[okena_workspace::state::ProjectData],
+    owner: &str,
+) -> Option<WireframeRecord> {
     let okena_app_core::workspace::actions::execute::ActionResult::Ok(Some(v)) =
         okena_app_core::workspace::actions::execute::agent_studio_facts(projects, owner)
     else {
@@ -846,9 +896,14 @@ fn discovered(projects: &[okena_workspace::state::ProjectData], owner: &str) -> 
     };
     let facts: okena_core::agent_studio::StudioFacts = serde_json::from_value(v).ok()?;
     let change = facts.spec.link.as_ref().and_then(|l| l.change.clone());
-    wf::with_discovered(&[], &facts.wireframes, facts.design_root.as_deref(), change.as_deref())
-        .into_iter()
-        .find(|r| r.discovered)
+    wf::with_discovered(
+        &[],
+        &facts.wireframes,
+        facts.design_root.as_deref(),
+        change.as_deref(),
+    )
+    .into_iter()
+    .find(|r| r.discovered)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -872,7 +927,13 @@ async fn create(
                     relay_repo(&relay)
                 )
             })?;
-        let vars = create_vars(&ctx.workspace.lock(), &local_id, &note, Some(&relay), render)?;
+        let vars = create_vars(
+            &ctx.workspace.lock(),
+            &local_id,
+            &note,
+            Some(&relay),
+            render,
+        )?;
         let goal = ctx.brief(&vars);
         let started = ctx
             .action(A::AgentStartSession {
@@ -929,7 +990,17 @@ async fn create(
             let vars = create_vars(&ctx.workspace.lock(), &project_id, &note, None, render)?;
             let text = ctx.brief(&vars);
             let record = ctx.with_ws(|ws, cx| {
-                placeholder(ws, &project_id, &title, None, None, None, None, now_millis(), cx)
+                placeholder(
+                    ws,
+                    &project_id,
+                    &title,
+                    None,
+                    None,
+                    None,
+                    None,
+                    now_millis(),
+                    cx,
+                )
             })?;
             let told = ctx
                 .tell(vec![Message {
@@ -938,7 +1009,9 @@ async fn create(
                 }])
                 .await;
             if told.is_empty() {
-                return Err("the session's agent is not running: start a wireframe agent instead".into());
+                return Err(
+                    "the session's agent is not running: start a wireframe agent instead".into(),
+                );
             }
             Ok(json!({ "wireframe": record, "told": told }))
         }
@@ -964,10 +1037,25 @@ async fn create(
                 .unwrap_or("another agent")
                 .to_string();
             let record = ctx.with_ws(|ws, cx| {
-                placeholder(ws, &project_id, &title, Some(new_id.clone()), None, None, None, now_millis(), cx)
+                placeholder(
+                    ws,
+                    &project_id,
+                    &title,
+                    Some(new_id.clone()),
+                    None,
+                    None,
+                    None,
+                    now_millis(),
+                    cx,
+                )
             })?;
             let told = ctx
-                .tell(vec![wait_message(&project_id, &record, &format!("by {name}"), render)])
+                .tell(vec![wait_message(
+                    &project_id,
+                    &record,
+                    &format!("by {name}"),
+                    render,
+                )])
                 .await;
             Ok(json!({ "wireframe": record, "started": new_id, "told": told }))
         }
@@ -979,10 +1067,25 @@ async fn create(
                 return Err("the session's checkout is on no branch to push the screens to".into());
             }
             let record = ctx.with_ws(|ws, cx| {
-                placeholder(ws, &project_id, &title, None, Some(machine.clone()), branch, None, now_millis(), cx)
+                placeholder(
+                    ws,
+                    &project_id,
+                    &title,
+                    None,
+                    Some(machine.clone()),
+                    branch,
+                    None,
+                    now_millis(),
+                    cx,
+                )
             })?;
             let told = ctx
-                .tell(vec![wait_message(&project_id, &record, &format!("on {machine}"), render)])
+                .tell(vec![wait_message(
+                    &project_id,
+                    &record,
+                    &format!("on {machine}"),
+                    render,
+                )])
                 .await;
             let mut out = facts;
             out["wireframe"] = serde_json::to_value(&record).map_err(|e| e.to_string())?;
@@ -1060,7 +1163,18 @@ mod tests {
     #[test]
     fn a_registration_lands_on_the_session_waiting_for_it() {
         let mut ws = workspace();
-        let wait = placeholder(&mut ws, "s1", "Login", Some("s2".into()), None, None, None, 1, &mut TestCx).unwrap();
+        let wait = placeholder(
+            &mut ws,
+            "s1",
+            "Login",
+            Some("s2".into()),
+            None,
+            None,
+            None,
+            1,
+            &mut TestCx,
+        )
+        .unwrap();
         assert_eq!(wait.status, WireframeStatus::Draft);
         assert_eq!(wait.tasks, vec!["ENG-123".to_string()]);
         let (owner, record) = register(&mut ws, "s2", update(true), 2, &mut TestCx).unwrap();
@@ -1086,31 +1200,71 @@ mod tests {
     #[test]
     fn changes_go_to_the_maker_and_approval_to_both() {
         let mut ws = workspace();
-        placeholder(&mut ws, "s1", "Login", Some("s2".into()), None, None, None, 1, &mut TestCx).unwrap();
+        placeholder(
+            &mut ws,
+            "s1",
+            "Login",
+            Some("s2".into()),
+            None,
+            None,
+            None,
+            1,
+            &mut TestCx,
+        )
+        .unwrap();
         let (_, r) = register(&mut ws, "s2", update(true), 2, &mut TestCx).unwrap();
         let changed = review(
-            &mut ws, "s1", &r.id, ReviewVerdict::RequestChanges, "Calmer",
-            vec![ScreenNote { screen: "login".into(), text: "no logo".into() }], None, 3, &mut TestCx,
+            &mut ws,
+            "s1",
+            &r.id,
+            ReviewVerdict::RequestChanges,
+            "Calmer",
+            vec![ScreenNote {
+                screen: "login".into(),
+                text: "no logo".into(),
+            }],
+            None,
+            3,
+            &mut TestCx,
         )
         .unwrap();
         let told = review_messages(&ws, "s1", &changed, &render);
         assert_eq!(told.len(), 1);
         assert_eq!(told[0].session, "s2");
-        assert!(told[0].text.contains("Calmer\n- login: no logo"), "{}", told[0].text);
+        assert!(
+            told[0].text.contains("Calmer\n- login: no logo"),
+            "{}",
+            told[0].text
+        );
         assert!(told[0].text.contains("revision 2"), "{}", told[0].text);
 
         let mut next = update(true);
         next.id = Some(r.id.clone());
         let (_, r2) = register(&mut ws, "s2", next, 4, &mut TestCx).unwrap();
         assert_eq!(r2.revision, 2);
-        let approved = review(&mut ws, "s1", &r.id, ReviewVerdict::Approve, "", vec![], None, 5, &mut TestCx).unwrap();
+        let approved = review(
+            &mut ws,
+            "s1",
+            &r.id,
+            ReviewVerdict::Approve,
+            "",
+            vec![],
+            None,
+            5,
+            &mut TestCx,
+        )
+        .unwrap();
         let told = review_messages(&ws, "s1", &approved, &render);
         assert_eq!(
             told.iter().map(|m| m.session.as_str()).collect::<Vec<_>>(),
             ["s2", "s1"]
         );
         assert!(told[1].text.contains("Build the UI"), "{}", told[1].text);
-        assert!(told[1].text.contains("/r/app/openspec/changes/add-login/design"));
+        assert!(
+            told[1]
+                .text
+                .contains("/r/app/openspec/changes/add-login/design")
+        );
     }
 
     #[test]
@@ -1123,9 +1277,32 @@ mod tests {
             Some("add-login"),
         )
         .remove(0);
-        assert!(review(&mut ws, "s1", "change:add-login", ReviewVerdict::Approve, "", vec![], None, 1, &mut TestCx).is_err());
-        let r = review(&mut ws, "s1", "change:add-login", ReviewVerdict::Approve, "", vec![], Some(draft), 1, &mut TestCx)
-            .unwrap();
+        assert!(
+            review(
+                &mut ws,
+                "s1",
+                "change:add-login",
+                ReviewVerdict::Approve,
+                "",
+                vec![],
+                None,
+                1,
+                &mut TestCx
+            )
+            .is_err()
+        );
+        let r = review(
+            &mut ws,
+            "s1",
+            "change:add-login",
+            ReviewVerdict::Approve,
+            "",
+            vec![],
+            Some(draft),
+            1,
+            &mut TestCx,
+        )
+        .unwrap();
         assert_eq!(r.status, WireframeStatus::Approved);
         assert!(!r.discovered);
         assert_eq!(records(&ws, "s1").len(), 1);
@@ -1135,12 +1312,37 @@ mod tests {
     fn a_relayed_placeholder_approves_and_says_to_pull() {
         let mut ws = workspace();
         let p = placeholder(
-            &mut ws, "s1", "Login", None, Some("this Mac".into()), Some("feat/login".into()), None, 1, &mut TestCx,
+            &mut ws,
+            "s1",
+            "Login",
+            None,
+            Some("this Mac".into()),
+            Some("feat/login".into()),
+            None,
+            1,
+            &mut TestCx,
         )
         .unwrap();
-        let r = review(&mut ws, "s1", &p.id, ReviewVerdict::Approve, "", vec![], None, 2, &mut TestCx).unwrap();
+        let r = review(
+            &mut ws,
+            "s1",
+            &p.id,
+            ReviewVerdict::Approve,
+            "",
+            vec![],
+            None,
+            2,
+            &mut TestCx,
+        )
+        .unwrap();
         let told = review_messages(&ws, "s1", &r, &render);
-        assert!(told[0].text.contains("pushed to `feat/login`: pull it first"), "{}", told[0].text);
+        assert!(
+            told[0]
+                .text
+                .contains("pushed to `feat/login`: pull it first"),
+            "{}",
+            told[0].text
+        );
     }
 
     #[test]
@@ -1158,7 +1360,11 @@ mod tests {
             ..Default::default()
         };
         let vars = create_vars(&ws, "s1", "", Some(&relay), &render).unwrap();
-        assert!(vars["relay"].contains("push to `feat/login`"), "{}", vars["relay"]);
+        assert!(
+            vars["relay"].contains("push to `feat/login`"),
+            "{}",
+            vars["relay"]
+        );
         let brief = okena_knowledge::prompts::brief(
             okena_knowledge::prompts::Flow::WireframeCreate,
             &[],
@@ -1171,11 +1377,15 @@ mod tests {
 
     impl Poster for FakePoster {
         fn upload(&self, provider: &str, name: &str, bytes: Vec<u8>) -> Result<String, String> {
-            self.0.borrow_mut().push(format!("upload {provider} {name} {}", bytes.len()));
+            self.0
+                .borrow_mut()
+                .push(format!("upload {provider} {name} {}", bytes.len()));
             Ok(format!("https://uploads.example.com/{name}"))
         }
         fn comment(&self, provider: &str, key: &str, body: &str) -> Result<(), String> {
-            self.0.borrow_mut().push(format!("comment {provider} {key}"));
+            self.0
+                .borrow_mut()
+                .push(format!("comment {provider} {key}"));
             assert!(body.contains("![login](https://uploads.example.com/login.png)"));
             Ok(())
         }
@@ -1191,18 +1401,31 @@ mod tests {
         u.tasks = vec!["ENG-123".into(), "ENG-124".into()];
         let (_, r) = register(&mut ws, "s1", u, 1, &mut TestCx).unwrap();
         let plan = share_plan(&ws, "s1", &r.id).unwrap();
-        assert_eq!(plan.tickets, vec![("linear".into(), "ENG-123".into()), ("linear".into(), "ENG-124".into())]);
+        assert_eq!(
+            plan.tickets,
+            vec![
+                ("linear".into(), "ENG-123".into()),
+                ("linear".into(), "ENG-124".into())
+            ]
+        );
         let poster = FakePoster(Default::default());
         let (shared, skipped) = share(&plan, &poster);
         assert_eq!(shared, vec!["ENG-123", "ENG-124"]);
         assert!(skipped.is_empty(), "{skipped:?}");
         assert_eq!(
             *poster.0.borrow(),
-            ["upload linear login.png 3", "comment linear ENG-123", "comment linear ENG-124"]
+            [
+                "upload linear login.png 3",
+                "comment linear ENG-123",
+                "comment linear ENG-124"
+            ]
         );
         record_shares(&mut ws, "s1", &r.id, r.revision, &shared, 2, &mut TestCx);
         let again = share(&share_plan(&ws, "s1", &r.id).unwrap(), &poster);
-        assert!(again.0.is_empty() && again.1.len() == 2, "a revision is posted once");
+        assert!(
+            again.0.is_empty() && again.1.len() == 2,
+            "a revision is posted once"
+        );
     }
 
     #[test]
@@ -1210,10 +1433,31 @@ mod tests {
         let mut ws = workspace();
         assert!(change_gate(&ws, "add-login", false).is_open());
         assert!(!change_gate(&ws, "add-login", true).is_open());
-        ws.data.projects[0].agent.as_mut().unwrap().spec.as_mut().unwrap().wireframe = Some(true);
-        assert!(!change_gate(&ws, "add-login", false).is_open(), "a session said it is wanted");
+        ws.data.projects[0]
+            .agent
+            .as_mut()
+            .unwrap()
+            .spec
+            .as_mut()
+            .unwrap()
+            .wireframe = Some(true);
+        assert!(
+            !change_gate(&ws, "add-login", false).is_open(),
+            "a session said it is wanted"
+        );
         let (_, r) = register(&mut ws, "s1", update(true), 1, &mut TestCx).unwrap();
-        review(&mut ws, "s1", &r.id, ReviewVerdict::Approve, "", vec![], None, 2, &mut TestCx).unwrap();
+        review(
+            &mut ws,
+            "s1",
+            &r.id,
+            ReviewVerdict::Approve,
+            "",
+            vec![],
+            None,
+            2,
+            &mut TestCx,
+        )
+        .unwrap();
         assert!(change_gate(&ws, "add-login", false).is_open());
     }
 }

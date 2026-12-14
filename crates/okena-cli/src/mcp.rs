@@ -2585,7 +2585,10 @@ mod wireframe_tests {
         )
         .unwrap();
         let action: okena_core::api::ActionRequest = serde_json::from_value(body).unwrap();
-        let okena_core::api::ActionRequest::WireframeRegister { project_id, wireframe } = action
+        let okena_core::api::ActionRequest::WireframeRegister {
+            project_id,
+            wireframe,
+        } = action
         else {
             panic!("not a register");
         };
