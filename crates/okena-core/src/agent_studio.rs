@@ -2554,6 +2554,7 @@ mod tests {
             waiting_on: Some("agent".into()),
             detail: None,
             pr_url: None,
+            reviewer: None,
         });
         let g = assemble(&i);
         assert!(g.attention().is_empty());

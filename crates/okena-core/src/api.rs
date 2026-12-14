@@ -3762,6 +3762,28 @@ pub enum ActionRequest {
         run_id: String,
         control: crate::project_run::RunControl,
     },
+
+    // ─── Getting a PR reviewed (docs/reference/automations.md#loops) ───
+    /// Who could review the PR at `pr_url`, which session `project_id`
+    /// works on, best first: GitHub's suggestions, the loop's rotation,
+    /// people who reviewed the repository's recent PRs. Replies
+    /// [`crate::agent_loop::ReviewCandidates`], which says so when loops are
+    /// off on this machine.
+    PrReviewCandidates {
+        project_id: String,
+        pr_url: String,
+    },
+    /// Get the PR at `pr_url` reviewed and carried to merge: mark a draft
+    /// ready, request a review from `reviewer` (`None`: the PR's requested
+    /// reviewer, else the rotation's next login, else the best candidate),
+    /// loop session `project_id` toward `merged` with that reviewer, and tell
+    /// its agent. Replies `{reviewer, requested, ready, told_agent, loop}`.
+    PrRequestReview {
+        project_id: String,
+        pr_url: String,
+        #[serde(default)]
+        reviewer: Option<String>,
+    },
 }
 
 impl ActionRequest {

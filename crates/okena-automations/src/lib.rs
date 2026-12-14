@@ -14,6 +14,7 @@ pub mod loops;
 pub mod orchestrator;
 pub mod plan;
 pub mod project_run;
+pub mod review_request;
 pub mod state;
 
 pub use chores::{FallbackKey, MainPullConfig, fable_fallback};
