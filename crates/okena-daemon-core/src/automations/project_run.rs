@@ -311,6 +311,36 @@ impl Engine {
             .filter(|e| e.status.is_active())
             .map(|e| e.issue_id.clone())
             .collect();
+        // A change that wants a wireframe holds its build tickets until a
+        // person approves one (docs/reference/wireframes.md).
+        let gate = match run.spec.change.as_deref() {
+            Some(change) => crate::wireframe::change_gate(
+                &self.workspace.lock(),
+                change,
+                run.spec.wireframe,
+            ),
+            None if run.spec.wireframe => okena_core::wireframe::Gate::Waiting(
+                "waiting on a wireframe (the run names no change to find it on)".into(),
+            ),
+            None => okena_core::wireframe::Gate::Open,
+        };
+        let waiting = match gate {
+            okena_core::wireframe::Gate::Open => None,
+            okena_core::wireframe::Gate::Waiting(why) => Some(why),
+        };
+        if waiting != run.wireframe_gate {
+            let text = match &waiting {
+                Some(why) => format!("Build tickets wait: {why}"),
+                None if run.wireframe_gate.is_some() => "The wireframe is approved: build tickets start".into(),
+                None => String::new(),
+            };
+            if !text.is_empty() {
+                run.events
+                    .insert(0, okena_core::project_run::RunEvent { at: now, text });
+                run.events.truncate(okena_core::project_run::EVENTS_KEPT);
+            }
+            run.wireframe_gate = waiting;
+        }
         let plan = decide::plan(&mut run, &owned, &claimed);
         for issue in &plan.start {
             self.start_ticket(config, &mut run, issue).await;
