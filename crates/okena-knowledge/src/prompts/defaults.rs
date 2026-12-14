@@ -160,6 +160,10 @@ pub const PARTIALS: &[(&str, &str)] = &[
         include_str!("templates/partials/loop-remind-reviewer.md"),
     ),
     (
+        "loop-review-requested",
+        include_str!("templates/partials/loop-review-requested.md"),
+    ),
+    (
         "orchestrator-wake",
         include_str!("templates/partials/orchestrator-wake.md"),
     ),
