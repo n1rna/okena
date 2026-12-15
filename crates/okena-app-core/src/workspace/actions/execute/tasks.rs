@@ -959,6 +959,16 @@ fn start_work_with(
 
     // ── A start an agent makes: settled before anything is created ───────────
     let strict = started_by.is_some();
+    // An automation's start (the label intake, a project run) is watched by
+    // nobody either: it runs an agent or creates nothing, and picks up the
+    // worktree an earlier start of the same ticket left.
+    let automation = !strict
+        && matches!(
+            claim,
+            okena_core::claims::StartClaim::Automation | okena_core::claims::StartClaim::Keep
+        );
+    // Either it all comes up, agent and all, or what it created is taken back.
+    let all_or_nothing = strict || automation;
     let (agent_command, reusable) = match started_by.as_deref() {
         Some(starter) => {
             if let Some(f) = failed.first() {
@@ -973,6 +983,16 @@ fn start_work_with(
                 Err(e) => return ActionResult::Err(not_started(&task.display_key, &e)),
             };
             match check_sub_agent_start(ws, starter, &work, &project_ids, settings) {
+                Ok(reusable) => (Some(command), reusable),
+                Err(e) => return ActionResult::Err(not_started(&task.display_key, &e)),
+            }
+        }
+        None if automation => {
+            let command = match automation_agent(settings, agent_command.as_deref()) {
+                Ok(command) => command,
+                Err(e) => return ActionResult::Err(not_started(&task.display_key, &e)),
+            };
+            match automation_reusable(ws, &work, &project_ids) {
                 Ok(reusable) => (Some(command), reusable),
                 Err(e) => return ActionResult::Err(not_started(&task.display_key, &e)),
             }
@@ -993,7 +1013,7 @@ fn start_work_with(
         let work_ref = okena_core::tasks::TaskRef::from(work_task);
         for project_id in &project_ids {
             // The first failure ends a start that is all or nothing.
-            if strict && !failed.is_empty() {
+            if all_or_nothing && !failed.is_empty() {
                 break 'cutting;
             }
             let project_name = ws
@@ -1043,7 +1063,7 @@ fn start_work_with(
             // someone else's work. An agent starting a task again gets the
             // branch the task already has — the name is derived from the
             // task, so it is that task's, kept when its worktree was removed.
-            let new_branch = !(strict && has_local_branch(&project_path, work_branch));
+            let new_branch = !(all_or_nothing && has_local_branch(&project_path, work_branch));
             let result = super::project::create_worktree(
                 ws,
                 window_id,
@@ -1105,7 +1125,7 @@ fn start_work_with(
                 ActionResult::Err(e) => {
                     // `git worktree add -b` makes the branch before the
                     // checkout, so one that failed there left it behind.
-                    if strict && new_branch {
+                    if all_or_nothing && new_branch {
                         cut.push(CutWorktree {
                             project_id: None,
                             repo_path: project_path.clone(),
@@ -1123,7 +1143,7 @@ fn start_work_with(
         }
     }
 
-    if strict && !failed.is_empty() {
+    if all_or_nothing && !failed.is_empty() {
         let left = undo_start(ws, focus_manager, None, &cut, settings, cx);
         ws.notify_data(cx);
         return ActionResult::Err(not_started_undone(
@@ -1272,9 +1292,10 @@ fn start_work_with(
                 if let ActionResult::Err(e) = &result {
                     log::warn!("[tasks] agent session terminal failed to spawn: {e}");
                 }
-                // A session an agent started is only worth keeping with its
-                // agent running: nobody is there to start it by hand.
-                if strict {
+                // A session an agent or an automation started is only worth
+                // keeping with its agent running: nobody is there to start it
+                // by hand.
+                if all_or_nothing {
                     let stopped = match &result {
                         ActionResult::Err(e) => Some(e.clone()),
                         ActionResult::Ok(_) if !agent_pane_runs(ws, &session_id) => {
@@ -1309,8 +1330,8 @@ fn start_work_with(
     }
 
     // Worktrees with no agent session are what a person may want; an agent
-    // asked for an agent.
-    if strict && agent_session.is_none() {
+    // or an automation asked for an agent.
+    if all_or_nothing && agent_session.is_none() {
         let why = match failures(&failed) {
             why if why.is_empty() => "there is no directory to run its session in".to_string(),
             why => why,
@@ -1446,6 +1467,71 @@ fn sub_agent_command(settings: &AppSettings, asked: Option<&str>) -> Result<Stri
          of: {}",
         known.join(", ")
     ))
+}
+
+/// The agent an automation's start launches: the one it asked for, else the
+/// configured default. Never none: a start with no agent cuts a worktree and
+/// opens no session, and the automation waits on a session that never comes.
+fn automation_agent(settings: &AppSettings, asked: Option<&str>) -> Result<String, String> {
+    [asked, settings.harness.agent_command.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|c| !c.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            "no agent to start: pick one for the automation, or set a default agent in \
+             Settings › Harness"
+                .to_string()
+        })
+}
+
+/// The worktrees an earlier start left for an automation's tasks: okena's
+/// worktree of each repository on the task's branch, which git would not
+/// check out a second time. One a session is still open in is refused: that
+/// is someone's work, and a second agent there is what claims prevent. One
+/// with no open session — a start that failed before its agent came up, or
+/// a person's start whose session was closed — is used again.
+fn automation_reusable(
+    ws: &Workspace,
+    work: &[(okena_core::tasks::Task, String)],
+    project_ids: &[String],
+) -> Result<Vec<ReusableWorktree>, String> {
+    let mut reusable = Vec::new();
+    for (task, branch) in work {
+        for id in project_ids {
+            let Some(found) = ws.data.projects.iter().find(|p| {
+                p.worktree_info
+                    .as_ref()
+                    .is_some_and(|w| &w.parent_project_id == id && &w.branch_name == branch)
+            }) else {
+                continue;
+            };
+            // Its directory gone: nothing to reuse, and the create says why.
+            if !std::path::Path::new(&found.path).is_dir() {
+                continue;
+            }
+            let at = Workspace::physical_path_identity(std::path::Path::new(&found.path));
+            if let Some(busy) = ws.data.projects.iter().find(|s| {
+                s.id != found.id
+                    && s.is_any_agent_session()
+                    && !s.is_closed()
+                    && Workspace::physical_path_identity(std::path::Path::new(&s.path)) == at
+            }) {
+                return Err(format!(
+                    "its worktree {} on `{branch}` has session `{}` open in it",
+                    found.path, busy.name
+                ));
+            }
+            reusable.push(ReusableWorktree {
+                task_key: task.display_key.clone(),
+                repo_id: id.clone(),
+                worktree_id: found.id.clone(),
+                path: found.path.clone(),
+            });
+        }
+    }
+    Ok(reusable)
 }
 
 /// Settle a start an agent makes before it creates anything, and find the

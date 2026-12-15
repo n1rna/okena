@@ -317,7 +317,12 @@ of a task:
   repository (it starts on the one the project's change or agents live in,
   else the machine's first; a click cycles through the machine's
   repositories and "by team", which uses `intake.projects`), workers,
-  goal (merged or reviewed), agent and model — and starts it there. **Open
+  goal (merged or reviewed), agent and model — and starts it there. The
+  agent starts on this machine's default agent (Settings › Harness); with
+  none set it reads **Pick an agent** and the run does not start until one
+  is picked (a click cycles through the default and every agent okena
+  knows). The card names the run's **lead**, the session its workers are
+  nested under. **Open
   the project studio** opens the
   [project studio](agent-studio.md#project-studio). A machine whose okena
   predates project runs is named, with a note to update it.

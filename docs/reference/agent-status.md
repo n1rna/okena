@@ -165,7 +165,8 @@ terminal, state and session panel. A session's group is everything
 
 1. the session that started it, or that it was started beside
    (`ProjectData::started_by`: set by `okena_start_work`, the orchestrator's
-   `okena_start_session`, **New agent on this …**, or
+   `okena_start_session`, a [project run](automations.md#project-runs) for
+   every agent it starts (under the run's lead), **New agent on this …**, or
    `okena project nest <session> <parent>`);
 2. the agent on its task's parent task;
 3. the earliest session (workspace order) on the **same task**;

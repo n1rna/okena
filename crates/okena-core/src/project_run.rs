@@ -398,9 +398,16 @@ pub struct ProjectRun {
     #[serde(default)]
     pub qa: QaState,
     /// The session every agent of the run is nested under (`started_by`):
-    /// the first it started that is still open.
+    /// the run's own lead (see [`ProjectRun::lead_opened`]). A run from
+    /// before leads used the first worker it started that was still open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// The run opened its own lead session, an orchestrator scoped to this
+    /// run in the repository's main checkout. Stays set once it was opened:
+    /// a lead a person closed is not opened again, and the run goes on
+    /// without one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lead_opened: bool,
     /// The repository's project on the daemon, and its path.
     #[serde(default)]
     pub repo_id: String,
@@ -435,6 +442,7 @@ impl ProjectRun {
             notes: Vec::new(),
             qa: QaState::default(),
             lead: None,
+            lead_opened: false,
             repo_id: String::new(),
             repo_path: String::new(),
             host: String::new(),
@@ -545,6 +553,12 @@ pub fn shown(runs: Vec<ProjectRun>) -> Option<ProjectRun> {
         Some(i) => runs.into_iter().nth(i),
         None => runs.into_iter().max_by_key(|r| r.updated_at),
     }
+}
+
+/// The `AgentPurpose::Automation` job a run's lead session carries:
+/// `project-run:<run id>`.
+pub fn lead_job(run_id: &str) -> String {
+    format!("project-run:{run_id}")
 }
 
 /// What a person does to a run.

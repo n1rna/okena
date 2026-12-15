@@ -432,6 +432,7 @@ an override of your own stays where you put it and simply stops applying.
 | `loop-not-done` | A loop answering an agent that reported done before the goal holds | `pr`, `number`, `url`, `goal`, `missing` |
 | `loop-stalled` | A loop nudging an agent idle with its goal unmet | `pr`, `number`, `url`, `goal`, `missing`, `minutes` |
 | `project-verify` | QA at the end of a [project run](automations.md#project-runs): the Verify ticket's agent tests the base branch with a test environment and the `okena_test_*` tools, files a fix ticket under the Verify ticket for each failure, and records a verdict. Sent within `task-start` as its note. `tickets` lists what the run built; `previous` is the last round's failures, else empty | `project`, `url`, `project_id`, `change`, `key`, `title`, `tickets`, `round`, `previous` |
+| `project-run-lead` | The lead of a [project run](automations.md#project-runs): an orchestrator scoped to one run, in the repository's main checkout. It watches the workers the run starts (all nested under it), answers and unblocks them with the orchestrator tools its mode allows, and keeps the person told; it starts no workers itself. Sent within `agent-session` as its goal. `tickets` lists every ticket with its phase; `mode_rule` is the orchestrator mode's rule | `project`, `url`, `change`, `machine`, `repo`, `goal`, `max_parallel`, `tickets`, `mode_rule` |
 | `machine-setup` | The agent that finishes setting up a machine okena [joined over SSH](remote.md) | `machine`, `destination`, `probe`, `repos` |
 | `orchestrator` | This machine's [orchestrator](automations.md#orchestrator), the one session that sees and steers the others. `mode` is `observe`, `nudge` or `act` and `mode_rule` says what it allows; `projects` here is every project on the machine that is not a worktree, one `- name: path` line each, not a block | `machine`, `mode`, `mode_rule`, `projects`, `summary`, `context` |
 
@@ -494,6 +495,8 @@ the partial it picks.
 | `project-run-notes` | Heading over the notes a person added to the run (`{list}`) |
 | `project-verify-previous` | The steps the last QA round failed at, for the next round (`{list}`) |
 | `project-verify-again` | What the QA agent is told when its round's fixes are done: `{fixes}`, `{round}`, `{key}` |
+| `project-run-lead-update` | What a project run's lead is told after a minute in which something happened (`{events}`, one line each) |
+| `project-run-lead-end` | What a project run's lead is told when the run is stopped, done or failed: write the person a summary (`{status}`) |
 | `orchestrator-wake` | What a session gets when the wake it set with `okena_wake_me` comes due ([orchestrator](automations.md#orchestrator)): `{reason}`, `{minutes}` since it was set |
 
 Some variables are still assembled by okena, because they are lists or

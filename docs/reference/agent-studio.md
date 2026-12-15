@@ -169,9 +169,11 @@ run](automations.md#project-runs), built by `okena_core::project_studio`.
 - **Opening it:** **Open the project studio** in the RUN section of a project
   in the Tasks view, or the network icon on a task's detail, which opens the
   studio of the task's project. The studio reads the machine the run is on.
-- **The run** is in the middle: status, progress, workers busy against the
-  cap, the goal, QA's round, the notes and the last events. Its buttons are
-  **Pause** / **Resume**, **Stop**, **−** / **+** workers and **Note**. A note
+- **The run** is in the middle: status, progress, its lead (the session its
+  workers are nested under, with what it is doing; a click shows it), workers
+  busy against the cap, the goal, QA's round, the notes and the last events.
+  Its buttons are **Pause** / **Resume**, **Lead** (while the lead is open),
+  **Stop**, **−** / **+** workers and **Note**. A note
   is typed in the box at the bottom and every worker started after it is
   told. The card opens the project in Linear. To its left is the repository
   the run works in, and under it the workers' checkouts as one
