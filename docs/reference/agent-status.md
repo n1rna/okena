@@ -202,6 +202,9 @@ to the same task (a link, not a work session: no worktrees, no ticket
 moved, and the ticket's [claim](automations.md#ticket-claims) is neither
 checked nor written), carrying the same change, named after the group's top session with
 its number in the group (`Search #2`), and nested under that top session.
+With no agent named, it runs the agent the session runs (else the group's
+top session's), and only then the default agent in Settings › Harness, so a
+machine with no default set still starts an agent and not a bare shell.
 It is briefed to work alongside the others when there is a change or a task,
 and starts bare otherwise. A daemon from before groups refuses it, and the
 panel says to update it.

@@ -3740,7 +3740,8 @@ pub enum ActionRequest {
     /// `{project_id, name, root, group}`.
     AgentStartInGroup {
         project_id: String,
-        /// Agent to launch. `None` uses `settings.harness.agent_command`.
+        /// Agent to launch. `None` runs the agent the session (else its
+        /// group's top session) runs, then `settings.harness.agent_command`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_command: Option<String>,
         /// What to tell it. Empty composes the default for the group's work.

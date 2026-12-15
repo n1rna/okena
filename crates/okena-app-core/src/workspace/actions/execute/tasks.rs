@@ -3778,6 +3778,10 @@ pub(super) fn start_in_group(
         .cloned()
         .collect();
 
+    // Nobody picked an agent: the one the group already runs, then the
+    // default. Without this a machine with no default agent set would open
+    // a bare shell.
+    let agent_command = agent_command.or_else(|| group_agent(ws, &umbrella, &source));
     let result = start_custom_session(
         ws,
         window_id,
@@ -3820,6 +3824,20 @@ pub(super) fn start_in_group(
         map.insert("group".into(), serde_json::Value::String(umbrella));
     }
     ActionResult::Ok(Some(reply))
+}
+
+/// The agent a new member of a group runs when none was picked: the one
+/// `source` runs, else the group's top session's. `None` leaves it to
+/// `settings.harness.agent_command`.
+pub(super) fn group_agent(
+    ws: &Workspace,
+    umbrella: &str,
+    source: &okena_workspace::state::ProjectData,
+) -> Option<String> {
+    source
+        .agent_command()
+        .or_else(|| ws.project(umbrella).and_then(|p| p.agent_command()))
+        .map(str::to_string)
 }
 
 /// What another agent on a group's work is told when nobody typed anything:

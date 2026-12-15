@@ -407,6 +407,7 @@ pub(crate) fn elsewhere_facts(ws: &Workspace, session: &str) -> Result<Value, St
         "design_dir": wf::design_dir(change.as_deref()),
         "title": p.name,
         "tasks": p.linked_tasks().map(|t| t.display_key.clone()).collect::<Vec<_>>(),
+        "agent_command": p.agent_command(),
     }))
 }
 
@@ -935,6 +936,10 @@ async fn create(
             render,
         )?;
         let goal = ctx.brief(&vars);
+        let agent_command = relay_agent(
+            relay.agent_command.as_deref(),
+            ctx.settings.lock().harness.agent_command.as_deref(),
+        )?;
         let started = ctx
             .action(A::AgentStartSession {
                 goal,
@@ -942,7 +947,7 @@ async fn create(
                 name: format!("{} (wireframe)", relay.title),
                 root: local_path,
                 project_ids: vec![local_id],
-                agent_command: None,
+                agent_command: Some(agent_command),
                 model: None,
                 task_draft: None,
                 task: None,
@@ -1096,6 +1101,21 @@ async fn create(
 }
 
 /// The repository a relay is for.
+/// The agent that draws a relayed wireframe: the waiting session's, else
+/// this machine's default. Neither is refused, so it never opens a bare
+/// shell that draws nothing.
+fn relay_agent(session: Option<&str>, default: Option<&str>) -> Result<String, String> {
+    [session, default]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|c| !c.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            "no agent to draw it with: the session names none and no default agent is set here (Settings › Harness)".into()
+        })
+}
+
 fn relay_repo(relay: &RelayRequest) -> String {
     relay.repo.clone()
 }
@@ -1158,6 +1178,15 @@ mod tests {
         let out = okena_knowledge::prompts::fragment(name, &[], vars);
         assert!(out.is_complete(), "{name}: {:?}", out.unknown);
         out.text
+    }
+
+    #[test]
+    fn a_relayed_wireframe_is_drawn_by_the_sessions_agent_never_a_bare_shell() {
+        assert_eq!(relay_agent(Some("claude"), Some("codex")).unwrap(), "claude");
+        assert_eq!(relay_agent(None, Some("codex")).unwrap(), "codex");
+        assert_eq!(relay_agent(Some("  "), Some("codex")).unwrap(), "codex");
+        assert!(relay_agent(None, None).is_err());
+        assert!(relay_agent(None, Some("")).is_err());
     }
 
     #[test]

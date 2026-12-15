@@ -262,6 +262,10 @@ pub struct RelayRequest {
     /// own clone of it.
     #[serde(default)]
     pub repo: String,
+    /// The agent the waiting session runs (e.g. `claude`): the one that
+    /// draws here, so it is the same agent whatever this machine's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_command: Option<String>,
 }
 
 /// Where a wireframe's screens go in a checkout: the change's `design/`

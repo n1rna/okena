@@ -120,17 +120,19 @@ OpenPencil is a desktop app, so a session on a devbox cannot draw with it.
    daemon records the wireframe there with `made_on` and the session's
    `branch`, tells its agent to wait, and answers with the branch, the
    repository (`github.com/owner/name` from `origin`), the change, the design
-   folder and the tickets.
+   folder, the tickets and the agent the session runs.
 2. The desktop sends `WireframeCreate { relay }` to its own daemon. That daemon
    finds its clone of the repository by its `origin` and starts a session
-   there with the `wireframe-create` brief. The `wireframe-relay` partial has
+   there with the `wireframe-create` brief, running the devbox session's
+   agent (else this machine's default agent). The `wireframe-relay` partial has
    the session check out the branch, draw, commit the screens and push. The
    local wireframe points back with `relay`.
 3. The person reviews the local wireframe. When it is approved, the desktop
    also approves the devbox one, and its agent is told to pull the branch
    (`wireframe-pull`).
 
-With no clone of the repository on the desktop, step 2 refuses with a
+With no clone of the repository on the desktop, or no agent to run (the
+session names none and no default agent is set here), step 2 refuses with a
 message. The devbox's wireframe can also be approved directly from its card,
 which carries Approve while `made_on` is set.
 

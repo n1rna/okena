@@ -261,6 +261,7 @@ fn relay(
                     .unwrap_or_default(),
                 machine: text("machine").unwrap_or_else(|| "the devbox".into()),
                 repo: text("repo").ok_or("the session's repository has no origin to match")?,
+                agent_command: text("agent_command"),
             };
             post(
                 local,
