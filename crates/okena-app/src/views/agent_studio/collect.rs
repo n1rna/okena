@@ -484,6 +484,25 @@ pub(super) fn collect_project(
             },
         );
     }
+    // The run's lead: shown on the hub, not as a chain of its own.
+    if let Some(lead) = run.and_then(|r| r.lead.clone())
+        && !sessions.contains_key(&lead)
+        && let Some(id) = client_id(&lead)
+        && let Some(info) = AgentSessionInfo::collect(ws, terminals, &id)
+    {
+        sessions.insert(
+            lead,
+            SessionFacts {
+                project_id: id,
+                name: info.name.clone(),
+                activity: Some(activity_of(&info)),
+                closed: info.closed(),
+                status: info.status.clone(),
+                question: info.question.clone(),
+                ..Default::default()
+            },
+        );
+    }
     let repo_project = run
         .filter(|r| !r.repo_id.is_empty())
         .and_then(|r| client_id(&r.repo_id));
