@@ -1500,11 +1500,7 @@ fn automation_reusable(
     let mut reusable = Vec::new();
     for (task, branch) in work {
         for id in project_ids {
-            let Some(found) = ws.data.projects.iter().find(|p| {
-                p.worktree_info
-                    .as_ref()
-                    .is_some_and(|w| &w.parent_project_id == id && &w.branch_name == branch)
-            }) else {
+            let Some(found) = worktree_on_branch(ws, id, branch) else {
                 continue;
             };
             // Its directory gone: nothing to reuse, and the create says why.
@@ -1602,10 +1598,8 @@ fn check_sub_agent_start(
             }) else {
                 continue;
             };
-            let its_worktree = taken
-                .worktree_info
-                .as_ref()
-                .is_some_and(|w| &w.parent_project_id == id && &w.branch_name == branch);
+            let its_worktree =
+                worktree_on_branch(ws, id, branch).is_some_and(|found| found.id == taken.id);
             if !its_worktree {
                 return Err(format!(
                     "{}'s worktree in `{}` would go at {path}, which project `{}` already uses",
@@ -1621,6 +1615,29 @@ fn check_sub_agent_start(
         }
     }
     Ok(reusable)
+}
+
+/// Okena's worktree of repository `repo_id` that has `branch` checked out,
+/// asked of git: the branch a worktree is on is never stored
+/// (`WorktreeMetadata::branch_name` is deprecated and always empty once
+/// loaded), and it is the checkout git refuses to make a second time.
+fn worktree_on_branch<'a>(
+    ws: &'a Workspace,
+    repo_id: &str,
+    branch: &str,
+) -> Option<&'a crate::workspace::state::ProjectData> {
+    let repo = ws.project(repo_id)?;
+    let (checkout, _) = okena_git::repository::list_linked_git_worktrees(std::path::Path::new(&repo.path))
+        .into_iter()
+        .find(|(_, on)| on == branch)?;
+    let at = Workspace::physical_path_identity(std::path::Path::new(&checkout));
+    ws.data.projects.iter().find(|p| {
+        p.worktree_info.as_ref().is_some_and(|w| {
+            let root = if w.worktree_path.is_empty() { &p.path } else { &w.worktree_path };
+            w.parent_project_id == repo_id
+                && Workspace::physical_path_identity(std::path::Path::new(root)) == at
+        })
+    })
 }
 
 /// Refuse a start on a task a session on this machine already works on,

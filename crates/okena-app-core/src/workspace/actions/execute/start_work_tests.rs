@@ -951,6 +951,13 @@ fn an_automation_works_in_the_worktree_an_earlier_start_left() {
     let first = ok(automation_start_worktree_only(&mut f, "QBL-1"));
     let path = first["created"][0]["path"].as_str().unwrap().to_string();
     assert!(first["agent_session"].is_null());
+    // Okena restarted since: the branch a worktree is on is not saved, so it
+    // is known only to git (a retry once matched on it and never found one).
+    for p in &mut f.ws.data.projects {
+        if let Some(w) = p.worktree_info.as_mut() {
+            w.branch_name.clear();
+        }
+    }
 
     // The retry used to fail: git checks a branch out once.
     let again = ok(automation_start(&mut f, "QBL-1", Some("claude")));
