@@ -1646,6 +1646,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::TaskGetMany { .. }
         | ActionRequest::TaskGroupList { .. }
         | ActionRequest::TaskGroupDetail { .. }
+        | ActionRequest::TaskMemberGroups { .. }
         | ActionRequest::SpecChangeLocate { .. }) => passthrough,
         ActionRequest::TasksAuthStatus => ActionRequest::TasksAuthStatus,
         ActionRequest::TasksConnectApiKey {

@@ -3859,6 +3859,16 @@ pub enum ActionRequest {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         screen: String,
     },
+    /// Open groups the authenticated user leads or is a member of — Linear
+    /// projects — whether or not any of their tasks are assigned to them,
+    /// narrowed by the space's `scope` like `TasksList`. Answered as
+    /// `{provider, groups: [MemberGroup]}`, started first, then the most
+    /// recently updated. A provider with no such notion answers no groups.
+    TaskMemberGroups {
+        provider: String,
+        #[serde(default)]
+        scope: crate::tasks::TaskScope,
+    },
 }
 
 impl ActionRequest {
