@@ -277,6 +277,28 @@ how those agents link the session they were started for.
 
 ### A Linear project in the Tasks view
 
+The list heads a project when a task of yours is in it, and also when you
+lead it or are one of its members, whether or not any of its issues are
+assigned to you. Those projects are read beside your tasks on every refresh
+(`TaskMemberGroups`, one Linear `projects` query filtered on
+`lead.isMe` or `members.some.isMe`, completed and cancelled ones left out)
+and carry a **Lead** or **Member** chip; a project with only your tasks has
+none. One with none of your tasks gets an empty heading under **Tasks**
+(not repeated when it is already headed under Active), after the projects
+that hold tasks and before "No project": started first, then planned,
+backlog and paused, most recently updated first inside each
+(`sort_member_groups`). The heading selects, specs and runs the project
+like any other, and **Mine** / **Everyone's** loads its open issues.
+
+The space's scope narrows them on the daemon and the filter bar in the view
+(`group_selection_admits`): a project passes a selection on projects by its
+id, one on teams by its teams, and the search by its name. A selection of
+labels, statuses, milestones or iterations hides them, since those describe
+tasks and an empty project has none to match. A provider without the notion
+(Azure DevOps) answers no projects (`TaskProvider::list_member_groups`
+defaults to empty); a daemon that predates `TaskMemberGroups` leaves the list
+as only the projects your tasks bring.
+
 Selecting a project's heading shows the project in the detail pane, in place
 of a task:
 

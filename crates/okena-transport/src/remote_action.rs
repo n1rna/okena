@@ -222,7 +222,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::TaskComment { .. }
         | ActionRequest::TaskGetMany { .. }
         | ActionRequest::TaskGroupList { .. }
-        | ActionRequest::TaskGroupDetail { .. } => ActionClientKind::Search,
+        | ActionRequest::TaskGroupDetail { .. }
+        | ActionRequest::TaskMemberGroups { .. } => ActionClientKind::Search,
         _ => ActionClientKind::Fast,
     }
 }

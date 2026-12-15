@@ -530,6 +530,30 @@ pub(super) fn list(provider: String, scope: &okena_core::tasks::TaskScope) -> Ac
     }
 }
 
+/// Open groups the user leads or belongs to, inside the space's scope,
+/// started first and then the most recently updated. One provider request;
+/// a provider with no such notion answers none.
+pub(super) fn member_groups(provider: String, scope: &okena_core::tasks::TaskScope) -> ActionResult {
+    let p = match resolve(&provider) {
+        Ok(p) => p,
+        Err(e) => return ActionResult::Err(e),
+    };
+    match p.list_member_groups() {
+        Ok(groups) => {
+            let mut groups: Vec<_> = groups.into_iter().filter(|g| scope.admits_group(g)).collect();
+            okena_core::tasks::sort_member_groups(&mut groups);
+            match serde_json::to_value(groups) {
+                Ok(v) => ActionResult::Ok(Some(serde_json::json!({
+                    "provider": provider,
+                    "groups": v,
+                }))),
+                Err(e) => ActionResult::Err(format!("could not serialize groups: {e}")),
+            }
+        }
+        Err(e) => ActionResult::Err(describe(e)),
+    }
+}
+
 /// The shell an agent session (or agent worktree) should run.
 ///
 /// `None` when no agent command is configured — starting work then just creates

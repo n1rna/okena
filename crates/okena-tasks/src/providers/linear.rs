@@ -13,8 +13,8 @@ use crate::provider::{
     task_branch_name,
 };
 use okena_core::tasks::{
-    GroupAxis, GroupMilestone, Task, TaskBlocker, TaskComment, TaskGroup, TaskGroupDetail, TaskId, TaskKind,
-    TaskState,
+    GroupAxis, GroupMilestone, GroupRole, GroupStage, MemberGroup, Task, TaskBlocker, TaskComment, TaskGroup,
+    TaskGroupDetail, TaskId, TaskKind, TaskState,
 };
 use okena_transport::http::{self, HttpError, HttpRequest};
 use std::time::Duration;
@@ -76,6 +76,40 @@ query AssignedIssues($first: Int!) {
 "#,
     issue_fields!()
 );
+
+/// Open projects the viewer leads or is a member of, most recently updated
+/// first, whether or not any of their issues are assigned to the viewer.
+///
+/// One request. Fields at one level of a Linear filter are ANDed and `or`
+/// takes a list, so this reads "not completed, not cancelled, and (led by me
+/// or with me among its members)". `lead.isMe` tells the two roles apart.
+const QUERY_MEMBER_PROJECTS: &str = r#"
+query MemberProjects($first: Int!) {
+  projects(
+    first: $first
+    orderBy: updatedAt
+    filter: {
+      completedAt: { null: true }
+      canceledAt: { null: true }
+      or: [
+        { lead: { isMe: { eq: true } } }
+        { members: { some: { isMe: { eq: true } } } }
+      ]
+    }
+  ) {
+    nodes {
+      id
+      name
+      url
+      progress
+      updatedAt
+      status { name type }
+      lead { isMe }
+      teams(first: 20) { nodes { id key name } }
+    }
+  }
+}
+"#;
 
 /// Teams the authenticated user belongs to, for choosing where a new issue
 /// goes. Linear scopes issues to a team and requires one on create.
@@ -539,10 +573,10 @@ impl LinearProvider {
             .json(&serde_json::json!({ "query": query, "variables": variables }))
             .label(label)
             .timeout(TIMEOUT);
-        // Only the queue poll is floored. The floor refuses rather than waits,
+        // Only the queue poll (and the projects read beside it) is floored. The floor refuses rather than waits,
         // so on anything else it would fail an agent's second comment or
         // second sub-task in a row.
-        if label == "linear.assigned" {
+        if label == "linear.assigned" || label == "linear.member_projects" {
             req = req.min_interval(MIN_INTERVAL);
         }
         let req = Self::authorize(req, cred);
@@ -814,6 +848,64 @@ fn cycle_group(cycle: Option<&serde_json::Value>) -> Option<TaskGroup> {
     ))
 }
 
+/// A Linear project status type as a [`GroupStage`]. `None` for the two
+/// closed types, which are never listed.
+fn project_stage(type_: &str) -> Option<GroupStage> {
+    Some(match type_ {
+        "started" => GroupStage::Started,
+        "planned" => GroupStage::Planned,
+        "backlog" => GroupStage::Backlog,
+        "paused" => GroupStage::Paused,
+        "completed" | "canceled" => return None,
+        _ => GroupStage::Other,
+    })
+}
+
+/// A `projects` node from [`QUERY_MEMBER_PROJECTS`] as a [`MemberGroup`].
+/// The group is parsed the way an issue's project is, so a heading drawn
+/// from either reads the same. A closed project is dropped even if the
+/// server let one through.
+fn parse_member_project(node: &serde_json::Value) -> Option<MemberGroup> {
+    let group = parse_groups(&serde_json::json!({ "project": node }))
+        .into_iter()
+        .find(|g| g.axis == GroupAxis::Project)?;
+    let stage = match node
+        .get("status")
+        .and_then(|s| s.get("type"))
+        .and_then(|t| t.as_str())
+    {
+        Some(type_) => project_stage(type_)?,
+        None => GroupStage::Other,
+    };
+    let lead = node
+        .get("lead")
+        .and_then(|l| l.get("isMe"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let teams = node
+        .get("teams")
+        .and_then(|t| t.get("nodes"))
+        .and_then(|n| n.as_array())
+        .map(|nodes| {
+            nodes
+                .iter()
+                .filter_map(|team| parse_groups(&serde_json::json!({ "team": team })).into_iter().next())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(MemberGroup {
+        group,
+        role: if lead { GroupRole::Lead } else { GroupRole::Member },
+        stage,
+        updated_at: node
+            .get("updatedAt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        teams,
+    })
+}
+
 /// A `project` node as [`TaskGroupDetail`]. The group itself is parsed the
 /// way an issue's project is, so the heading and the detail never disagree
 /// about the name, status or progress.
@@ -994,6 +1086,23 @@ impl TaskProvider for LinearProvider {
             );
         }
         Ok(tasks)
+    }
+
+    fn list_member_groups(&self) -> Result<Vec<MemberGroup>, TaskError> {
+        let data = self.graphql(
+            "linear.member_projects",
+            QUERY_MEMBER_PROJECTS,
+            serde_json::json!({ "first": PAGE_SIZE }),
+        )?;
+        let nodes = data
+            .get("projects")
+            .and_then(|p| p.get("nodes"))
+            .and_then(|n| n.as_array())
+            .ok_or_else(|| TaskError::Protocol {
+                provider: PROVIDER_ID,
+                message: "response had no `projects.nodes`".into(),
+            })?;
+        Ok(nodes.iter().filter_map(parse_member_project).collect())
     }
 
     fn list_containers(&self) -> Result<Vec<TaskContainer>, TaskError> {
@@ -2012,6 +2121,19 @@ mod mock_tests {
                 "CreateIssue" => {
                     json!({ "data": { "issueCreate": { "success": true, "issue": issue_node() } } })
                 }
+                "MemberProjects" => json!({ "data": { "projects": { "nodes": [
+                    { "id": "p-lead", "name": "Export", "url": "https://linear.app/acme/project/export",
+                      "progress": 0.25, "updatedAt": "2026-12-01T10:00:00.000Z",
+                      "status": { "name": "In Progress", "type": "started" },
+                      "lead": { "isMe": true },
+                      "teams": { "nodes": [{ "id": "t-eng", "key": "ENG", "name": "Engineering" }] } },
+                    { "id": "p-member", "name": "Billing", "updatedAt": "2026-12-05T10:00:00.000Z",
+                      "status": { "name": "Planned", "type": "planned" },
+                      "lead": { "isMe": false }, "teams": { "nodes": [] } },
+                    { "id": "p-done", "name": "Old", "status": { "name": "Done", "type": "completed" },
+                      "lead": null },
+                    { "id": "p-blank", "name": "  " },
+                ] } } }),
                 other => panic!("unexpected operation `{other}`"),
             })
         })
@@ -2167,6 +2289,50 @@ mod mock_tests {
         assert_eq!(log.len(), 1, "{log:?}");
         assert_eq!(log[0].0, "ProjectDetail");
         assert_eq!(log[0].1["id"], json!("p1"));
+    }
+
+    #[test]
+    fn projects_you_lead_or_belong_to_are_read_in_one_request() {
+        let _net = NET.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = Sent::default();
+        let _mock = linear_api(sent.clone());
+
+        let groups = provider().list_member_groups().expect("reads");
+        let log = sent.lock().map(|s| s.clone()).unwrap_or_default();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(log[0].0, "MemberProjects");
+        assert_eq!(log[0].1["first"], json!(PAGE_SIZE));
+
+        // The closed one and the nameless one are dropped.
+        let ids: Vec<&str> = groups.iter().map(|g| g.group.id.as_str()).collect();
+        assert_eq!(ids, ["p-lead", "p-member"]);
+
+        let lead = &groups[0];
+        assert_eq!(lead.role, GroupRole::Lead);
+        assert_eq!(lead.stage, GroupStage::Started);
+        assert_eq!(lead.group.axis, GroupAxis::Project);
+        assert_eq!(lead.group.status.as_deref(), Some("In Progress"));
+        assert_eq!(lead.group.progress, Some(25));
+        assert_eq!(lead.updated_at, "2026-12-01T10:00:00.000Z");
+        assert_eq!(lead.teams, [TaskGroup::new(GroupAxis::Team, "t-eng", "Engineering")]);
+
+        let member = &groups[1];
+        assert_eq!(member.role, GroupRole::Member);
+        assert_eq!(member.stage, GroupStage::Planned);
+        assert!(member.teams.is_empty());
+    }
+
+    #[test]
+    fn the_member_projects_query_asks_for_lead_or_member_and_open_only() {
+        for needle in [
+            "lead: { isMe: { eq: true } }",
+            "members: { some: { isMe: { eq: true } } }",
+            "completedAt: { null: true }",
+            "canceledAt: { null: true }",
+            "lead { isMe }",
+        ] {
+            assert!(QUERY_MEMBER_PROJECTS.contains(needle), "missing `{needle}`");
+        }
     }
 
     #[test]
