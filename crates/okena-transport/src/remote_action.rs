@@ -100,6 +100,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         }
         // The setup checklist waits on `gh auth status`, which asks GitHub.
         ActionRequest::MachineSetupStatus => ActionClientKind::LongMutation,
+        // Asks the other machine over the network, up to 15 s per try.
+        ActionRequest::MachinePairCode { .. } => ActionClientKind::LongMutation,
         // Each secret file is a call to 1Password, up to 15 s.
         ActionRequest::WorktreeSetupSyncSecrets { .. } => ActionClientKind::LongMutation,
         // Applying a setup file waits for its clones (the daemon stops

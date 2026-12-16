@@ -1,19 +1,77 @@
 use crate::auth::{PairError, TOKEN_TTL_SECS};
 use crate::routes::{AppState, PeerInfo};
-use crate::types::{PairRequest, PairResponse};
+use crate::types::{LinkedMachine, PairRequest, PairResponse};
 use axum::Json;
-use axum::extract::{ConnectInfo, Extension, State};
+use axum::extract::{ConnectInfo, Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use std::net::SocketAddr;
 
+/// `?linked=1` on `POST /v1/pair`. A query parameter, not a body field:
+/// older daemons reject unknown body fields but ignore unknown parameters.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct PairQuery {
+    #[serde(default)]
+    linked: Option<String>,
+}
+
+impl PairQuery {
+    fn linked(&self) -> bool {
+        matches!(self.linked.as_deref(), Some("1" | "true" | "yes"))
+    }
+}
+
+/// How long the pairing waits for each linked machine's code.
+const LINKED_CODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// A pairing code from every machine a device can reach that this daemon has
+/// a token for. Machines that do not answer in time are left out.
+async fn linked_machines() -> Vec<LinkedMachine> {
+    let connections =
+        tokio::task::spawn_blocking(|| okena_workspace::settings::load_settings().remote_connections)
+            .await
+            .unwrap_or_default();
+    let wanted: Vec<_> = connections
+        .into_iter()
+        .filter(|c| c.saved_token.as_deref().is_some_and(|t| !t.is_empty()))
+        .filter(|c| okena_transport::pair_code::shareable_address(c).is_some())
+        .collect();
+    let asks = wanted.iter().map(|config| async move {
+        match okena_transport::pair_code::request_code(config, LINKED_CODE_TIMEOUT).await {
+            Ok(code) => Some(LinkedMachine {
+                name: config.name.clone(),
+                host: config.host.clone(),
+                port: config.port,
+                code: code.code,
+                expires_in: code.expires_in,
+                fingerprint: code.fingerprint,
+            }),
+            Err(e) => {
+                log::info!("Pairing: no code from {} for the new device: {e}", config.name);
+                None
+            }
+        }
+    });
+    futures::future::join_all(asks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 pub async fn post_pair(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(query): Query<PairQuery>,
     Json(req): Json<PairRequest>,
 ) -> impl IntoResponse {
     match state.auth_store.try_pair(&req.code, addr.ip()) {
         Ok(token) => {
+            let machines = if query.linked() {
+                linked_machines().await
+            } else {
+                Vec::new()
+            };
             #[allow(
                 clippy::unwrap_used,
                 reason = "PairResponse is an internal type — serialization is infallible"
@@ -21,6 +79,7 @@ pub async fn post_pair(
             let body = serde_json::to_value(PairResponse {
                 token,
                 expires_in: TOKEN_TTL_SECS,
+                machines,
             })
             .unwrap();
             (StatusCode::OK, Json(body)).into_response()
@@ -46,14 +105,11 @@ pub async fn post_pair(
     }
 }
 
-pub async fn post_pair_code(
-    Extension(peer): Extension<PeerInfo>,
-    State(state): State<AppState>,
-) -> impl IntoResponse {
-    if !peer.is_local_trusted() {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-
+/// A fresh pairing code. Behind the auth middleware, so the caller is this
+/// machine's own user or holds a token: a paired device or a daemon that
+/// joined this machine may pair another device, which gives it nothing it
+/// does not have already (a token opens terminals here).
+pub async fn post_pair_code(State(state): State<AppState>) -> impl IntoResponse {
     let code = state.auth_store.generate_fresh_code();
     Json(serde_json::json!({
         "code": code,

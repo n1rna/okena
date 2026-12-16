@@ -183,6 +183,35 @@ pub fn cli_rm(name: &str) -> i32 {
     }
 }
 
+/// `okena pair --machine <name>`: a pairing code from a machine this one is
+/// connected to, asked for by the local daemon with the token it saved.
+pub fn cli_pair_code(name: &str, json: bool) -> i32 {
+    let reply = match action(&ActionRequest::MachinePairCode {
+        name: name.to_string(),
+    }) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    if json {
+        println!("{reply}");
+        return 0;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&reply) else {
+        return fail(format!("unexpected answer: {reply}"));
+    };
+    let Some(code) = v.get("code").and_then(|c| c.as_str()) else {
+        return fail(format!("unexpected answer: {reply}"));
+    };
+    println!("{code}");
+    let machine = v.get("machine").and_then(|m| m.as_str()).unwrap_or(name);
+    let expires = v.get("expires_in").and_then(|e| e.as_u64()).unwrap_or(60);
+    match v.get("address").and_then(|a| a.as_str()) {
+        Some(address) => eprintln!("For {machine} at {address}; expires in {expires}s."),
+        None => eprintln!("For {machine}; expires in {expires}s."),
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

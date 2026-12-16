@@ -613,7 +613,7 @@ impl ConnectionManager {
 
         let (event_tx, event_rx) = async_channel::bounded::<ConnectionEvent>(256);
 
-        let client = RemoteClient::new(
+        let mut client = RemoteClient::new(
             config,
             self.runtime.clone(),
             handler.clone(),
@@ -623,6 +623,9 @@ impl ConnectionManager {
         // names what is on screen (`set_streamed_terminals`), instead of
         // downloading every terminal's output on connect.
         client.set_streamed_terminals(Some(Vec::new()));
+        // One pairing code pairs the phone with every machine the server is
+        // connected to: the reply lists them, each with a code of its own.
+        client.set_pair_linked(true);
         // Coalesce state fetches, hold them in the background, and skip the
         // settings, which the app does not use.
         client.set_state_sync(StateSyncPolicy {
@@ -835,6 +838,15 @@ impl ConnectionManager {
     }
 
     /// Get the pinned server certificate fingerprint for a connection.
+    /// The machines the last pairing on `conn_id` listed (each once).
+    pub fn take_linked_machines(&self, conn_id: &str) -> Vec<okena_core::api::LinkedMachine> {
+        let connections = self.connections.read();
+        connections
+            .get(conn_id)
+            .map(|conn| conn.client.read().take_linked_machines())
+            .unwrap_or_default()
+    }
+
     pub fn get_cert_fingerprint(&self, conn_id: &str) -> Option<String> {
         let connections = self.connections.read();
         connections

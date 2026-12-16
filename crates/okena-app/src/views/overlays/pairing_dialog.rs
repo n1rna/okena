@@ -4,7 +4,9 @@ use crate::ui::tokens::{ui_text, ui_text_md, ui_text_sm};
 use crate::views::components::{modal_backdrop, modal_content, modal_header};
 use gpui::prelude::*;
 use gpui::*;
-use okena_remote_server::local::DaemonEndpoint;
+use okena_core::api::ActionRequest;
+use okena_core::machines::{MachinePairCode, PairTarget};
+use okena_remote_server::local::{DaemonEndpoint, LocalPairCode};
 use okena_transport::client::tls::format_fingerprint;
 use std::time::Instant;
 
@@ -16,6 +18,26 @@ pub struct PairingDialog {
     remaining_secs: u64,
     expired: bool,
     error: Option<String>,
+    /// Machines this computer is connected to that a device can be paired
+    /// with through it; empty until the daemon answers.
+    targets: Vec<PairTarget>,
+    /// The machine the code is for: an index into `targets`, `None` for
+    /// this computer.
+    selected: Option<usize>,
+    /// Where a device reaches the selected machine, when it can.
+    address: Option<String>,
+    /// The selected machine's certificate pin, as this computer saved it.
+    machine_fingerprint: Option<String>,
+    expires_in: u64,
+    /// Bumped per request, so a slow answer for a machine no longer
+    /// selected is dropped.
+    request_seq: u64,
+}
+
+/// A code from either this computer's daemon or a machine it is connected to.
+enum CodeOutcome {
+    Local(LocalPairCode),
+    Machine(MachinePairCode),
 }
 
 pub enum PairingDialogEvent {
@@ -32,7 +54,8 @@ impl PairingDialog {
                 smol::Timer::after(std::time::Duration::from_secs(1)).await;
                 let should_continue = this.update(cx, |this, cx| {
                     if !this.code.is_empty() {
-                        this.remaining_secs = seconds_remaining(this.code_created_at);
+                        this.remaining_secs =
+                            seconds_remaining(this.code_created_at, this.expires_in);
                         if this.remaining_secs == 0 {
                             this.expired = true;
                         }
@@ -55,13 +78,66 @@ impl PairingDialog {
             remaining_secs: 0,
             expired: false,
             error: None,
+            targets: Vec::new(),
+            selected: None,
+            address: None,
+            machine_fingerprint: None,
+            expires_in: 60,
+            request_seq: 0,
         };
 
+        dialog.load_targets(cx);
+        let mut dialog = dialog;
         dialog.request_new_code(cx);
         dialog
     }
 
-    fn request_new_code(&self, cx: &mut Context<Self>) {
+    /// Ask the daemon which machines a device can be paired with through it.
+    fn load_targets(&self, cx: &mut Context<Self>) {
+        let Some(endpoint) = self.endpoint.clone() else {
+            return;
+        };
+        cx.spawn(async move |this: WeakEntity<PairingDialog>, cx| {
+            let targets = cx
+                .background_executor()
+                .spawn(async move {
+                    okena_remote_server::local::post_action(
+                        &endpoint,
+                        &ActionRequest::MachinePairTargets,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<Vec<PairTarget>>(v).ok())
+                    .unwrap_or_default()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.targets = targets;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn select(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
+        if self.selected == selected {
+            return;
+        }
+        if self.selected.is_none() {
+            // Leaving this computer: its code is not needed any more.
+            self.invalidate_code(cx);
+        }
+        self.selected = selected;
+        self.generate_new_code(cx);
+    }
+
+    fn request_new_code(&mut self, cx: &mut Context<Self>) {
+        self.request_seq += 1;
+        let seq = self.request_seq;
+        let machine = self
+            .selected
+            .and_then(|i| self.targets.get(i))
+            .map(|t| t.id.clone());
         let Some(endpoint) = self.endpoint.clone() else {
             cx.spawn(async move |this: WeakEntity<PairingDialog>, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -79,15 +155,46 @@ impl PairingDialog {
         cx.spawn(async move |this: WeakEntity<PairingDialog>, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move { okena_remote_server::local::request_pair_code(&endpoint) })
+                .spawn(async move {
+                    match machine {
+                        None => okena_remote_server::local::request_pair_code(&endpoint)
+                            .map(CodeOutcome::Local),
+                        Some(name) => okena_remote_server::local::post_action(
+                            &endpoint,
+                            &ActionRequest::MachinePairCode { name },
+                            std::time::Duration::from_secs(40),
+                        )
+                        .and_then(|v| {
+                            serde_json::from_value::<MachinePairCode>(v)
+                                .map_err(|e| format!("Unexpected answer: {e}"))
+                        })
+                        .map(CodeOutcome::Machine),
+                    }
+                })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
+                if this.request_seq != seq {
+                    return;
+                }
                 match outcome {
-                    Ok(code) => {
-                        this.code = code.code;
+                    Ok(outcome) => {
+                        let (code, expires_in) = match outcome {
+                            CodeOutcome::Local(code) => {
+                                this.address = None;
+                                this.machine_fingerprint = None;
+                                (code.code, code.expires_in)
+                            }
+                            CodeOutcome::Machine(code) => {
+                                this.address = code.address;
+                                this.machine_fingerprint = code.fingerprint;
+                                (code.code, code.expires_in)
+                            }
+                        };
+                        this.code = code;
                         this.code_created_at = Instant::now();
-                        this.remaining_secs = code.expires_in;
+                        this.expires_in = expires_in;
+                        this.remaining_secs = expires_in;
                         this.expired = false;
                         this.error = None;
                     }
@@ -104,7 +211,11 @@ impl PairingDialog {
         .detach();
     }
 
+    /// Drop this computer's code. A machine's code expires on its own.
     fn invalidate_code(&self, cx: &mut Context<Self>) {
+        if self.selected.is_some() {
+            return;
+        }
         let Some(endpoint) = self.endpoint.clone() else {
             return;
         };
@@ -124,6 +235,8 @@ impl PairingDialog {
         self.remaining_secs = 0;
         self.expired = false;
         self.error = None;
+        self.address = None;
+        self.machine_fingerprint = None;
     }
 
     fn close(&self, cx: &mut Context<Self>) {
@@ -138,8 +251,8 @@ impl PairingDialog {
     }
 }
 
-fn seconds_remaining(created_at: Instant) -> u64 {
-    60u64.saturating_sub(created_at.elapsed().as_secs())
+fn seconds_remaining(created_at: Instant, expires_in: u64) -> u64 {
+    expires_in.saturating_sub(created_at.elapsed().as_secs())
 }
 
 impl Render for PairingDialog {
@@ -159,8 +272,23 @@ impl Render for PairingDialog {
         let loading = code.is_empty() && error.is_none() && !expired;
         // TLS cert fingerprint, shown so the host can read it out for the client
         // to verify during pairing. `None` when the server runs without TLS.
-        let fingerprint =
-            crate::remote::tls::read_fingerprint(&crate::workspace::persistence::config_dir());
+        let fingerprint = match self.selected {
+            None => crate::remote::tls::read_fingerprint(
+                &crate::workspace::persistence::config_dir(),
+            ),
+            Some(_) => self.machine_fingerprint.clone(),
+        };
+        let selected = self.selected;
+        let targets = self.targets.clone();
+        let machine_note = selected.and_then(|i| targets.get(i)).map(|target| {
+            match &self.address {
+                Some(address) => format!("For {} at {address}", target.name),
+                None => format!(
+                    "For {}. It is reached through this computer, so a device needs its own way to it.",
+                    target.name
+                ),
+            }
+        });
 
         modal_backdrop("pairing-dialog-backdrop", &t)
             .track_focus(&focus_handle)
@@ -190,6 +318,51 @@ impl Render for PairingDialog {
                             .flex_col()
                             .items_center()
                             .gap(px(16.0))
+                            // Which machine the code is for.
+                            .when(!targets.is_empty(), |d| {
+                                let mut row = div().w_full().flex().flex_wrap().gap(px(6.0));
+                                let names = std::iter::once((None, "This computer".to_string()))
+                                    .chain(
+                                        targets
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, t)| (Some(i), t.name.clone())),
+                                    );
+                                for (index, name) in names {
+                                    let active = index == selected;
+                                    row = row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "pair-target-{}",
+                                                index.map_or(-1, |i| i as i64)
+                                            )))
+                                            .cursor_pointer()
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(rgb(if active { t.term_cyan } else { t.border }))
+                                            .bg(rgb(if active { t.bg_hover } else { t.bg_secondary }))
+                                            .text_size(ui_text_sm(cx))
+                                            .text_color(rgb(t.text_primary))
+                                            .hover(|s| s.bg(rgb(t.bg_hover)))
+                                            .child(name)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.select(index, cx);
+                                            })),
+                                    );
+                                }
+                                d.child(row)
+                            })
+                            .when_some(machine_note, |d, note| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .text_size(ui_text_sm(cx))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(note),
+                                )
+                            })
                             .when(loading, |d| {
                                 d.child(
                                     div()

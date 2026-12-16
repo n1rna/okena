@@ -224,3 +224,25 @@ mod tests {
         assert_eq!(v, serde_json::json!({"state": "down", "retry_in_secs": 4}));
     }
 }
+
+/// A machine a device can be paired with through a daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairTarget {
+    pub id: String,
+    pub name: String,
+    /// `host:port` another device can use, when there is one.
+    pub address: Option<String>,
+}
+
+/// A code from one machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachinePairCode {
+    pub machine: String,
+    pub code: String,
+    pub expires_in: u64,
+    pub address: Option<String>,
+    /// The certificate pin a daemon saved for the machine, for the device
+    /// to check against; none when it was reached without TLS.
+    pub fingerprint: Option<String>,
+}
+

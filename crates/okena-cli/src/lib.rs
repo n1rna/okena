@@ -227,7 +227,11 @@ fn dispatch(cli: Cli) -> i32 {
             AgentCmd::Report { agent } => agent::cli_report(&agent),
             AgentCmd::Show { terminal } => agent::cli_show(&terminal),
         },
-        Command::Pair => commands::cli_pair(),
+        Command::Pair { machine: None, .. } => commands::cli_pair(),
+        Command::Pair {
+            machine: Some(name),
+            json,
+        } => machine::cli_pair_code(&name, json),
         Command::Health { json, port } => commands::cli_health(json, port),
         Command::Machine { cmd } => match cmd {
             MachineCmd::Join {

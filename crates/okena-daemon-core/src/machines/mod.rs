@@ -25,6 +25,7 @@ pub mod setup_apply;
 pub mod ssh;
 pub mod tunnel;
 
+use okena_transport::pair_code;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -191,6 +192,17 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
             .map_err(|e| e.to_string())??;
             reconcile().await;
             Ok(serde_json::json!({ "removed": name }))
+        }
+        ActionRequest::MachinePairTargets => {
+            let list = pair_code::targets(&saved_connections().await);
+            serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        ActionRequest::MachinePairCode { name } => {
+            let connections = saved_connections().await;
+            let config = pair_code::find(&connections, &name)
+                .ok_or_else(|| format!("no saved connection is called {:?}", name.trim()))?;
+            let code = pair_code::request_code(config, pair_code::PAIR_CODE_TIMEOUT).await?;
+            serde_json::to_value(code).map_err(|e| e.to_string())
         }
         ActionRequest::MachineSetupStatus => setup::handle(&ctx.workspace, &ctx.settings).await,
         ActionRequest::MachineSetupApply { file, dry_run } => {

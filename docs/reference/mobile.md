@@ -326,6 +326,7 @@ emits — is mirrored in [`mobile/rn/src/native/okena.ts`](../../mobile/rn/src/n
 | Function | Sync/async | Description |
 |----------|------------|-------------|
 | `init_app()` / `connect()` / `pair()` / `disconnect()` / `connection_status()` | mixed | Connection lifecycle |
+| `take_linked_machines()` / `pair_machine()` | sync / async | Linked pairing: the machines the last pairing listed, and pairing with one by its code ([remote.md](remote.md#post-v1pair)) |
 | `get_visible_cells_packed(conn, term) → Vec<u8>` | sync | Packed grid buffer — the render hot path |
 | `get_visible_cells` / `get_cursor` / `get_scroll_info` / selection getters | sync | Render/selection reads |
 | `is_dirty(conn, term) → bool` / `take_dirty(conn, term) → bool` | sync | Changed since last frame (`take_dirty` clears the flag; the render loop uses it) |

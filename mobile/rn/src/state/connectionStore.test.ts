@@ -36,6 +36,8 @@ function stubNative(
     getCertFingerprint: () => undefined,
     canReportCertFingerprint: () => true,
     pair: () => Promise.resolve(),
+    takeLinkedMachines: () => [],
+    pairMachine: () => Promise.reject(new Error('unused')),
     disconnect: () => {},
     connectionStatus: () => ({ kind: 'disconnected' }),
     secondsSinceActivity: () => 0,
@@ -274,6 +276,53 @@ describe('connection lifecycle', () => {
         tls: true,
       }),
     ]);
+  });
+
+  it('pairs with and saves each machine the pairing listed, once', async () => {
+    let listed = [
+      { name: 'devbox', host: 'devbox.lan', port: 44100, code: '123456', fingerprint: 'fp-box' },
+    ];
+    const pairMachine = jest.fn(() =>
+      Promise.resolve({ token: 'box-token', obtainedAt: 1_700_000_000, fingerprint: 'fp-box', tls: true }),
+    );
+    const persistence = setup(
+      stubNative({
+        connectionStatus: () => ({ kind: 'connected' }),
+        getSavedToken: () => ({ token: 'tok' }),
+        getCertFingerprint: () => 'fp',
+        takeLinkedMachines: () => {
+          const out = listed;
+          listed = [];
+          return out;
+        },
+        pairMachine,
+      }),
+    );
+    const server = createSavedServer({ host: 'okena.lan', port: 19100, tls: true });
+    const store = useConnectionStore.getState();
+    store.addServer(server);
+    store.connectTo(server);
+
+    jest.advanceTimersByTime(FAST_POLL_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+    jest.advanceTimersByTime(SLOW_POLL_MS);
+    await Promise.resolve();
+
+    expect(pairMachine).toHaveBeenCalledTimes(1);
+    expect(pairMachine).toHaveBeenCalledWith('devbox.lan', 44100, '123456', 'fp-box');
+    expect(await persistedServers(persistence)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          host: 'devbox.lan',
+          port: 44100,
+          label: 'devbox',
+          token: 'box-token',
+          fingerprint: 'fp-box',
+          tls: true,
+        }),
+      ]),
+    );
   });
 
   it('records the TLS upgrade a pin implies for a server saved as plaintext', async () => {

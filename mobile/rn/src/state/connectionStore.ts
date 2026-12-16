@@ -63,6 +63,8 @@ export type ConnectionNative = Pick<
   | 'getCertFingerprint'
   | 'canReportCertFingerprint'
   | 'pair'
+  | 'takeLinkedMachines'
+  | 'pairMachine'
   | 'disconnect'
   | 'connectionStatus'
   | 'secondsSinceActivity'
@@ -233,6 +235,52 @@ function isAttempting(status: ConnectionStatus): boolean {
   return status.kind === 'connecting' || status.kind === 'reconnecting';
 }
 
+/**
+ * Pair with the machines the last pairing listed (one code pairs the phone
+ * with every machine the server is connected to) and save each as a server,
+ * or update the saved one at the same address. Each listed machine is taken
+ * once; one that fails is logged and left out.
+ */
+function pairLinkedMachines(
+  get: StoreApi<ConnectionState>['getState'],
+  set: StoreApi<ConnectionState>['setState'],
+): void {
+  const { connId } = get();
+  if (!connId) return;
+  const native = deps().native;
+  const listed = native.takeLinkedMachines(connId);
+  for (const machine of listed) {
+    native
+      .pairMachine(machine.host, machine.port, machine.code, machine.fingerprint)
+      .then((paired) => {
+        const server = createSavedServer({
+          host: machine.host,
+          port: machine.port,
+          label: machine.name,
+          token: paired.token,
+          tokenObtainedAt: paired.obtainedAt,
+          fingerprint: paired.fingerprint,
+          tls: paired.tls,
+        });
+        const servers = get().servers;
+        const known = servers.some((s) => savedServerEquals(s, server));
+        const next = known
+          ? servers.map((s) =>
+              savedServerEquals(s, server) ? { ...server, label: s.label ?? server.label } : s,
+            )
+          : [...servers, server];
+        set({ servers: next });
+        persistServers(next);
+      })
+      .catch((e: unknown) => {
+        console.warn(
+          `Pairing with ${machine.name} (${machine.host}:${machine.port}) failed:`,
+          e instanceof Error ? e.message : String(e),
+        );
+      });
+  }
+}
+
 /** Persist the active server list to storage. Fire-and-forget (Dart did the same). */
 function persistServers(servers: readonly SavedServer[]): void {
   void deps().persistence.setItem(SAVED_SERVERS_KEY, listToJson(servers));
@@ -351,7 +399,10 @@ function pollStatus(
     set({ hasConnected: true, connectingSince: null });
     startPolling(get, set, /* fast */ false);
   }
-  if (newStatus.kind === 'connected') persistCredentials(get, set);
+  if (newStatus.kind === 'connected') {
+    persistCredentials(get, set);
+    pairLinkedMachines(get, set);
+  }
 
   if (
     isAttempting(newStatus) &&

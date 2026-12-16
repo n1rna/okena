@@ -45,6 +45,7 @@ use std::collections::HashMap;
 use crate::client::manager::ConnectionManager;
 
 pub use types::{
+    LinkedMachineInfo, PairedServer,
     CellData, ConnectionStatus, CursorShape, CursorState, FolderInfo, FullscreenInfo, ProjectInfo,
     SavedToken, ScrollInfo, SelectionBounds, ServiceInfo, SpaceInfo, TerminalActivity, TrafficInfo,
 };
@@ -171,6 +172,48 @@ pub fn get_saved_token(conn_id: String) -> Option<SavedToken> {
 #[uniffi::export]
 pub fn get_cert_fingerprint(conn_id: String) -> Option<String> {
     ConnectionManager::get().get_cert_fingerprint(&conn_id)
+}
+
+/// The other machines the last pairing on `conn_id` listed, each with a
+/// pairing code of its own (each listed once). Pair with them through
+/// [`pair_machine`] and save them as servers.
+#[uniffi::export]
+pub fn take_linked_machines(conn_id: String) -> Vec<LinkedMachineInfo> {
+    ConnectionManager::get()
+        .take_linked_machines(&conn_id)
+        .into_iter()
+        .map(|m| LinkedMachineInfo {
+            name: m.name,
+            host: m.host,
+            port: m.port,
+            code: m.code,
+            fingerprint: m.fingerprint,
+        })
+        .collect()
+}
+
+/// Pair with a machine a linked pairing listed, using its code. The phone
+/// gets its own token and pins the certificate (the listed one when given).
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn pair_machine(
+    host: String,
+    port: u16,
+    code: String,
+    fingerprint: Option<String>,
+) -> Result<PairedServer, MobileFfiError> {
+    let paired = okena_transport::pair_code::pair_with_code(&host, port, &code, fingerprint)
+        .await
+        .map_err(|message| MobileFfiError::Action { message })?;
+    let obtained_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(PairedServer {
+        token: paired.token,
+        obtained_at,
+        fingerprint: paired.fingerprint,
+        tls: paired.tls,
+    })
 }
 
 /// Pair with the server using a pairing code. (Body is synchronous: it only

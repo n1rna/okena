@@ -45,7 +45,15 @@ pub enum Command {
     },
     // ── KEPT (reimplemented under clap) ──────────────────────────────────────
     /// Generate a pairing code for remote clients
-    Pair,
+    Pair {
+        /// Pair with a machine this one is connected to (its name or
+        /// connection id) instead: the code comes from that machine
+        #[arg(long)]
+        machine: Option<String>,
+        /// Output JSON instead of the default plain text
+        #[arg(long)]
+        json: bool,
+    },
     /// Server health check
     Health {
         /// Output JSON instead of the default plain text

@@ -1516,6 +1516,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_token_holder_off_host_gets_a_pairing_code_and_a_stranger_does_not() {
+        let store = Arc::new(AuthStore::with_secret(vec![7u8; 32]));
+        let token = paired_token(&store);
+        let mut router = test_router(store);
+
+        assert_eq!(
+            Call::post("/v1/pair-code")
+                .via_peer(OFF_HOST)
+                .status(&mut router)
+                .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            Call::post("/v1/pair-code")
+                .via_peer(OFF_HOST)
+                .with_token(&token)
+                .status(&mut router)
+                .await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
     async fn health_and_pairing_stay_public() {
         let store = Arc::new(AuthStore::with_secret(vec![7u8; 32]));
         let mut router = test_router(store);

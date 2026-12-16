@@ -69,9 +69,43 @@ No auth required (has its own rate limiting).
 { "token": "base64url-encoded-token", "expires_in": 1209600 }
 ```
 
+**Linked pairing:** `POST /v1/pair?linked=1` (the mobile app sends it) also
+lists the other machines this daemon is connected to, each with a fresh code of
+its own, so one code pairs a device with all of them:
+
+```json
+{ "token": "…", "expires_in": 1209600,
+  "machines": [{ "name": "devbox", "host": "devbox.example", "port": 44100,
+                 "code": "AB12-CD34", "expires_in": 60, "fingerprint": "…" }] }
+```
+
+The daemon asks each saved connection that has a token and an address another
+device can use (not a tunnel's near end on this machine) through
+`POST /v1/pair-code`, waiting up to 8 s each; one that does not answer is left
+out. The device then pairs with each machine itself, so it gets its own token
+and pins that machine's certificate: the listed `fingerprint` (the pin this
+daemon saved) when there is one, else the first certificate it is shown. A query
+parameter and not a body field, because older daemons refuse unknown body
+fields.
+
 **Errors:**
 - `401` — invalid or expired code
 - `429` — rate limited
+
+### `POST /v1/pair-code`
+
+A fresh pairing code for a new device: `{ "code": "K7M2-9QFP", "expires_in": 60 }`.
+Requires `Authorization: Bearer <token>` or the local socket. Any token holder
+may ask: a paired device or a daemon that joined this machine can pair another
+device, which gives it nothing it does not have already. Before 0.15 only a
+caller on the same machine was answered (403 otherwise). `DELETE` drops the
+current code and stays same-machine only.
+
+A daemon asks its saved connections for codes with the token it saved:
+`okena pair --machine <name or id>` prints one, and the desktop's **Pair
+Device** dialog has a button per connected machine
+(`MachinePairTargets` / `MachinePairCode` actions; transport in
+`okena_transport::pair_code`).
 
 ### `GET /v1/state`
 
