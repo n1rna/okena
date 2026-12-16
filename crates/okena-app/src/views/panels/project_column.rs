@@ -202,9 +202,9 @@ pub struct ProjectColumn {
     /// The chat view of a session whose agent is Claude, built on first use
     /// and rebuilt when the agent's terminal changes.
     chat: Option<Entity<crate::views::agent_chat::AgentChat>>,
-    /// Whether the user switched this session's column to its terminal. A
-    /// Claude session opens on its chat.
-    chat_off: bool,
+    /// Chat (`true`) or terminal, as picked in this column's switch. `None`
+    /// follows the `agent_chat_by_default` setting.
+    chat_choice: Option<bool>,
 }
 
 /// Width of the floating info panel.
@@ -429,7 +429,7 @@ impl ProjectColumn {
             info_full: false,
             info_showing: false,
             chat: None,
-            chat_off: false,
+            chat_choice: None,
         }
     }
 
@@ -458,9 +458,22 @@ impl ProjectColumn {
         {
             return Some(chat.clone());
         }
-        let chat = cx.new(|cx| crate::views::agent_chat::AgentChat::new(client, terminal_id, cx));
+        let project_dir = self
+            .workspace
+            .read(cx)
+            .project(&self.project_id)
+            .map(|p| p.path.clone());
+        let chat = cx.new(|cx| {
+            crate::views::agent_chat::AgentChat::new(client, terminal_id, project_dir, cx)
+        });
         self.chat = Some(chat.clone());
         Some(chat)
+    }
+
+    /// Whether this column shows its chat: the user's pick, else the setting.
+    fn chat_on(&self, cx: &App) -> bool {
+        self.chat_choice
+            .unwrap_or_else(|| crate::settings::settings(cx).agent_chat_by_default)
     }
 
     /// The chat to show in place of the pane tree, when this column shows one.
@@ -469,7 +482,7 @@ impl ProjectColumn {
         if terminal.is_none() {
             self.chat = None;
         }
-        if self.chat_off {
+        if !self.chat_on(cx) {
             return None;
         }
         let chat = self.ensure_chat(&terminal?, cx)?;
@@ -1655,39 +1668,58 @@ impl ProjectColumn {
                 .into_any_element()
         });
 
-        // Chat or terminal, for a session whose agent is Claude.
+        // Chat or terminal, for a session whose agent is Claude: one pill,
+        // the side showing raised.
         let chat_switch: Option<AnyElement> = self.chat_terminal(project).map(|_| {
-            let chat_on = !self.chat_off;
-            let column = cx.entity().downgrade();
-            div()
+            let chat_on = self.chat_on(cx);
+            let side = |id: &'static str, icon: &'static str, label: &'static str, on: bool, tip: &'static str| {
+                h_flex()
+                    .id(id)
+                    .h(px(20.0))
+                    .px(px(8.0))
+                    .gap(px(5.0))
+                    .rounded(px(5.0))
+                    .text_size(ui_text_ms(cx))
+                    .when(on, |d| {
+                        d.bg(rgb(t.bg_primary))
+                            .shadow_sm()
+                            .text_color(rgb(t.text_primary))
+                    })
+                    .when(!on, |d| {
+                        d.cursor_pointer()
+                            .text_color(rgb(t.text_muted))
+                            .hover(|s| s.text_color(rgb(t.text_secondary)))
+                    })
+                    .child(svg().path(icon).size(px(12.0)).text_color(rgb(if on {
+                        t.text_primary
+                    } else {
+                        t.text_muted
+                    })))
+                    .child(label)
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            };
+            h_flex()
+                .p(px(2.0))
+                .gap(px(2.0))
+                .rounded(px(7.0))
+                .bg(rgb(t.bg_secondary))
+                .border_1()
+                .border_color(rgb(t.border))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(okena_ui::toggle::segmented_control(
-                    "chat-switch",
-                    &[
-                        okena_ui::toggle::Segment {
-                            id: "chat".into(),
-                            label: "Chat",
-                            selected: chat_on,
-                            disabled: false,
-                            tooltip: Some("The conversation, readable".into()),
-                        },
-                        okena_ui::toggle::Segment {
-                            id: "terminal".into(),
-                            label: "Terminal",
-                            selected: !chat_on,
-                            disabled: false,
-                            tooltip: Some("The agent's terminal".into()),
-                        },
-                    ],
-                    &t,
-                    cx,
-                    move |index, _window, cx| {
-                        let _ = column.update(cx, |this, cx| {
-                            this.chat_off = index == 1;
+                .child(
+                    side("chat-switch-chat", "icons/agent-claude.svg", "Chat", chat_on, "The conversation, readable")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.chat_choice = Some(true);
                             cx.notify();
-                        });
-                    },
-                ))
+                        })),
+                )
+                .child(
+                    side("chat-switch-terminal", "icons/terminal.svg", "Terminal", !chat_on, "The agent's terminal")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.chat_choice = Some(false);
+                            cx.notify();
+                        })),
+                )
                 .into_any_element()
         });
 
@@ -2251,7 +2283,7 @@ impl Render for ProjectColumn {
                             .min_h_0()
                             .overflow_hidden()
                             .when_some(chat, |d, chat| d.child(chat))
-                            .when(self.chat_off || self.chat.is_none(), |d| {
+                            .when(!self.chat_on(cx) || self.chat.is_none(), |d| {
                                 d.when_some(self.layout_container.clone(), |d, container| {
                                     d.child(
                                         AnyView::from(container)

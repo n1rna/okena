@@ -211,6 +211,7 @@ impl SettingsState {
         self.save_and_notify(cx);
     }
     setting_setter!(set_color_tinted_background, color_tinted_background, bool);
+    setting_setter!(set_agent_chat_by_default, agent_chat_by_default, bool);
     setting_setter!(
         set_detached_overlays_by_default,
         detached_overlays_by_default,

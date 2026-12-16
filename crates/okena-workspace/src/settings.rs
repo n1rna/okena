@@ -1058,6 +1058,10 @@ pub struct AppSettings {
     /// Tint project backgrounds with the folder color
     #[serde(default)]
     pub color_tinted_background: bool,
+    /// Open a Claude agent session on its chat rather than its terminal.
+    /// Each column's Chat | Terminal switch overrides it for that session.
+    #[serde(default)]
+    pub agent_chat_by_default: bool,
 
     // Font settings
     /// Terminal font size (default: 14.0)
@@ -1553,6 +1557,7 @@ impl Default for AppSettings {
             show_whats_new_after_update: true,
             agent_panel_pins: default_agent_panel_pins(),
             color_tinted_background: false,
+            agent_chat_by_default: false,
             font_size: default_font_size(),
             font_family: default_font_family(),
             line_height: default_line_height(),

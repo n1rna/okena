@@ -317,6 +317,129 @@ pub(crate) fn dialog_summary(dialog: &ApiClaudeDialog) -> String {
     }
 }
 
+/// A slash command the message box offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SlashCommand {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    /// It opens a picker or a screen in Claude's terminal, so the chat says
+    /// to look there.
+    pub in_terminal: bool,
+}
+
+/// Claude Code's own commands that make sense from a chat.
+const BUILTIN_COMMANDS: &[(&str, &str, bool)] = &[
+    ("clear", "Start a new conversation", false),
+    ("compact", "Summarise the conversation to free context", false),
+    ("context", "Show how much context is used", false),
+    ("review", "Review a pull request", false),
+    ("init", "Write a CLAUDE.md for this project", false),
+    ("todos", "List the current todo items", false),
+    ("usage", "Show plan usage limits", false),
+    ("export", "Export the conversation", false),
+    ("model", "Pick the model", true),
+    ("permissions", "Allow or deny tools", true),
+    ("agents", "Manage subagents", true),
+    ("mcp", "Manage MCP servers", true),
+    ("memory", "Edit memory files", true),
+    ("resume", "Resume an earlier conversation", true),
+    ("rewind", "Go back to an earlier point", true),
+    ("status", "Show version, model and account", true),
+    ("config", "Open settings", true),
+    ("help", "List every command", true),
+];
+
+pub(crate) fn builtin_commands() -> Vec<SlashCommand> {
+    BUILTIN_COMMANDS
+        .iter()
+        .map(|(name, description, in_terminal)| SlashCommand {
+            name: name.to_string(),
+            description: description.to_string(),
+            in_terminal: *in_terminal,
+        })
+        .collect()
+}
+
+/// The commands to offer for what is typed: only while the message is a
+/// lone `/word`, those whose name starts with the word, custom commands
+/// first. At most `limit`.
+pub(crate) fn slash_suggestions<'a>(
+    input: &str,
+    commands: &'a [SlashCommand],
+    limit: usize,
+) -> Vec<&'a SlashCommand> {
+    let Some(word) = input.strip_prefix('/') else {
+        return Vec::new();
+    };
+    if word.chars().any(char::is_whitespace) {
+        return Vec::new();
+    }
+    let word = word.to_lowercase();
+    commands
+        .iter()
+        .filter(|c| c.name.to_lowercase().starts_with(&word))
+        .take(limit)
+        .collect()
+}
+
+/// Custom commands in Claude's `commands` folders: each `*.md` is a command
+/// named after the file, a subfolder adds `folder:` in front. The
+/// description is the front matter's `description:`, else the first line.
+pub(crate) fn read_custom_commands(dirs: &[std::path::PathBuf]) -> Vec<SlashCommand> {
+    fn walk(dir: &std::path::Path, prefix: &str, out: &mut Vec<SlashCommand>, depth: usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            if path.is_dir() {
+                if depth < 2 {
+                    walk(&path, &format!("{prefix}{stem}:"), out, depth + 1);
+                }
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let name = format!("{prefix}{stem}");
+            if out.iter().any(|c| c.name == name) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            out.push(SlashCommand { name, description: command_description(&text), in_terminal: false });
+        }
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        walk(dir, "", &mut out, 0);
+    }
+    out
+}
+
+fn command_description(text: &str) -> String {
+    let mut lines = text.lines();
+    if text.starts_with("---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line.trim() == "---" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("description:") {
+                return value.trim().trim_matches('"').to_string();
+            }
+        }
+    }
+    lines
+        .map(|l| l.trim().trim_start_matches('#').trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("Custom command")
+        .chars()
+        .take(90)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +586,30 @@ mod tests {
         s.dialogs.push(dialog("Bash", json!({})));
         assert_eq!(ChatActivity::of(Some(&s)), ChatActivity::NeedsYou);
         assert_eq!(ChatActivity::of(None), ChatActivity::Loading);
+    }
+
+    #[test]
+    fn suggestions_follow_a_lone_slash_word() {
+        let commands = builtin_commands();
+        let names = |input: &str| {
+            slash_suggestions(input, &commands, 8).iter().map(|c| c.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names("/com"), ["compact"]);
+        assert!(names("/").len() == 8, "a bare slash offers the first few");
+        assert!(names("/compact now").is_empty(), "arguments end the offer");
+        assert!(names("compact").is_empty());
+        assert_eq!(names("/MO"), ["model"]);
+    }
+
+    #[test]
+    fn custom_commands_are_read_with_their_descriptions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ship.md"), "---\ndescription: \"Ship it\"\n---\nBody").unwrap();
+        std::fs::create_dir(dir.path().join("git")).unwrap();
+        std::fs::write(dir.path().join("git/sync.md"), "# Sync the branch\nmore").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "not a command").unwrap();
+        let found = read_custom_commands(&[dir.path().to_path_buf()]);
+        let pairs: Vec<_> = found.iter().map(|c| (c.name.as_str(), c.description.as_str())).collect();
+        assert_eq!(pairs, [("git:sync", "Sync the branch"), ("ship", "Ship it")]);
     }
 }

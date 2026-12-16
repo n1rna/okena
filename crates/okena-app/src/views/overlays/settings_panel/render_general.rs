@@ -37,6 +37,10 @@ impl SettingsPanel {
                 |state, val, cx| state.set_status_bar_metrics_graph(val, cx), cx,
             ))
             .child(self.render_toggle(
+                "agent-chat-by-default", "Open Claude Agents in Chat View", s.agent_chat_by_default, true,
+                |state, val, cx| state.set_agent_chat_by_default(val, cx), cx,
+            ))
+            .child(self.render_toggle(
                 "detached-by-default", "Detached Overlays by Default", s.detached_overlays_by_default, true,
                 |state, val, cx| state.set_detached_overlays_by_default(val, cx), cx,
             ))

@@ -27,7 +27,8 @@ use okena_ui::simple_input::{SimpleInput, SimpleInputState};
 use okena_ui::tokens::{ui_text, ui_text_md, ui_text_ms};
 
 use crate::theme::theme;
-use model::{ChatActivity, ChatRow, Question, Transcript};
+use model::{ChatActivity, ChatRow, Question, SlashCommand, Transcript};
+use okena_ui::simple_input::InputChangedEvent;
 
 /// How often the session and the transcript are asked for.
 const POLL: Duration = Duration::from_millis(1200);
@@ -62,13 +63,26 @@ pub struct AgentChat {
     /// Options picked so far, by dialog id and question.
     picks: HashMap<(String, String), Vec<String>>,
     scroll: ScrollHandle,
+    /// Claude's commands plus the user's and the project's own, offered when
+    /// the message starts with `/`.
+    commands: Vec<SlashCommand>,
+    /// What was copied last, to say so on its button for a moment.
+    copied: Option<String>,
     _poll: Task<()>,
+    _input_changed: Subscription,
 }
 
 impl AgentChat {
     /// A chat on the agent running in `terminal_id`, which may carry the
     /// client's connection prefix.
-    pub fn new(client: RemoteActionClient, terminal_id: &str, cx: &mut Context<Self>) -> Self {
+    /// `project_dir` is where the agent runs, for the project's own slash
+    /// commands; they are only read when that directory is on this machine.
+    pub fn new(
+        client: RemoteActionClient,
+        terminal_id: &str,
+        project_dir: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let terminal_id = okena_transport::client::strip_prefix(terminal_id, client.connection_id());
         let input = cx.new(|cx| {
             SimpleInputState::new(cx)
@@ -77,6 +91,25 @@ impl AgentChat {
                 .placeholder("Reply, or give the agent a new instruction…")
         });
         let poll = Self::poll(cx);
+        // Re-render as the message changes, for the command suggestions.
+        let input_changed = cx.subscribe(&input, |_, _, _: &InputChangedEvent, cx| cx.notify());
+        if client.is_local_daemon() {
+            let mut dirs: Vec<std::path::PathBuf> = project_dir
+                .map(|dir| std::path::Path::new(&dir).join(".claude/commands"))
+                .into_iter()
+                .collect();
+            if let Some(home) = dirs::home_dir() {
+                dirs.push(home.join(".claude/commands"));
+            }
+            cx.spawn(async move |this, cx| {
+                let custom = crate::blocking::unblock(move || model::read_custom_commands(&dirs)).await;
+                let _ = this.update(cx, |this, _| {
+                    let builtins = std::mem::take(&mut this.commands);
+                    this.commands = custom.into_iter().chain(builtins).collect();
+                });
+            })
+            .detach();
+        }
         Self {
             client,
             terminal_id,
@@ -91,7 +124,10 @@ impl AgentChat {
             note: None,
             picks: HashMap::new(),
             scroll: ScrollHandle::new(),
+            commands: model::builtin_commands(),
+            copied: None,
             _poll: poll,
+            _input_changed: input_changed,
         }
     }
 
@@ -177,6 +213,13 @@ impl AgentChat {
         if text.is_empty() || self.sending {
             return;
         }
+        let opens_terminal = model::slash_suggestions(
+            text.split_whitespace().next().unwrap_or(""),
+            &self.commands,
+            usize::MAX,
+        )
+        .iter()
+        .any(|c| c.in_terminal && text.split_whitespace().next() == Some(format!("/{}", c.name).as_str()));
         self.sending = true;
         self.note = None;
         cx.notify();
@@ -196,8 +239,13 @@ impl AgentChat {
                 match result {
                     Ok(response) => {
                         this.input.update(cx, |input, cx| input.set_value("", cx));
-                        this.note = (response.delivery == ApiClaudePromptDelivery::Queued)
-                            .then(|| "Queued: Claude gets it when it finishes this turn".to_string());
+                        this.note = if response.delivery == ApiClaudePromptDelivery::Queued {
+                            Some("Queued: Claude gets it when it finishes this turn".to_string())
+                        } else if opens_terminal {
+                            Some("This command opens in the terminal: switch to Terminal to use it".to_string())
+                        } else {
+                            None
+                        };
                         this.scroll.scroll_to_bottom();
                     }
                     Err(error) => this.note = Some(format!("Not sent: {}", plain_error(&error))),
@@ -268,6 +316,62 @@ impl AgentChat {
             }
         }
         self.decide(dialog.id.clone(), ApiClaudeDecision::Answer { answers }, cx);
+    }
+
+    /// Put `text` on the clipboard and say so on the button `key` names.
+    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied.as_deref() == Some(key.as_str()) {
+                    this.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Stop Claude's turn, as Esc in its terminal does.
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let terminal_id = self.terminal_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = crate::blocking::unblock(move || {
+                client.post_action(okena_core::api::ActionRequest::SendSpecialKey {
+                    terminal_id,
+                    key: okena_core::keys::SpecialKey::Escape,
+                })
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.note = Some(match result {
+                    Ok(_) => "Interrupted".to_string(),
+                    Err(error) => format!("Not interrupted: {error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Fill in a suggested command, leaving room for its arguments.
+    fn complete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let value = format!("/{name} ");
+        self.input.update(cx, |input, cx| {
+            input.set_value(value, cx);
+            input.focus(window, cx);
+        });
+    }
+
+    fn suggestions(&self, cx: &App) -> Vec<SlashCommand> {
+        model::slash_suggestions(self.input.read(cx).value(), &self.commands, 8)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     fn markdown(&mut self, key: &str, text: &str, is_dark: bool) -> Rc<MarkdownDocument> {
@@ -482,11 +586,23 @@ impl AgentChat {
                 .into_any_element(),
             ChatRow::Assistant { key, text } => {
                 let doc = self.markdown(&key, &text, is_dark);
+                let blocks = self.render_markdown(&key, &doc, cx);
+                let copy_key = format!("{key}:all");
+                let copied = self.copied.as_deref() == Some(copy_key.as_str());
                 v_flex()
                     .w_full()
+                    .gap(px(2.0))
                     .text_size(ui_text_md(cx))
                     .text_color(rgb(t.text_primary))
-                    .children(crate::views::harness::markdown::markdown_blocks(&doc, cx))
+                    .children(blocks)
+                    .child(
+                        h_flex().child(
+                            self.copy_button(SharedString::from(format!("chat-copy-{key}")), "Copy", copied, cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy(copy_key.clone(), text.clone(), cx)
+                                })),
+                        ),
+                    )
                     .into_any_element()
             }
             ChatRow::Tools { key, calls } => {
@@ -566,6 +682,89 @@ impl AgentChat {
                     .into_any_element()
             }
         }
+    }
+
+    /// A small muted button that says Copied for a moment once used.
+    fn copy_button(&self, id: SharedString, label: &'static str, copied: bool, cx: &App) -> Stateful<Div> {
+        let t = theme(cx);
+        h_flex()
+            .id(id)
+            .cursor_pointer()
+            .gap(px(4.0))
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .text_size(ui_text(11.0, cx))
+            .text_color(rgb(if copied { t.success } else { t.text_muted }))
+            .hover(|s| s.bg(rgb(t.bg_hover)).text_color(rgb(t.text_secondary)))
+            .child(
+                svg()
+                    .path(if copied { "icons/check.svg" } else { "icons/copy.svg" })
+                    .size(px(11.0))
+                    .text_color(rgb(if copied { t.success } else { t.text_muted })),
+            )
+            .child(if copied { "Copied" } else { label })
+    }
+
+    /// A reply's Markdown, each code block in a card with its language and a
+    /// Copy button.
+    fn render_markdown(&mut self, key: &str, doc: &MarkdownDocument, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use okena_markdown::RenderedNode;
+        let t = theme(cx);
+        (0..doc.node_count())
+            .filter_map(|idx| {
+                let (above, below) = doc.node_spacing(idx);
+                let block: AnyElement = match doc.render_node(idx, &t, cx, None)? {
+                    RenderedNode::Simple { div, .. } => div.into_any_element(),
+                    RenderedNode::CodeBlock { language, lines } => {
+                        let source = doc.code_block_source(idx).unwrap_or_default().to_string();
+                        let copy_key = format!("{key}:code:{idx}");
+                        let copied = self.copied.as_deref() == Some(copy_key.as_str());
+                        v_flex()
+                            .w_full()
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(rgb(t.border))
+                            .bg(rgb(t.bg_secondary))
+                            .overflow_hidden()
+                            .child(
+                                h_flex()
+                                    .px(px(10.0))
+                                    .py(px(3.0))
+                                    .border_b_1()
+                                    .border_color(rgb(t.border))
+                                    .text_size(ui_text(11.0, cx))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(language.unwrap_or_else(|| "code".to_string()))
+                                    .child(div().flex_1())
+                                    .child(
+                                        self.copy_button(
+                                            SharedString::from(format!("chat-copy-{copy_key}")),
+                                            "Copy",
+                                            copied,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy(copy_key.clone(), source.clone(), cx)
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .px(px(12.0))
+                                    .py(px(8.0))
+                                    .children(lines.into_iter().map(|line| line.div)),
+                            )
+                            .into_any_element()
+                    }
+                    RenderedNode::Table { header, rows } => v_flex()
+                        .w_full()
+                        .children(header.into_iter().chain(rows).map(|row| row.div))
+                        .into_any_element(),
+                };
+                Some(div().w_full().pt(above).pb(below).child(block).into_any_element())
+            })
+            .collect()
     }
 
     fn render_dialog(&mut self, dialog: ApiClaudeDialog, cx: &mut Context<Self>) -> AnyElement {
@@ -670,6 +869,9 @@ impl AgentChat {
     fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let sending = self.sending;
+        let working = ChatActivity::of(self.session.as_ref()) == ChatActivity::Working;
+        let suggestions = self.suggestions(cx);
+        let first = suggestions.first().map(|c| c.name.clone());
         v_flex()
             .w_full()
             .max_w(px(780.0))
@@ -678,6 +880,54 @@ impl AgentChat {
             .pt(px(10.0))
             .pb(px(14.0))
             .gap(px(6.0))
+            .when(!suggestions.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .py(px(4.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(rgb(t.border))
+                        .bg(rgb(t.bg_secondary))
+                        .children(suggestions.into_iter().enumerate().map(|(i, command)| {
+                            let name = command.name.clone();
+                            h_flex()
+                                .id(SharedString::from(format!("chat-cmd-{}", command.name)))
+                                .cursor_pointer()
+                                .gap(px(10.0))
+                                .px(px(12.0))
+                                .py(px(4.0))
+                                .when(i == 0, |d| d.bg(rgb(t.bg_hover)))
+                                .hover(|s| s.bg(rgb(t.bg_hover)))
+                                .text_size(ui_text_ms(cx))
+                                .child(
+                                    div()
+                                        .text_color(rgb(t.text_primary))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(format!("/{}", command.name)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(t.text_muted))
+                                        .child(command.description.clone()),
+                                )
+                                .when(command.in_terminal, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(ui_text(11.0, cx))
+                                            .text_color(rgb(t.text_muted))
+                                            .child("opens in terminal"),
+                                    )
+                                })
+                                .when(i == 0, |d| {
+                                    d.child(div().text_size(ui_text(11.0, cx)).text_color(rgb(t.text_muted)).child("Tab"))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| this.complete(&name, window, cx)))
+                        })),
+                )
+            })
             .child(
                 v_flex()
                     .gap(px(6.0))
@@ -687,10 +937,17 @@ impl AgentChat {
                     .border_1()
                     .border_color(rgb(t.border_active))
                     .bg(rgb(t.bg_secondary))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.shift {
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        let key = event.keystroke.key.as_str();
+                        if key == "enter" && !event.keystroke.modifiers.shift {
                             cx.stop_propagation();
                             this.send(cx);
+                        } else if key == "tab" && let Some(name) = first.clone() {
+                            cx.stop_propagation();
+                            this.complete(&name, window, cx);
+                        } else if key == "escape" && working {
+                            cx.stop_propagation();
+                            this.interrupt(cx);
                         }
                     }))
                     .child(SimpleInput::new(&self.input).text_size(ui_text_md(cx)))
@@ -699,8 +956,18 @@ impl AgentChat {
                             .gap(px(8.0))
                             .text_size(ui_text(11.0, cx))
                             .text_color(rgb(t.text_muted))
-                            .child("⏎ send · ⇧⏎ new line")
+                            .child(if working {
+                                "⏎ send (queued) · ⇧⏎ new line · / commands · Esc interrupts"
+                            } else {
+                                "⏎ send · ⇧⏎ new line · / commands"
+                            })
                             .child(div().flex_1())
+                            .when(working, |d| {
+                                d.child(
+                                    okena_ui::button::button("agent-chat-interrupt", "Interrupt", &t)
+                                        .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
+                                )
+                            })
                             .child(
                                 okena_ui::button::button_primary("agent-chat-send", if sending { "Sending…" } else { "Send" }, &t)
                                     .when(sending, |d| d.opacity(0.6))

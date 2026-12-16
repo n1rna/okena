@@ -31,17 +31,26 @@ channel attached; `claude_sessions` in `GET /v1/state`) or has an open dialog
   drawer rows show the agent state and the count of open dialogs, and the
   drawer's **Chat** pill opens a terminal straight in the chat. A project with
   an open dialog is listed under Needs attention.
-- **Desktop**: an agent session whose agent pane runs `claude` opens on a
-  chat, with a **Chat | Terminal** switch in its column's header. Prompts show
-  as bubbles, Claude's text as Markdown, and consecutive tool calls fold into
-  one line ("Read 3 files, ran 1 command") that opens to each call and its
-  result's first line. A status line says whether Claude is working, ready or
-  waiting, and which subagents run. `AskUserQuestion` dialogs are cards with
-  option buttons (a lone single-choice question is answered on click),
-  permission prompts have Allow / Always allow / Deny. Enter sends; a prompt
-  sent mid-turn says it was queued. It polls `…/transcript` and
-  `GET /v1/claude/terminals/{id}` every 1.2 s (`okena-app/src/views/agent_chat/`).
-  It needs no setting: the transcript is found as below.
+- **Desktop**: an agent session whose agent pane runs `claude` gets a
+  **Chat | Terminal** switch in its column's header. It opens on the terminal,
+  or on the chat with Settings → General → **Open Claude Agents in Chat View**
+  (`agent_chat_by_default`); the switch overrides that per column. Prompts
+  show as bubbles, Claude's text as Markdown with a Copy button on each reply
+  and each code block, and consecutive tool calls fold into one line ("Read 3
+  files, ran 1 command") that opens to each call and its result's first line.
+  A status line says whether Claude is working, ready or waiting, and which
+  subagents run. `AskUserQuestion` dialogs are cards with option buttons (a
+  lone single-choice question is answered on click), permission prompts have
+  Allow / Always allow / Deny. Enter sends; a prompt sent mid-turn says it was
+  queued; **Interrupt** (or Esc) sends Escape to the pane. Typing `/` offers
+  Claude's commands and, when the daemon is on this machine, the user's and
+  the project's own (`~/.claude/commands`, `<project>/.claude/commands`);
+  Tab completes the first. Commands that open a picker in Claude (`/model`,
+  `/config`, …) say to switch to the terminal. It polls `…/transcript` and
+  `GET /v1/claude/terminals/{id}` every 1.2 s
+  (`okena-app/src/views/agent_chat/`). It needs no setting: the transcript is
+  found as below, and a prompt is typed into the pane whenever `claude` is in
+  front, with or without hooks.
 - **CLI**: `okena claude start | ls | show | find | subagents | log | prompt |
   answer | interrupt` uses the same endpoints, for people and for agents driving other
   sessions. `log` prints a cursor (`<session_id>:<offset>`) to pass back with

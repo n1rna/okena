@@ -7207,6 +7207,7 @@ dependencies = [
  "smol",
  "sysinfo 0.33.1",
  "tauri-winrt-notification",
+ "tempfile",
  "time",
  "tokio",
  "unicode-segmentation",

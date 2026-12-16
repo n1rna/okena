@@ -110,6 +110,14 @@ pub struct MarkdownDocument {
 }
 
 impl MarkdownDocument {
+    /// The source of the top-level code block at `idx`, for copying it.
+    pub fn code_block_source(&self, idx: usize) -> Option<&str> {
+        match self.nodes.get(idx)? {
+            Node::CodeBlock { code, .. } => Some(code.as_str()),
+            _ => None,
+        }
+    }
+
     /// Syntax-highlight every fenced code block for the given theme.
     ///
     /// Kept out of `parse` because the colours come from the syntax theme, which
