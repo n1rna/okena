@@ -157,6 +157,26 @@ impl AgentSession {
         })
     }
 
+    /// The Claude Code session a transcript belongs to, from its path:
+    /// Claude names each transcript `<session id>.jsonl`. For a pane whose
+    /// Claude reported its transcript (through okena's status line) but not
+    /// its session, as when the bundled plugin is not installed.
+    pub fn claude_from_transcript(path: &str) -> Option<Self> {
+        if !is_valid_transcript_path(path) {
+            return None;
+        }
+        let file = Path::new(path);
+        if file.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            return None;
+        }
+        let session_id = file.file_stem()?.to_str()?;
+        is_valid_session_id(session_id).then(|| Self {
+            agent: "claude-code".to_string(),
+            session_id: session_id.to_string(),
+            transcript_path: Some(path.to_string()),
+        })
+    }
+
     /// Whether `self` and `other` identify the same run of the same harness.
     /// Used to tell a *partial update* of the current session (merge) from a
     /// genuinely new one (replace).
@@ -221,6 +241,23 @@ pub fn is_uuid_like(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_claude_transcript_path_names_its_session() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let path = format!("/home/u/.claude/projects/-w/{id}.jsonl");
+        let session = super::AgentSession::claude_from_transcript(&path).expect("session");
+        assert_eq!(session.agent, "claude-code");
+        assert_eq!(session.session_id, id);
+        assert_eq!(session.transcript_path.as_deref(), Some(path.as_str()));
+        for bad in ["relative/x.jsonl", "/a/not-a-uuid.jsonl", "/a/../b/x.jsonl"] {
+            assert_eq!(super::AgentSession::claude_from_transcript(bad), None, "{bad}");
+        }
+        assert_eq!(
+            super::AgentSession::claude_from_transcript(&format!("/a/{id}.json")),
+            None
+        );
+    }
+
     use super::*;
 
     #[test]

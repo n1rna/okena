@@ -6101,8 +6101,20 @@ pub async fn daemon_command_loop(
                         let screen = read_screen.then(|| terminal.visible_text());
                         let startup_dialog =
                             screen.as_deref().and_then(ApiClaudeStartupDialog::detect);
+                        // A pane whose Claude never reported its session
+                        // (no bundled plugin) still names its transcript
+                        // through okena's status line.
+                        let session = terminal.agent_session().or_else(|| {
+                            agent_usage
+                                .transcript_of(&terminal_id)
+                                .and_then(|path| {
+                                    okena_core::agent_session::AgentSession::claude_from_transcript(
+                                        path.to_str()?,
+                                    )
+                                })
+                        });
                         let info = ClaudeTerminalInfo {
-                            session: terminal.agent_session(),
+                            session,
                             lifecycle: terminal.agent_status().map(|status| status.lifecycle),
                             foreground_command: None,
                             shell_idle: false,
@@ -8734,6 +8746,16 @@ mod tests {
             ws.data.project_order.extend(["s1".into(), "repo".into()]);
             ws.data.projects.extend([read, repo]);
         }
+        // A live pane for t1, so its Claude info can be read.
+        h.terminals.lock().insert(
+            "t1".into(),
+            Arc::new(Terminal::new(
+                "t1".into(),
+                TerminalSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 },
+                Arc::new(crate::test_support::StubTransport),
+                "/tmp".into(),
+            )),
+        );
         let (bridge_tx, bridge_rx) = bridge_channel();
 
         let local = tokio::task::LocalSet::new();
@@ -8776,6 +8798,39 @@ mod tests {
                 // Not an agent session, and a terminal nobody has.
                 assert_eq!(usage_after("t2", Some(9.0)).await["repo"], None);
                 usage_after("gone", Some(9.0)).await;
+
+                // A pane whose Claude reported no session of its own is read
+                // by the transcript its status line named.
+                let transcript = "/x/11111111-2222-3333-4444-555555555555.jsonl";
+                request(
+                    &bridge_tx,
+                    RemoteCommand::Action(ActionRequest::AgentUsageReport {
+                        terminal_id: "t1".into(),
+                        cost_usd: None,
+                        transcript_path: Some(transcript.into()),
+                    }),
+                    "AgentUsageReport",
+                )
+                .await;
+                let info = match request(
+                    &bridge_tx,
+                    RemoteCommand::ClaudeTerminalInfo {
+                        terminal_id: "t1".into(),
+                        probe_foreground: false,
+                        read_screen: false,
+                    },
+                    "ClaudeTerminalInfo",
+                )
+                .await
+                {
+                    CommandResult::Ok(Some(v)) => v,
+                    other => panic!("expected Ok(Some), got {other:?}"),
+                };
+                let info: okena_core::claude_remote::ClaudeTerminalInfo =
+                    serde_json::from_value(info).expect("info");
+                let session = info.session.expect("session from the transcript");
+                assert_eq!(session.session_id, "11111111-2222-3333-4444-555555555555");
+                assert_eq!(session.transcript_path.as_deref(), Some(transcript));
 
                 drop(bridge_tx);
                 handle.await.expect("loop task joins");

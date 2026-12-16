@@ -630,6 +630,11 @@ impl AgentUsageTracker {
             .insert(terminal_id.to_string(), transcript);
     }
 
+    /// The transcript the status line last reported for a terminal.
+    pub(crate) fn transcript_of(&self, terminal_id: &str) -> Option<PathBuf> {
+        self.transcripts.lock().get(terminal_id).cloned()
+    }
+
     fn transcripts(&self) -> HashMap<String, PathBuf> {
         self.transcripts.lock().clone()
     }

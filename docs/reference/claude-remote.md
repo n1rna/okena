@@ -31,7 +31,17 @@ channel attached; `claude_sessions` in `GET /v1/state`) or has an open dialog
   drawer rows show the agent state and the count of open dialogs, and the
   drawer's **Chat** pill opens a terminal straight in the chat. A project with
   an open dialog is listed under Needs attention.
-- **Desktop**: settings only; dialogs are answered in the terminal.
+- **Desktop**: an agent session whose agent pane runs `claude` opens on a
+  chat, with a **Chat | Terminal** switch in its column's header. Prompts show
+  as bubbles, Claude's text as Markdown, and consecutive tool calls fold into
+  one line ("Read 3 files, ran 1 command") that opens to each call and its
+  result's first line. A status line says whether Claude is working, ready or
+  waiting, and which subagents run. `AskUserQuestion` dialogs are cards with
+  option buttons (a lone single-choice question is answered on click),
+  permission prompts have Allow / Always allow / Deny. Enter sends; a prompt
+  sent mid-turn says it was queued. It polls `…/transcript` and
+  `GET /v1/claude/terminals/{id}` every 1.2 s (`okena-app/src/views/agent_chat/`).
+  It needs no setting: the transcript is found as below.
 - **CLI**: `okena claude start | ls | show | find | subagents | log | prompt |
   answer | interrupt` uses the same endpoints, for people and for agents driving other
   sessions. `log` prints a cursor (`<session_id>:<offset>`) to pass back with
@@ -255,6 +265,14 @@ releases the waiting hook and removes the dialog from clients.
 file; otherwise the plan is in the transcript.
 
 ## Transcript
+
+A pane's transcript is the one its hooks reported, else the session the pane
+reported over [OSC 9001](agent-status.md) (the bundled plugin, `okena agent
+report`), else the transcript okena's status line last reported for it
+(`agent_usage_report`; Claude names the file `<session id>.jsonl`). The last
+covers every `claude` okena starts, with Claude Remote off; it is held in
+memory, so after a daemon restart it returns with the session's next status
+line.
 
 `GET /v1/claude/terminals/{id}/transcript?cursor=&session_id=` reads the
 session JSONL from `transcript_path` incrementally. Without a cursor it returns
