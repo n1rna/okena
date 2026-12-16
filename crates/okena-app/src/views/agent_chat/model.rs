@@ -217,13 +217,24 @@ pub(crate) enum ChatActivity {
 }
 
 impl ChatActivity {
-    pub fn of(session: Option<&ApiClaudeSession>) -> Self {
-        match session {
-            None => Self::Loading,
-            Some(s) if !s.dialogs.is_empty() => Self::NeedsYou,
-            Some(s) if !s.hooks_attached => Self::Unhooked,
-            Some(s) if s.busy == Some(true) => Self::Working,
-            Some(_) => Self::Ready,
+    /// From the daemon's Claude session and the activity okena tracks for
+    /// the pane (`ApiProject::agent_activity`). The second is what says an
+    /// agent without okena's hooks is working; a waiting dialog comes first.
+    pub fn of(
+        session: Option<&ApiClaudeSession>,
+        pane: Option<okena_core::agent_activity::AgentActivity>,
+    ) -> Self {
+        use okena_core::agent_activity::AgentActivity as A;
+        match (session, pane) {
+            (None, _) => Self::Loading,
+            (Some(s), _) if !s.dialogs.is_empty() => Self::NeedsYou,
+            (Some(s), _) if s.busy == Some(true) => Self::Working,
+            (Some(_), Some(A::Working)) => Self::Working,
+            (Some(_), Some(A::NeedsInput | A::Blocked)) => Self::NeedsYou,
+            (Some(s), Some(_)) if s.hooks_attached || s.busy.is_some() => Self::Ready,
+            (Some(_), Some(A::Waiting | A::Done | A::ReadyForReview)) => Self::Ready,
+            (Some(s), _) if !s.hooks_attached && s.busy.is_none() => Self::Unhooked,
+            (Some(_), _) => Self::Ready,
         }
     }
 
@@ -235,6 +246,47 @@ impl ChatActivity {
             Self::Ready => "Ready",
             Self::Unhooked => "Running",
         }
+    }
+}
+
+/// What a working agent is doing right now, for the working row: the tool
+/// call still waiting for its result, else thinking.
+pub(crate) fn current_step(rows: &[ChatRow]) -> String {
+    if let Some(ChatRow::Tools { calls, .. }) = rows.last()
+        && let Some(call) = calls.last().filter(|c| c.result.is_none())
+    {
+        let summary = call.summary.trim();
+        let (verb, _, _) = tool_kind(&call.name);
+        let verb = match verb {
+            "ran" => "Running",
+            "read" => "Reading",
+            "searched" => "Searching",
+            "edited" => "Editing",
+            "started" => "Running a subagent",
+            "looked up" => "Looking up",
+            _ => "Using",
+        };
+        return if summary.is_empty() || summary == call.name {
+            format!("{verb} {}", call.name)
+        } else {
+            format!("{verb} · {summary}")
+        };
+    }
+    "Thinking…".to_string()
+}
+
+/// Whether the transcript already holds `sent` as the user's message after
+/// the first `after` rows, so its pending bubble can go.
+pub(crate) fn has_user_message(rows: &[ChatRow], after: usize, sent: &str) -> bool {
+    rows.iter().skip(after).any(|row| matches!(row, ChatRow::User { text, .. } if text.trim() == sent.trim()))
+}
+
+/// "12s", "3m 04s": how long the agent has been at it.
+pub(crate) fn elapsed_label(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
     }
 }
 
@@ -582,10 +634,37 @@ mod tests {
             "channel_attached": false, "queued_prompts": 0, "dialogs": [], "busy": true,
         }))
         .unwrap();
-        assert_eq!(ChatActivity::of(Some(&s)), ChatActivity::Working);
+        assert_eq!(ChatActivity::of(Some(&s), None), ChatActivity::Working);
         s.dialogs.push(dialog("Bash", json!({})));
-        assert_eq!(ChatActivity::of(Some(&s)), ChatActivity::NeedsYou);
-        assert_eq!(ChatActivity::of(None), ChatActivity::Loading);
+        assert_eq!(ChatActivity::of(Some(&s), None), ChatActivity::NeedsYou);
+        assert_eq!(ChatActivity::of(None, None), ChatActivity::Loading);
+    }
+
+    #[test]
+    fn an_unhooked_agent_reads_by_its_pane_activity() {
+        use okena_core::agent_activity::AgentActivity as A;
+        let s: ApiClaudeSession = serde_json::from_value(json!({
+            "terminal_id": "t", "has_transcript": true, "hooks_attached": false,
+            "channel_attached": false, "queued_prompts": 0, "dialogs": [],
+        }))
+        .unwrap();
+        assert_eq!(ChatActivity::of(Some(&s), Some(A::Working)), ChatActivity::Working);
+        assert_eq!(ChatActivity::of(Some(&s), Some(A::NeedsInput)), ChatActivity::NeedsYou);
+        assert_eq!(ChatActivity::of(Some(&s), Some(A::Waiting)), ChatActivity::Ready);
+        assert_eq!(ChatActivity::of(Some(&s), None), ChatActivity::Unhooked);
+    }
+
+    #[test]
+    fn the_step_is_the_call_still_running_else_thinking() {
+        let mut rows = chat_rows(&[said("1", "ok"), tool("a", "Bash")]);
+        assert_eq!(current_step(&rows), "Running · Bash a");
+        rows = chat_rows(&[tool("a", "Bash"), result("a", "done")]);
+        assert_eq!(current_step(&rows), "Thinking…");
+        assert_eq!(elapsed_label(7), "7s");
+        assert_eq!(elapsed_label(184), "3m 04s");
+        let rows = chat_rows(&[user("1", "old"), said("2", "x"), user("3", "go on")]);
+        assert!(has_user_message(&rows, 2, "go on "));
+        assert!(!has_user_message(&rows, 3, "go on"));
     }
 
     #[test]

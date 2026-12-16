@@ -12,7 +12,7 @@ mod model;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::*;
@@ -68,6 +68,14 @@ pub struct AgentChat {
     commands: Vec<SlashCommand>,
     /// What was copied last, to say so on its button for a moment.
     copied: Option<String>,
+    /// What okena tracks the agent's pane doing, handed in by the column:
+    /// the only working signal for an agent without okena's hooks.
+    pane_activity: Option<okena_core::agent_activity::AgentActivity>,
+    /// Since when the agent has been working, for the working row's clock.
+    working_since: Option<Instant>,
+    /// A message sent and not yet in the transcript: its text, how many rows
+    /// there were when it went, and when.
+    pending: Option<(String, usize, Instant)>,
     _poll: Task<()>,
     _input_changed: Subscription,
 }
@@ -126,8 +134,42 @@ impl AgentChat {
             scroll: ScrollHandle::new(),
             commands: model::builtin_commands(),
             copied: None,
+            pane_activity: None,
+            working_since: None,
+            pending: None,
             _poll: poll,
             _input_changed: input_changed,
+        }
+    }
+
+    /// Hand in what okena tracks the agent's pane doing.
+    pub fn set_pane_activity(
+        &mut self,
+        activity: Option<okena_core::agent_activity::AgentActivity>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pane_activity != activity {
+            self.pane_activity = activity;
+            self.track_working();
+            cx.notify();
+        }
+    }
+
+    fn activity(&self) -> ChatActivity {
+        let activity = ChatActivity::of(self.session.as_ref(), self.pane_activity);
+        // Just sent and not answered yet: it is working on it.
+        if self.pending.is_some() && activity != ChatActivity::NeedsYou {
+            return ChatActivity::Working;
+        }
+        activity
+    }
+
+    /// Start or stop the working clock as the activity changes.
+    fn track_working(&mut self) {
+        if self.activity() == ChatActivity::Working {
+            self.working_since.get_or_insert_with(Instant::now);
+        } else {
+            self.working_since = None;
         }
     }
 
@@ -192,6 +234,15 @@ impl AgentChat {
             }
             Some(Err(_)) | None => {}
         }
+        if let Some((text, after, at)) = &self.pending
+            && (model::has_user_message(&self.rows, *after, text) || at.elapsed() > Duration::from_secs(60))
+        {
+            self.pending = None;
+            changed = true;
+        }
+        self.track_working();
+        // The working row's clock moves on every poll.
+        changed |= self.working_since.is_some();
         if changed {
             if pinned {
                 self.scroll.scroll_to_bottom();
@@ -225,6 +276,7 @@ impl AgentChat {
         cx.notify();
         let client = self.client.clone();
         let terminal_id = self.terminal_id.clone();
+        let sent = text.clone();
         let body = ApiClaudePromptRequest { text, expect_session_id: None };
         cx.spawn(async move |this, cx| {
             let result = crate::blocking::unblock(move || {
@@ -239,6 +291,8 @@ impl AgentChat {
                 match result {
                     Ok(response) => {
                         this.input.update(cx, |input, cx| input.set_value("", cx));
+                        this.pending = Some((sent, this.rows.len(), Instant::now()));
+                        this.track_working();
                         this.note = if response.delivery == ApiClaudePromptDelivery::Queued {
                             Some("Queued: Claude gets it when it finishes this turn".to_string())
                         } else if opens_terminal {
@@ -434,7 +488,25 @@ impl Render for AgentChat {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let is_dark = t.is_dark();
-        let activity = ChatActivity::of(self.session.as_ref());
+        let activity = self.activity();
+        let working_row = self.working_since.map(|since| self.render_working(since, cx));
+        let pending_row = self.pending.as_ref().map(|(text, ..)| {
+            h_flex()
+                .w_full()
+                .justify_end()
+                .child(
+                    div()
+                        .max_w(relative(0.8))
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .rounded(px(12.0))
+                        .opacity(0.6)
+                        .bg(rgb(crate::ui::tint_color(t.bg_secondary, t.term_blue, 0.22)))
+                        .text_size(ui_text_md(cx))
+                        .text_color(rgb(t.text_primary))
+                        .child(text.clone()),
+                )
+        });
 
         let rows: Vec<AnyElement> = self
             .rows
@@ -527,6 +599,8 @@ impl Render for AgentChat {
                             .py(px(18.0))
                             .gap(px(16.0))
                             .children(rows)
+                            .children(pending_row)
+                            .children(working_row)
                             .when_some(placeholder, |d, text| {
                                 d.child(
                                     div()
@@ -682,6 +756,51 @@ impl AgentChat {
                     .into_any_element()
             }
         }
+    }
+
+    /// The row at the end of the chat while the agent works: a pulsing dot,
+    /// what it is doing, and for how long.
+    fn render_working(&self, since: Instant, cx: &App) -> AnyElement {
+        let t = theme(cx);
+        let dot = |i: usize| {
+            div()
+                .size(px(6.0))
+                .rounded_full()
+                .bg(rgb(t.term_blue))
+                .with_animation(
+                    SharedString::from(format!("chat-working-dot-{i}")),
+                    Animation::new(Duration::from_millis(1200))
+                        .repeat()
+                        .with_easing(move |delta| {
+                            pulsating_between(0.2, 1.0)((delta + i as f32 * 0.2).fract())
+                        }),
+                    |el, delta| el.opacity(delta),
+                )
+        };
+        h_flex()
+            .gap(px(10.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(rgb(crate::ui::tint_color(t.border, t.term_blue, 0.35)))
+            .bg(rgb(crate::ui::tint_color(t.bg_primary, t.term_blue, 0.06)))
+            .text_size(ui_text_ms(cx))
+            .child(h_flex().gap(px(4.0)).child(dot(0)).child(dot(1)).child(dot(2)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(t.text_secondary))
+                    .child(model::current_step(&self.rows)),
+            )
+            .child(
+                div()
+                    .text_color(rgb(t.text_muted))
+                    .child(model::elapsed_label(since.elapsed().as_secs())),
+            )
+            .into_any_element()
     }
 
     /// A small muted button that says Copied for a moment once used.
@@ -869,7 +988,7 @@ impl AgentChat {
     fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let sending = self.sending;
-        let working = ChatActivity::of(self.session.as_ref()) == ChatActivity::Working;
+        let working = self.activity() == ChatActivity::Working;
         let suggestions = self.suggestions(cx);
         let first = suggestions.first().map(|c| c.name.clone());
         v_flex()

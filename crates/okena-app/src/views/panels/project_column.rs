@@ -485,7 +485,10 @@ impl ProjectColumn {
         if !self.chat_on(cx) {
             return None;
         }
-        let chat = self.ensure_chat(&terminal?, cx)?;
+        let terminal = terminal?;
+        let chat = self.ensure_chat(&terminal, cx)?;
+        let activity = self.workspace.read(cx).agent_activity(&self.project_id, &terminal);
+        chat.update(cx, |chat, cx| chat.set_pane_activity(activity, cx));
         Some(div().size_full().min_h_0().child(chat).into_any_element())
     }
 
