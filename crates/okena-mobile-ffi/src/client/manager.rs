@@ -604,6 +604,7 @@ impl ConnectionManager {
             pinned_cert_sha256,
             local_endpoint: None,
             ssh: None,
+            share_through: false,
         };
         let conn_id = config.id.clone();
 

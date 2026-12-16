@@ -36,6 +36,7 @@ logic lives in `crates/okena-remote-client/` (desktop) and `okena-transport`
 | `types.rs` | API request/response DTOs. |
 | `claude_remote/` | `ClaudeRemoteHub`: open permission dialogs (hook long-polls), prompt delivery (MCP channel / PTY / queue until the turn ends), session state from hook events (a turn end recorded in the transcript ends an interrupted turn; a throttled probe that finds the shell running nothing marks a `claude` gone that died without `SessionEnd`), incremental JSONL transcript reader. Routes in `routes/claude.rs`; see `docs/reference/claude-remote.md`. |
 | `usage.rs` | `UsageHub` — agent usage `watch` snapshot + refresh-request channel shared with the daemon's usage poller; merges the AI proxy pool (`set_pool`) into the Claude entry. |
+| `relay/` | Reaching a machine through another: `hub.rs` (`GET /v1/relay/link`, a port per linked machine kept in `relay.json`, `RelayHub::pair_code`), `spoke.rs` (`SpokeLinks`: links this daemon keeps to the connections marked `share_through`; relayed clients are `PeerInfo::Relayed`, never local-trusted), `mux.rs` (byte streams over one WebSocket). `relay::hub()` / `relay::spoke_links()` return the running server's. See `docs/reference/remote.md` § Reaching a machine through another. |
 | `routes/` | axum route handlers: health, pair, state, actions, stream, refresh, tokens, usage. |
 
 ## Key Patterns

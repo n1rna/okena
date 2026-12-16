@@ -361,6 +361,7 @@ mod tests {
                 remote_port: 44100,
                 reach,
             }),
+            share_through: false,
         }
     }
 

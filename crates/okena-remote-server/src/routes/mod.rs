@@ -120,18 +120,25 @@ pub struct AppState {
     /// Agent usage snapshot + refresh requests, shared with the daemon's
     /// usage poller.
     pub usage: crate::usage::UsageHub,
+    /// Machines that share themselves through this daemon
+    /// (`relay/hub.rs`).
+    pub relay: Arc<crate::relay::RelayHub>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum PeerInfo {
     Tcp(SocketAddr),
     Local,
+    /// A client that came through a hub's relay link (`relay/spoke.rs`):
+    /// its address is the hub's business, and it is never local.
+    Relayed,
 }
 
 impl PeerInfo {
     pub fn is_local_trusted(self) -> bool {
         match self {
             Self::Local => true,
+            Self::Relayed => false,
             Self::Tcp(addr) => match addr.ip() {
                 IpAddr::V4(v4) => v4.is_loopback(),
                 // Dual-stack binds can surface an IPv4 loopback peer as the
@@ -203,6 +210,7 @@ pub fn build_router(
         local_bootstrap,
         update_info,
         usage,
+        relay: crate::relay::hub().unwrap_or_else(|| Arc::new(crate::relay::RelayHub::disabled())),
     };
 
     // Routes that require auth
@@ -279,6 +287,18 @@ pub fn build_router(
         .route(
             "/v1/pair-code",
             axum::routing::post(pair::post_pair_code).delete(pair::delete_pair_code),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/v1/relay/link",
+                    axum::routing::get(crate::relay::hub::link_route),
+                )
+                .route(
+                    "/v1/relay/machines",
+                    axum::routing::get(crate::relay::hub::machines_route),
+                )
+                .with_state(state.relay.clone()),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),

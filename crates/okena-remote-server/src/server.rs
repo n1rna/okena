@@ -194,6 +194,21 @@ impl RemoteServer {
         // actually has a same-user local endpoint to bootstrap over.
         let local_bootstrap = local_endpoint.is_some();
 
+        // The relay: machines that share themselves through this daemon get a
+        // port of their own on the same addresses; this daemon shares itself
+        // through the hubs the daemon names (`relay/`).
+        let relay_hub = Arc::new(crate::relay::RelayHub::new(
+            Some(okena_workspace::persistence::config_dir().join("relay.json")),
+            crate::relay::hub::ports_for(port),
+            bind_addrs.clone(),
+        ));
+        let relay_links = Arc::new(crate::relay::SpokeLinks::new(
+            runtime.handle().clone(),
+            crate::relay::spoke::machine_name(),
+            auth_store.clone(),
+        ));
+        crate::relay::install(relay_hub, relay_links.clone());
+
         let start_time = std::time::Instant::now();
         okena_ext_updater::installer::cleanup_old_binary();
         let update_info = okena_ext_updater::UpdateInfo::for_daemon(app_version.to_string());
@@ -245,6 +260,7 @@ impl RemoteServer {
                 usage,
                 startup_toasts,
             );
+            relay_links.set_router(app.clone());
             #[cfg(unix)]
             let local_server = if let Some((path, listener)) = local_listener {
                 Some(tokio::spawn(crate::serve::serve_unix_listener(
