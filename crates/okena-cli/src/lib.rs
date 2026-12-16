@@ -243,6 +243,7 @@ fn dispatch(cli: Cli) -> i32 {
             } => machine::cli_join(&destination, name, repo_url, direct, json),
             MachineCmd::Ls { json } => machine::cli_ls(json),
             MachineCmd::Rm { name } => machine::cli_rm(&name),
+            MachineCmd::Share { name, off } => machine::cli_share(&name, !off),
         },
         Command::Setup { cmd } => match cmd {
             parser::SetupCmd::Status { json } => setup::cli_status(json),

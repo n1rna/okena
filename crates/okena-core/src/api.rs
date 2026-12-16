@@ -3463,6 +3463,15 @@ pub enum ActionRequest {
     MachinePairCode {
         name: String,
     },
+    /// Reach this machine through a saved connection (name or connection
+    /// id), or stop: sets the connection's `share_through`, and this daemon
+    /// keeps a relay link to that machine while it is on
+    /// (`docs/reference/remote.md` § Reaching a machine through another).
+    /// Replies `{machine, share}`.
+    MachineShare {
+        name: String,
+        share: bool,
+    },
     /// What is set up on this machine and what is left: GitHub, git
     /// identity, the agent CLI, projects, the task tracker, Slack,
     /// automations, and a cmd-twr config to import when there is one.

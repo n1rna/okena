@@ -3234,6 +3234,7 @@ pub async fn daemon_command_loop(
                 | ActionRequest::MachineRemove { .. }
                 | ActionRequest::MachinePairTargets
                 | ActionRequest::MachinePairCode { .. }
+                | ActionRequest::MachineShare { .. }
                 | ActionRequest::MachineSetupStatus
                 | ActionRequest::MachineSetupApply { .. }
                 | ActionRequest::MachineSetupExport

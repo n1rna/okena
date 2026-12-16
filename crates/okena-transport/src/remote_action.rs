@@ -95,7 +95,9 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::AgentHandoverAttach { .. } => ActionClientKind::LongMutation,
         // A join replies with its job id at once, but reads `settings.json`
         // first; removing a machine writes it. Listing reads it too.
-        ActionRequest::MachineJoin { .. } | ActionRequest::MachineRemove { .. } => {
+        ActionRequest::MachineJoin { .. }
+        | ActionRequest::MachineRemove { .. }
+        | ActionRequest::MachineShare { .. } => {
             ActionClientKind::LongMutation
         }
         // The setup checklist waits on `gh auth status`, which asks GitHub.

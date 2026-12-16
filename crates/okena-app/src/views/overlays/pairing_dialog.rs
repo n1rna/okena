@@ -119,6 +119,44 @@ impl PairingDialog {
         .detach();
     }
 
+    /// Reach this computer through the selected machine, or stop.
+    fn toggle_share(&mut self, cx: &mut Context<Self>) {
+        let (Some(index), Some(endpoint)) = (self.selected, self.endpoint.clone()) else {
+            return;
+        };
+        let Some(target) = self.targets.get(index).cloned() else {
+            return;
+        };
+        let share = !target.shared;
+        cx.spawn(async move |this: WeakEntity<PairingDialog>, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    okena_remote_server::local::post_action(
+                        &endpoint,
+                        &ActionRequest::MachineShare {
+                            name: target.id,
+                            share,
+                        },
+                        std::time::Duration::from_secs(20),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(_) => {
+                        if let Some(t) = this.targets.get_mut(index) {
+                            t.shared = share;
+                        }
+                    }
+                    Err(e) => this.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn select(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
         if self.selected == selected {
             return;
@@ -363,6 +401,38 @@ impl Render for PairingDialog {
                                         .child(note),
                                 )
                             })
+                            // Reach this computer through the selected machine.
+                            .when_some(
+                                selected.and_then(|i| targets.get(i)).cloned(),
+                                |d, target| {
+                                    d.child(
+                                        div()
+                                            .id("pair-share-toggle")
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .cursor_pointer()
+                                            .text_size(ui_text_sm(cx))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(
+                                                div()
+                                                    .size(px(14.0))
+                                                    .rounded(px(3.0))
+                                                    .border_1()
+                                                    .border_color(rgb(t.border))
+                                                    .when(target.shared, |b| b.bg(rgb(t.term_cyan))),
+                                            )
+                                            .child(format!(
+                                                "Reach this computer through {} too",
+                                                target.name
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_share(cx);
+                                            })),
+                                    )
+                                },
+                            )
                             .when(loading, |d| {
                                 d.child(
                                     div()

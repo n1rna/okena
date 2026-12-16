@@ -212,6 +212,27 @@ pub fn cli_pair_code(name: &str, json: bool) -> i32 {
     0
 }
 
+/// `okena machine share <name> [--off]`.
+pub fn cli_share(name: &str, share: bool) -> i32 {
+    match action(&ActionRequest::MachineShare {
+        name: name.to_string(),
+        share,
+    }) {
+        Ok(_) if share => {
+            eprintln!(
+                "This machine is now reached through {name} too: pair a device with {name} \
+                 (one code lists this machine as well), or see `okena machine ls` there."
+            );
+            0
+        }
+        Ok(_) => {
+            eprintln!("This machine is no longer reached through {name}.");
+            0
+        }
+        Err(e) => fail(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

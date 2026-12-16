@@ -589,9 +589,11 @@ that lets nothing in, can share itself through a daemon they can reach, such as
 a devbox. The machine that shares itself is the *spoke*; the daemon it shares
 itself through is the *hub*.
 
-- **Turn it on (spoke):** set `share_through: true` on the saved connection to
-  the hub in `remote_connections` (`settings.json`). The connection needs a
-  saved token. The spoke's daemon reads saved connections every 30 s, as it
+- **Turn it on (spoke):** `okena machine share <hub> [--off]`, or **Reach
+  this computer through … too** in the desktop's **Pair Device** dialog with
+  the hub selected (`MachineShare`). Either sets `share_through: true` on the
+  saved connection to the hub in `remote_connections` (`settings.json`) and
+  starts the link at once. The connection needs a saved token. The spoke's daemon reads saved connections every 30 s, as it
   does for tunnels, and keeps a link to each such hub: a WebSocket to
   `GET /v1/relay/link?name=<machine>`, authorized with the connection's bearer
   token and TLS pin. A link that drops is tried again after 1 s, doubling to a
@@ -612,9 +614,13 @@ itself through is the *hub*.
   none, so the hub cannot read or change the traffic, and the spoke's own
   tokens authorize. The spoke serves relayed clients as remote peers: they are
   never treated as local, whatever address the link has, so the same-host
-  routes (`/v1/pair-code`, daemon management) refuse them.
+  routes (daemon management, `DELETE /v1/pair-code`) refuse them and every
+  other route wants a token.
 - **Pairing codes:** the hub can ask a spoke linked to it for a fresh pairing
-  code over the link. Sharing a machine through a hub therefore lets anyone the
+  code over the link. A linked pairing with the hub (`POST /v1/pair?linked=1`)
+  lists every linked spoke at the host the device used for the hub and the
+  spoke's port, with such a code, so pairing a phone with the hub pairs it
+  with the spoke too (its certificate pinned on first use, end to end). Sharing a machine through a hub therefore lets anyone the
   hub authorizes pair a device with that machine: share only through a daemon
   you would trust with the machine itself.
 

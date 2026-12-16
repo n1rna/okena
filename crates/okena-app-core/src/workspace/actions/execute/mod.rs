@@ -1516,6 +1516,7 @@ pub fn execute_action(
         | ActionRequest::MachineRemove { .. }
         | ActionRequest::MachinePairTargets
         | ActionRequest::MachinePairCode { .. }
+        | ActionRequest::MachineShare { .. }
         | ActionRequest::MachineSetupStatus
         | ActionRequest::MachineSetupApply { .. }
         | ActionRequest::MachineSetupExport

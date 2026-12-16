@@ -232,6 +232,9 @@ pub struct PairTarget {
     pub name: String,
     /// `host:port` another device can use, when there is one.
     pub address: Option<String>,
+    /// Whether this machine is reached through it too (`share_through`).
+    #[serde(default)]
+    pub shared: bool,
 }
 
 /// A code from one machine.

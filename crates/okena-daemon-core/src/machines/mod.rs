@@ -218,6 +218,28 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
             let code = pair_code::request_code(config, pair_code::PAIR_CODE_TIMEOUT).await?;
             serde_json::to_value(code).map_err(|e| e.to_string())
         }
+        ActionRequest::MachineShare { name, share } => {
+            let connections = saved_connections().await;
+            let found = pair_code::find(&connections, &name)
+                .ok_or_else(|| format!("no saved connection is called {:?}", name.trim()))?;
+            if share && found.saved_token.as_deref().is_none_or(str::is_empty) {
+                return Err(format!("{} is not paired: connect to it first", found.name));
+            }
+            let id = found.id.clone();
+            let machine = found.name.clone();
+            tokio::task::spawn_blocking(move || {
+                okena_workspace::settings::update_remote_connections(|conns| {
+                    if let Some(c) = conns.iter_mut().find(|c| c.id == id) {
+                        c.share_through = share;
+                    }
+                })
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            reconcile().await;
+            Ok(serde_json::json!({ "machine": machine, "share": share }))
+        }
         ActionRequest::MachineSetupStatus => setup::handle(&ctx.workspace, &ctx.settings).await,
         ActionRequest::MachineSetupApply { file, dry_run } => {
             setup_apply::handle_apply(file, dry_run).await

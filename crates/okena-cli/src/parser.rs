@@ -700,6 +700,16 @@ pub enum MachineCmd {
         /// Its name or connection id
         name: String,
     },
+    /// Reach this machine through another one it is connected to (a devbox
+    /// your phone can reach, say): okena keeps a link to it, and that
+    /// machine gives this one a port of its own. `--off` stops.
+    Share {
+        /// The other machine's name or connection id
+        name: String,
+        /// Stop reaching this machine through it
+        #[arg(long)]
+        off: bool,
+    },
 }
 
 #[derive(Subcommand)]

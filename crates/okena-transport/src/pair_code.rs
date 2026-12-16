@@ -48,6 +48,7 @@ pub fn targets(connections: &[RemoteConnectionConfig]) -> Vec<PairTarget> {
             id: c.id.clone(),
             name: c.name.clone(),
             address: shareable_address(c),
+            shared: c.share_through,
         })
         .collect()
 }
@@ -250,6 +251,7 @@ mod tests {
             pinned_cert_sha256: None,
             local_endpoint: None,
             ssh: None,
+            share_through: false,
         }
     }
 
@@ -273,11 +275,13 @@ mod tests {
                     id: "id-box".into(),
                     name: "box".into(),
                     address: Some("box.example:44100".into()),
+                    shared: false,
                 },
                 PairTarget {
                     id: "id-tunnelled".into(),
                     name: "tunnelled".into(),
                     address: None,
+                    shared: false,
                 },
             ]
         );
