@@ -16,6 +16,8 @@ okena-core = { path = "../okena-core" }
 # rustls backends (NDK-friendly — no OpenSSL cross-compile), so we inherit that
 # backend selection via unification.
 okena-transport = { path = "../okena-transport", features = ["client"] }
+# The desktop's agent grouping rules (pure: okena-core, okena-layout, serde).
+okena-state = { path = "../okena-state" }
 
 # uniffi in proc-macro mode (no UDL). `tokio` enables async export via
 # `#[uniffi::export(async_runtime = "tokio")]`. Pinned to 0.31 to match the

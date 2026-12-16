@@ -7603,6 +7603,7 @@ dependencies = [
  "async-channel",
  "log",
  "okena-core",
+ "okena-state",
  "okena-transport",
  "oslog",
  "parking_lot",

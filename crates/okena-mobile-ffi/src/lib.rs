@@ -25,6 +25,7 @@
 
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
+mod agents;
 mod api;
 mod claude;
 mod client;
@@ -492,6 +493,21 @@ pub fn get_selection_bounds(conn_id: String, terminal_id: String) -> Option<Sele
 }
 
 // ── State queries ───────────────────────────────────────────────────
+
+/// The connection's live agents, grouped as one piece of work each and in
+/// the desktop's Active-view order: groups that need you, then working ones,
+/// then the rest. Every space is listed. Empty before the first state.
+#[uniffi::export]
+pub fn get_agents(conn_id: String) -> Vec<agents::AgentGroup> {
+    let Some(state) = ConnectionManager::get().get_state(&conn_id) else {
+        return Vec::new();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    agents::agent_groups(&state, now)
+}
 
 /// Get all projects from the cached remote state.
 #[uniffi::export]
