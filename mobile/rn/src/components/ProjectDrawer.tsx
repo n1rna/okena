@@ -42,6 +42,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
 import { useWorkspaceStore, useConnectionStore } from '../state';
 import type { FolderInfo, OkenaNative, ProjectInfo } from '../native/okena';
 import { getOkenaNative } from '../native/okena';
@@ -124,6 +126,9 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
 }) => {
   const { width } = useWindowDimensions();
   const drawerWidth = Math.min(width * DRAWER_WIDTH_FRACTION, DRAWER_MAX_WIDTH);
+  // A Modal draws edge to edge, under the status bar and Android's navigation
+  // buttons: keep the header and the footer clear of both.
+  const insets = useSafeAreaInsets();
 
   const slide = useRef(new Animated.Value(0)).current;
   // Keep the Modal mounted through the close animation.
@@ -267,11 +272,15 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
       <Animated.View
         style={[
           styles.drawer,
-          { width: drawerWidth, transform: [{ translateX }] },
+          {
+            width: drawerWidth,
+            paddingBottom: insets.bottom,
+            transform: [{ translateX }],
+          },
         ]}
       >
         {/* Header */}
-        <View style={styles.header}>
+        <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
           <Text style={styles.headerTitle}>Okena</Text>
           {activeServer ? (
             <Text style={styles.headerSubtitle}>
@@ -866,9 +875,8 @@ const styles = StyleSheet.create({
     backgroundColor: OkenaColors.surface,
   },
   header: {
-    height: 140,
+    minHeight: 120,
     paddingHorizontal: 16,
-    paddingTop: 48,
     paddingBottom: 12,
     backgroundColor: OkenaColors.surfaceElevated,
     justifyContent: 'flex-start',

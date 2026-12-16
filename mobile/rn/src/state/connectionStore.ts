@@ -325,24 +325,26 @@ export function connectSavedServer(
 }
 
 /**
- * Copy the connection's auth token, its age and the certificate pin it was
- * obtained under back onto the active server, then persist when any changed.
- * Runs on every connected poll: the engine refreshes the token mid-session,
- * and a launch that replays the replaced token unpairs once it expires.
+ * `server` with the connection's auth token, its age and the certificate pin
+ * it was obtained under; `server` itself when none changed. The engine
+ * refreshes the token mid-session, and a launch that replays the replaced
+ * token unpairs once it expires, so every connection a server has copies them
+ * back while connected.
  */
-function persistCredentials(
-  get: StoreApi<ConnectionState>['getState'],
-  set: StoreApi<ConnectionState>['setState'],
-): void {
-  const { connId, activeServer } = get();
-  if (!connId || !activeServer) return;
-  const native = deps().native;
+export function withConnectionCredentials(
+  native: Pick<
+    OkenaNative,
+    'canReportCertFingerprint' | 'getCertFingerprint' | 'getSavedToken'
+  >,
+  connId: ConnId,
+  server: SavedServer,
+): SavedServer {
   const fingerprint = native.canReportCertFingerprint()
     ? native.getCertFingerprint(connId)
     : undefined;
   const saved = native.getSavedToken(connId);
   const updated: SavedServer = {
-    ...withSavedServer(activeServer, {
+    ...withSavedServer(server, {
       token: saved?.token,
       fingerprint,
       // A fingerprint can only come from a TLS handshake, so store the upgrade
@@ -352,20 +354,33 @@ function persistCredentials(
     // Never pair a new token with the age of the one it replaced.
     tokenObtainedAt:
       saved === undefined
-        ? activeServer.tokenObtainedAt
+        ? server.tokenObtainedAt
         : (saved.obtainedAt ??
-          (saved.token === activeServer.token
-            ? activeServer.tokenObtainedAt
-            : undefined)),
+          (saved.token === server.token ? server.tokenObtainedAt : undefined)),
   };
   if (
-    updated.token === activeServer.token &&
-    updated.tokenObtainedAt === activeServer.tokenObtainedAt &&
-    updated.fingerprint === activeServer.fingerprint &&
-    updated.tls === activeServer.tls
+    updated.token === server.token &&
+    updated.tokenObtainedAt === server.tokenObtainedAt &&
+    updated.fingerprint === server.fingerprint &&
+    updated.tls === server.tls
   ) {
-    return;
+    return server;
   }
+  return updated;
+}
+
+/**
+ * Copy the connection's credentials back onto the active server, then
+ * persist when any changed. Runs on every connected poll.
+ */
+function persistCredentials(
+  get: StoreApi<ConnectionState>['getState'],
+  set: StoreApi<ConnectionState>['setState'],
+): void {
+  const { connId, activeServer } = get();
+  if (!connId || !activeServer) return;
+  const updated = withConnectionCredentials(deps().native, connId, activeServer);
+  if (updated === activeServer) return;
   const servers = get().servers.map((s) =>
     savedServerEquals(s, activeServer) ? updated : s,
   );

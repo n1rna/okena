@@ -8,7 +8,8 @@
  *     navigation, bridge connection status → workspace polling, and record the
  *     selected project / terminal as it changes.
  *   - render: the screen the {@link useNavStore} currently points at; while
- *     connected, the dashboard or the workspace (`dashboardOpen`).
+ *     connected, the Agents screen (or the agent open on it) or the workspace
+ *     (`dashboardOpen`).
  *
  * The store wiring is intentionally imperative (not React context) so the
  * stores stay singletons usable from anywhere — including non-React code.
@@ -36,6 +37,7 @@ import {
   type ConnectionState,
 } from './state/connectionStore';
 import { useWorkspaceStore, workspaceStore } from './state/workspaceStore';
+import { agentsStore, useAgentsStore } from './state/agentsStore';
 import { restoreForServer, sessionStore } from './state/sessionStore';
 import { bindSessionMemory, loadAndRestore } from './state/sessionRestore';
 import { onConnectionNotificationDisconnect } from './native/connectionService';
@@ -45,7 +47,8 @@ import { OkenaColors } from './theme';
 import { ServerListScreen } from './screens/ServerListScreen';
 import { PairingScreen } from './screens/PairingScreen';
 import { WorkspaceScreen } from './screens/WorkspaceScreen';
-import { DashboardScreen } from './screens/DashboardScreen';
+import { AgentsScreen } from './screens/AgentsScreen';
+import { AgentScreen } from './screens/AgentScreen';
 
 /**
  * Bridge the connection store to the workspace store's polling lifecycle:
@@ -75,9 +78,25 @@ function bindConnectionToWorkspace(): () => void {
   return conn.subscribe(apply);
 }
 
+/**
+ * Read every paired machine's agents while the workspace is up: the active
+ * machine's over its connection, the others over the agents store's own.
+ * An explicit disconnect drops them all. Returns an unsubscribe fn.
+ */
+function bindConnectionToAgents(): () => void {
+  const conn = connectionStore();
+  const apply = (state: ConnectionState) => {
+    if (selectShowWorkspace(state) && state.connId) agentsStore().getState().start();
+    else agentsStore().getState().stop();
+  };
+  apply(conn.getState());
+  return conn.subscribe(apply);
+}
+
 export const App: React.FC = () => {
   const screen = useNavStore((s) => s.screen);
   const dashboardOpen = useWorkspaceStore((s) => s.dashboardOpen);
+  const agentOpen = useAgentsStore((s) => s.open !== null);
 
   useEffect(() => {
     // One-time native init, routed through the store so a configured mock is
@@ -89,6 +108,7 @@ export const App: React.FC = () => {
 
     const unbindNav = bindConnectionToNavigation();
     const unbindWs = bindConnectionToWorkspace();
+    const unbindAgents = bindConnectionToAgents();
     const unbindSession = bindSessionMemory();
     const unbindNotification = onConnectionNotificationDisconnect(() =>
       connectionStore().getState().disconnect(),
@@ -106,6 +126,7 @@ export const App: React.FC = () => {
       appState.remove();
       unbindNav();
       unbindWs();
+      unbindAgents();
       unbindSession();
       unbindNotification();
     };
@@ -121,7 +142,11 @@ export const App: React.FC = () => {
         <SafeAreaView style={styles.root}>
           {screen === 'workspace' ? (
             dashboardOpen ? (
-              <DashboardScreen />
+              agentOpen ? (
+                <AgentScreen />
+              ) : (
+                <AgentsScreen />
+              )
             ) : (
               <WorkspaceScreen />
             )

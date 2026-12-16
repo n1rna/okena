@@ -175,6 +175,64 @@ export interface AgentStatusInfo {
 }
 
 /** Project info — mirrors FFI `ProjectInfo` (`api/state.rs`). */
+/** What an agent is doing, as the desktop's cards show it. */
+export type AgentActivityName =
+  | 'working'
+  | 'waiting'
+  | 'needs_input'
+  | 'ready_for_review'
+  | 'blocked'
+  | 'done'
+  | 'stopped'
+  | 'unknown';
+
+/** What an agent asks of you: the Active view's sections. */
+export type AgentTierName = 'needs_you' | 'working' | 'idle';
+
+/** A next step an agent offers: sending `instruction` to it. */
+export interface AgentSuggestionInfo {
+  label: string;
+  instruction: string;
+}
+
+/**
+ * One line of an agent group: a session's own agent, or an agent opened in
+ * another pane of its window (`pane`). From `get_agents`.
+ */
+export interface AgentRow {
+  sessionId: ProjectId;
+  /** Where the agent runs: what to open and prompt. Unset while stopped. */
+  terminalId?: TerminalId;
+  name: string;
+  /** `build` · `task` · `spec` · `docs` · `scan` · `agent` · `pane`. */
+  badge: string;
+  tickets: string[];
+  spec?: string;
+  activity: AgentActivityName;
+  tier: AgentTierName;
+  status?: string;
+  question?: string;
+  suggestions: AgentSuggestionInfo[];
+  /** 0 for the group's top session; one deeper per level under it. */
+  depth: number;
+  pane: boolean;
+  /** The folder the session runs in, which names the repository. */
+  folder: string;
+  lastActivityAt?: number;
+  orchestrator: boolean;
+  spaceId: string;
+}
+
+/** One piece of work: its top session first, then what sits under it. */
+export interface AgentGroup {
+  rootId: ProjectId;
+  tier: AgentTierName;
+  lastActivityAt?: number;
+  /** Quiet for over a day: listed only when asked for everything. */
+  stale: boolean;
+  members: AgentRow[];
+}
+
 export interface ProjectInfo {
   id: ProjectId;
   name: string;
@@ -637,6 +695,13 @@ export interface OkenaNative {
    */
   getProjects(connId: ConnId): ProjectInfo[];
 
+  /**
+   * The connection's live agents, as the desktop's Active view groups and
+   * orders them, across every space. Empty before the first state, and from
+   * a binding generated before `get_agents` existed.
+   */
+  getAgents(connId: ConnId): AgentGroup[];
+
   /** The server's focused project id, if any. */
   getFocusedProjectId(connId: ConnId): ProjectId | undefined;
 
@@ -987,6 +1052,30 @@ function toAgentStatusInfo(v: unknown): AgentStatusInfo | undefined {
   return {lifecycle, custom: 'custom' in v ? asString(v.custom) : undefined};
 }
 
+type GenAgentRow = Omit<AgentRow, 'depth' | 'lastActivityAt'> & {
+  depth: number | bigint;
+  lastActivityAt?: number | bigint;
+};
+type GenAgentGroup = Omit<AgentGroup, 'members' | 'lastActivityAt'> & {
+  members: GenAgentRow[];
+  lastActivityAt?: number | bigint;
+};
+
+const optionalNumber = (v: number | bigint | undefined): number | undefined =>
+  v === undefined ? undefined : Number(v);
+
+function toAgentGroup(g: GenAgentGroup): AgentGroup {
+  return {
+    ...g,
+    lastActivityAt: optionalNumber(g.lastActivityAt),
+    members: g.members.map((m) => ({
+      ...m,
+      depth: Number(m.depth),
+      lastActivityAt: optionalNumber(m.lastActivityAt),
+    })),
+  };
+}
+
 function toProjectInfo(p: GenProjectInfo): ProjectInfo {
   return {
     ...p,
@@ -1064,6 +1153,10 @@ export function getOkenaNative(): OkenaNative {
         toCursorState(gen.getCursor(connId, terminalId)),
       getProjects: (connId: ConnId) =>
         (gen.getProjects(connId) as GenProjectInfo[]).map(toProjectInfo),
+      getAgents: (connId: ConnId) =>
+        typeof gen.getAgents === 'function'
+          ? (gen.getAgents(connId) as GenAgentGroup[]).map(toAgentGroup)
+          : [],
       // Bindings generated before the activity fns existed: no signals.
       getTerminalActivity: (connId: ConnId) =>
         typeof gen.getTerminalActivity === 'function'

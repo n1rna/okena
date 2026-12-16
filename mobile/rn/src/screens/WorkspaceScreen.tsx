@@ -2,7 +2,7 @@
  * WorkspaceScreen.tsx — the connected workspace.
  *
  * Port of `mobile/lib/src/screens/workspace_screen.dart`. Composes:
- *   - an app bar: a drawer-toggle (☰), a dashboard button (also the Android
+ *   - an app bar: a drawer-toggle (☰), an Agents button (also the Android
  *     back button), the selected project name (tap to switch
  *     when there are several), a Terminal / Chat switch for a terminal with a
  *     connected `claude`, the agent usage rings (tap for the
@@ -50,7 +50,6 @@ import {
   StyleSheet,
   TextInput,
 } from 'react-native';
-import { useFont } from '@shopify/react-native-skia';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -85,7 +84,7 @@ import {
   type OkenaNative,
   type ProjectInfo,
 } from '../native/okena';
-import { OkenaColors, TerminalTheme } from '../theme';
+import { OkenaColors } from '../theme';
 import { TerminalTabs } from '../components/TerminalTabs';
 import {
   TerminalPane,
@@ -94,12 +93,12 @@ import {
 import { KeyToolbar, KeyModifiers } from '../components/KeyToolbar';
 import { ProjectDrawer } from '../components/ProjectDrawer';
 import { ClaudeChat } from '../components/ClaudeChat';
+import { useTerminalFonts } from '../components/useTerminalFonts';
 import { DialogBadge } from '../components/ClaudeIndicator';
 import { ConnectionDot } from '../components/ConnectionDot';
 import { Icon } from '../components/Icon';
 import { ConnectedUsageIndicator } from '../components/UsageIndicator';
 import { ConnectedUsageSheet } from './UsageSheet';
-import type { TerminalFonts } from '../components/TerminalView';
 
 const native: OkenaNative = (() => {
   try {
@@ -114,36 +113,7 @@ const native: OkenaNative = (() => {
 export const WorkspaceScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   // ── fonts (Skia useFont; null until loaded) ────────────────────────────────
-  const fontSize = TerminalTheme.defaultFontSize;
-  const regular = useFont(
-    require('../../assets/JetBrainsMono-Regular.ttf'),
-    fontSize,
-  );
-  const bold = useFont(
-    require('../../assets/JetBrainsMono-Bold.ttf'),
-    fontSize,
-  );
-  const italic = useFont(
-    require('../../assets/JetBrainsMono-Italic.ttf'),
-    fontSize,
-  );
-  const boldItalic = useFont(
-    require('../../assets/JetBrainsMono-BoldItalic.ttf'),
-    fontSize,
-  );
-
-  const fonts: TerminalFonts | null = useMemo(
-    () =>
-      regular
-        ? {
-            regular,
-            bold: bold ?? undefined,
-            italic: italic ?? undefined,
-            boldItalic: boldItalic ?? undefined,
-          }
-        : null,
-    [regular, bold, italic, boldItalic],
-  );
+  const fonts = useTerminalFonts();
 
   // ── shared key-modifier store (toolbar + soft keyboard) ─────────────────────
   const modifiers = useRef(new KeyModifiers()).current;
@@ -192,7 +162,7 @@ export const WorkspaceScreen: React.FC = () => {
   const [switcherQuery, setSwitcherQuery] = useState('');
   const [usageOpen, setUsageOpen] = useState(false);
 
-  // Android back returns to the dashboard; the drawer and the other modals
+  // Android back returns to the Agents screen; the drawer and the other modals
   // take the back press themselves while open.
   useEffect(() => {
     const subscription = BackHandler.addEventListener(
@@ -383,7 +353,7 @@ export const WorkspaceScreen: React.FC = () => {
           style={styles.appBarBtn}
           onPress={showDashboard}
           accessibilityRole="button"
-          accessibilityLabel="Dashboard"
+          accessibilityLabel="Agents"
         >
           <Icon name="dashboard" size={20} color={OkenaColors.textPrimary} />
         </Pressable>

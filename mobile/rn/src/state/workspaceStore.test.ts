@@ -902,6 +902,21 @@ describe('terminal streaming', () => {
     expect(streamed.at(-1)).toEqual([]);
   });
 
+  it('streams the agent open over the home screen, and nothing once it closes', () => {
+    useWorkspaceStore.getState().start('conn-1');
+    useWorkspaceStore.getState().setAgentTerminal('t2');
+    expect(streamed.at(-1)).toEqual(['t2']);
+
+    // The workspace streams its own selection; back home, the agent again.
+    useWorkspaceStore.getState().showWorkspace();
+    expect(streamed.at(-1)).toEqual(['t1']);
+    useWorkspaceStore.getState().showDashboard();
+    expect(streamed.at(-1)).toEqual(['t2']);
+
+    useWorkspaceStore.getState().setAgentTerminal(null);
+    expect(streamed.at(-1)).toEqual([]);
+  });
+
   it('sends a set only when it changes', () => {
     useWorkspaceStore.getState().start('conn-1');
     useWorkspaceStore.getState().showWorkspace();

@@ -53,11 +53,16 @@ export {
 } from './claudeStore';
 
 export {
-  useClaudeDialogsStore,
-  configureClaudeDialogsStore,
-  type ClaudeDialogsState,
-  type ClaudeDialogsDeps,
-} from './claudeDialogsStore';
+  useAgentsStore,
+  agentsStore,
+  configureAgentsStore,
+  findOpenRow,
+  machineKey,
+  type AgentsState,
+  type AgentsDeps,
+  type MachineAgents,
+  type OpenAgent,
+} from './agentsStore';
 
 export {
   asyncStoragePersistence,

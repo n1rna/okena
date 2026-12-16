@@ -107,8 +107,9 @@ Soft keyboard / KeyToolbar tap → sendText() / sendSpecialKey() (JSI)
 
 The phone streams PTY output only for the terminal on screen. A connection starts with nothing
 streamed (`ConnectionManager` sets an empty filter before connecting), and the workspace store
-calls `setStreamedTerminals` with the selected terminal, or with `[]` while the dashboard is open,
-the app is in the background or polling stopped. The filter lives in the transport
+calls `setStreamedTerminals` with the selected terminal, or on the Agents screen with the open
+agent's; with `[]` while no agent is open there, the app is in the background or polling stopped.
+An agent open on another machine streams over that machine's connection (see Machines). The filter lives in the transport
 (`RemoteClient::set_streamed_terminals`), so it survives reconnects; the session reconciles its
 subscriptions on every filter change and `state_changed`. A terminal that streams again gets a
 fresh snapshot from the server, so switching terminals costs one snapshot.
@@ -133,7 +134,7 @@ green up to 20 s and turns red from 45 s.
 The daemon's git poller puts projects with a streamed terminal on its responsive tier, and the
 phone declares no visible projects. With only the phone connected, projects other than the one on
 screen get a full git walk only after a change signal (terminal output, index, HEAD) or every
-5 minutes, so their line counts on the dashboard can lag behind edits that print nothing. This is
+5 minutes, so their line counts can lag behind edits that print nothing. This is
 deliberate: every git change is pushed to every client as the full `git_status_changed` map, so a
 faster tier for all projects would cost data.
 
@@ -200,21 +201,49 @@ layout, focus and fullscreen state are not changed by switching. Split actions s
 server at the path of the terminal on screen (`findTerminalPath`), and the new terminal is
 auto-selected. Selection helpers live in `src/models/terminalSelection.ts`.
 
-### Dashboard
+### Agents (home)
 
-A connection opens on `DashboardScreen`, not on a terminal. `dashboardOpen` in the workspace store
-switches between it and `WorkspaceScreen`; the workspace app bar's dashboard button and the
-Android back button return to it. While the dashboard is open no terminal is on screen, so nothing
-is marked seen.
+A connection opens on `AgentsScreen`: every agent on every paired machine, as the desktop's
+Agents list shows them in its Active view. `dashboardOpen` in the workspace store switches
+between it and `WorkspaceScreen` (projects and terminals); the Terminals button opens the
+workspace, and the workspace's Agents button and the Android back button return.
 
-- **Needs you** lists the workspace store's `attention`: every terminal with an open Claude
-  dialog, a `blocked` agent, an unseen notification or bell, or a `done` agent not yet seen on the
-  phone (`computeAttentionItems` in `src/models/activityOrder.ts`; the same rule drives the drawer's
-  attention tier). The state snapshot only counts Claude dialogs, so `claudeDialogsStore` fetches
-  the session of each terminal with one while the dashboard is open, to show what it asks. A
-  Claude row opens `ClaudeDialogSheet` (answered through `claudeStore`); any other row opens its
-  terminal.
-- **Pinned projects** lists the projects pinned on the desktop. The phone cannot pin.
+- **Grouping and order come from Rust.** `get_agents(conn)` (`crates/okena-mobile-ffi/src/agents.rs`)
+  reads the live agent sessions of every space off the cached state and groups them with the
+  desktop's own code in `okena-state`: who sits under whom (`agent_tree`: started by, the
+  ticket hierarchy, a shared ticket or OpenSpec change), the agents opened in a session's other
+  panes (`agent_groups::split_panes`), what a group shows as (`as_entry`, the member that asks
+  most of you) and the tiers (`active_agents`). Each row carries the session, the terminal the
+  agent runs in, its badge, tickets, change, activity (`agent_activity` of that terminal,
+  stopped while nothing runs), the status, question and suggestions it last reported, and
+  its depth in the group. A group is `stale` when it has been quiet for over a day.
+- **Screen.** `src/models/agentList.ts` merges the machines into the sections Needs you,
+  Working and Recent, most recent first, whichever machine a group runs on. A card is a
+  group: its top agent (name, badge, activity, ticket, change, folder, the question or
+  status, the machine when there are several), then a fold row ("2 more agents · 1 need
+  you") and its members. Folded, a card lists only the members that need you or are
+  working. Groups that have been quiet for over a day hide behind the footer's switch.
+  The row above the list shows each machine and whether it is reachable.
+- **An agent** opens `AgentScreen`: its name, machine and activity; a strip with the
+  question it asked and one button per suggestion, which sends that instruction to it; and
+  its Claude chat (transcript, open dialogs, composer) when it is a `claude` connected to
+  Okena, else its terminal with the key toolbar. A switch flips between chat and terminal.
+  A suggestion goes through Claude remote to a connected `claude`, else it is typed into the
+  terminal and entered. Only the open agent's terminal streams.
+
+### Machines
+
+The connection store holds one connection, to the machine the phone opened (pairing,
+session restore and the workspace are about it). `agentsStore` adds one connection of its own
+to every other saved server with a token, while the workspace is up, so the Agents screen
+lists the Mac's and the devbox's agents at once. Each tick (1.5 s) it reconciles those
+connections with the saved servers, reads each machine's `get_agents`, and copies a refreshed
+token or pin back onto the saved server (`withConnectionCredentials`, shared with the
+connection store). A connection that ends in an error is dialled again after 30 s; one whose
+token the server refused waits until the server is paired again. An explicit disconnect drops
+every connection. The open agent's terminal streams on its own machine: through the
+workspace store's stream filter (`agentTerminal`) on the active machine, through the agents
+store's own connection otherwise.
 
 ### Session restore
 
@@ -333,6 +362,7 @@ emits — is mirrored in [`mobile/rn/src/native/okena.ts`](../../mobile/rn/src/n
 | `send_text` / `resize_terminal` / `resize_local` / `scroll` / `send_special_key` | sync | Input / viewport (`send_*` snap the view to the bottom) |
 | `scroll_wheel(conn, term, lines, col, row)` | sync | Touch scroll: wheel events in mouse-reporting apps, else local scrollback |
 | `get_projects` / `get_folders` / `get_project_order` / `get_project_layout_json` / `get_fullscreen_terminal` | sync | Cached-state reads |
+| `get_agents(conn) → Vec<AgentGroup>` | sync | The live agents of every space, grouped and ordered as the desktop's Active view (`agents.rs`) |
 | terminal / git / service / project / layout actions (`create_terminal`, `git_diff`, `start_service`, `add_project`, `update_split_sizes`, `move_pane_to`, …) | async | POST `/v1/actions`, return `()`/JSON |
 
 ## Current State

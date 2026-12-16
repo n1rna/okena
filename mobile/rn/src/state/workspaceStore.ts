@@ -197,6 +197,11 @@ export interface WorkspaceState {
   claudeSessions: TerminalId[];
   /** How each terminal is shown; terminals not listed show the terminal. */
   terminalViews: Record<TerminalId, TerminalViewMode>;
+  /**
+   * The terminal of the agent open on the Agents screen, when that agent
+   * runs on this connection: it streams while the home screen shows.
+   */
+  agentTerminal: TerminalId | null;
   /** The server's latest Claude / Codex / Grok usage snapshot, if it sent one. */
   usage: UsageInfo | null;
   /**
@@ -237,6 +242,8 @@ export interface WorkspaceState {
   refreshUsage(provider?: string): void;
   /** Show the dashboard. */
   showDashboard(): void;
+  /** Stream `terminalId` for the agent opened over the home screen, or none. */
+  setAgentTerminal(terminalId: TerminalId | null): void;
   /**
    * Leave the dashboard for the workspace, on `projectId` (see
    * {@link selectProject}) or on the current selection.
@@ -526,17 +533,17 @@ function resolveSelectedProject(
 }
 
 /**
- * Tell the native side which terminals to stream: the one on screen, or none
- * on the dashboard and in the background. Sent only when the set changes.
+ * Tell the native side which terminals to stream: the one on screen (the
+ * selected terminal, or over the home screen the open agent's), none in the
+ * background. Sent only when the set changes.
  */
 function syncStreams(get: StoreApi<WorkspaceState>['getState']): void {
   const connId = activeConnId;
   if (!connId) return;
-  const { dashboardOpen, selectedTerminalId } = get();
+  const { dashboardOpen, selectedTerminalId, agentTerminal } = get();
+  const onScreen = dashboardOpen ? agentTerminal : selectedTerminalId;
   const ids =
-    !dashboardOpen && selectedTerminalId !== null && !deps().isInBackground()
-      ? [selectedTerminalId]
-      : [];
+    onScreen !== null && !deps().isInBackground() ? [onScreen] : [];
   const key = ids.join('\n');
   if (key === streamedKey) return;
   streamedKey = key;
@@ -782,6 +789,7 @@ export const useWorkspaceStore: UseBoundStore<StoreApi<WorkspaceState>> =
     claudeDialogs: {},
     claudeSessions: [],
     terminalViews: {},
+    agentTerminal: null,
     usage: null,
     usageRefreshing: false,
 
@@ -818,6 +826,7 @@ export const useWorkspaceStore: UseBoundStore<StoreApi<WorkspaceState>> =
         claudeDialogs: {},
         claudeSessions: [],
         terminalViews: {},
+        agentTerminal: null,
         usage: null,
         usageRefreshing: false,
       });
@@ -913,6 +922,12 @@ export const useWorkspaceStore: UseBoundStore<StoreApi<WorkspaceState>> =
     showDashboard() {
       if (get().dashboardOpen) return;
       set({ dashboardOpen: true });
+      syncStreams(get);
+    },
+
+    setAgentTerminal(terminalId) {
+      if (get().agentTerminal === terminalId) return;
+      set({ agentTerminal: terminalId });
       syncStreams(get);
     },
 

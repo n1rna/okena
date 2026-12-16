@@ -48,6 +48,10 @@ See `README.md` for the pinned toolchains, CPU leases, and signed CI release pro
   ubrn are validated against npm/yarn.
 - **State: zustand** stores with polling (mirrors the old provider cadence): fast (500ms) while
   connecting, slow (1–2s) when connected.
+- **Agents** are the home screen (`AgentsScreen`, `AgentScreen`). Their grouping and order come
+  from Rust (`get_agents`, the desktop's `okena-state` rules), never re-derived in TS.
+  `agentsStore` holds a connection to every paired machine besides the connection store's
+  one; see `docs/reference/mobile.md` § Machines.
 - **Spaces** ([reference](../../docs/reference/spaces.md)): `getProjects` / `getFolders` are
   already limited to the active space **in Rust**, so another space's project never reaches TS.
   `workspaceStore` polls `getSpaces` / `getActiveSpace` and `SpaceSelector` switches with

@@ -10,6 +10,9 @@ import { useConnectionStore } from '../state/connectionStore';
 import { useSettingsStore } from '../state/settingsStore';
 
 jest.mock('./Icon', () => ({ Icon: () => null }));
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 24, bottom: 48, left: 0, right: 0 }),
+}));
 jest.mock('../screens/SettingsSheet', () => ({ SettingsSheet: () => null }));
 jest.mock('../screens/UsageSheet', () => ({ ConnectedUsageSheet: () => null }));
 
