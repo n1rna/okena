@@ -14,6 +14,8 @@ pub mod tls;
 
 #[cfg(feature = "client")]
 pub mod client;
+#[cfg(feature = "client")]
+pub mod pair_code;
 #[cfg(feature = "blocking-http")]
 pub mod http;
 #[cfg(any(feature = "client", feature = "blocking-http"))]

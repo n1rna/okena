@@ -227,7 +227,11 @@ fn dispatch(cli: Cli) -> i32 {
             AgentCmd::Report { agent } => agent::cli_report(&agent),
             AgentCmd::Show { terminal } => agent::cli_show(&terminal),
         },
-        Command::Pair => commands::cli_pair(),
+        Command::Pair { machine: None, .. } => commands::cli_pair(),
+        Command::Pair {
+            machine: Some(name),
+            json,
+        } => machine::cli_pair_code(&name, json),
         Command::Health { json, port } => commands::cli_health(json, port),
         Command::Machine { cmd } => match cmd {
             MachineCmd::Join {
@@ -239,6 +243,7 @@ fn dispatch(cli: Cli) -> i32 {
             } => machine::cli_join(&destination, name, repo_url, direct, json),
             MachineCmd::Ls { json } => machine::cli_ls(json),
             MachineCmd::Rm { name } => machine::cli_rm(&name),
+            MachineCmd::Share { name, off } => machine::cli_share(&name, !off),
         },
         Command::Setup { cmd } => match cmd {
             parser::SetupCmd::Status { json } => setup::cli_status(json),
@@ -857,6 +862,7 @@ pub(crate) fn api_action(token: &str, body: &str) -> Result<String, String> {
         pinned_cert_sha256: None,
         local_endpoint: server.local_endpoint,
         ssh: None,
+        share_through: false,
     };
     match okena_transport::remote_action::RemoteActionClient::new(config, token.to_string())
         .post_action(action)?

@@ -51,6 +51,11 @@ pub struct RemoteConnectionConfig {
     /// daemon keeps (`host:port` is then the tunnel's near end) or directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<okena_core::machines::SshMachine>,
+    /// Share this machine through that connection's daemon: keep a relay
+    /// link to it, so clients that reach that daemon reach this one through
+    /// it (`docs/reference/remote.md` § Reaching a machine through another).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_through: bool,
 }
 
 impl RemoteConnectionConfig {

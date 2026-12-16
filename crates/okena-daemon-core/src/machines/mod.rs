@@ -25,6 +25,7 @@ pub mod setup_apply;
 pub mod ssh;
 pub mod tunnel;
 
+use okena_transport::pair_code;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -97,11 +98,25 @@ async fn saved_connections() -> Vec<RemoteConnectionConfig> {
         .unwrap_or_default()
 }
 
-/// Bring the tunnels in line with the saved connections.
+/// Bring the tunnels, and the relay links this machine shares itself over,
+/// in line with the saved connections.
 async fn reconcile() {
     let Some(ctx) = CONTEXT.get() else { return };
     let connections = saved_connections().await;
     ctx.tunnels.reconcile(&connections);
+    if let Some(links) = okena_remote_server::relay::spoke_links() {
+        links.reconcile(relay_targets(&connections));
+    }
+}
+
+/// The hubs to keep relay links to: connections marked `share_through` that
+/// have a token (`docs/reference/remote.md` § Reaching a machine through
+/// another).
+fn relay_targets(connections: &[RemoteConnectionConfig]) -> Vec<okena_remote_server::relay::LinkTarget> {
+    connections
+        .iter()
+        .filter_map(okena_remote_server::relay::LinkTarget::from_config)
+        .collect()
 }
 
 /// Answer one of the `Machine*` actions.
@@ -192,6 +207,39 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
             reconcile().await;
             Ok(serde_json::json!({ "removed": name }))
         }
+        ActionRequest::MachinePairTargets => {
+            let list = pair_code::targets(&saved_connections().await);
+            serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        ActionRequest::MachinePairCode { name } => {
+            let connections = saved_connections().await;
+            let config = pair_code::find(&connections, &name)
+                .ok_or_else(|| format!("no saved connection is called {:?}", name.trim()))?;
+            let code = pair_code::request_code(config, pair_code::PAIR_CODE_TIMEOUT).await?;
+            serde_json::to_value(code).map_err(|e| e.to_string())
+        }
+        ActionRequest::MachineShare { name, share } => {
+            let connections = saved_connections().await;
+            let found = pair_code::find(&connections, &name)
+                .ok_or_else(|| format!("no saved connection is called {:?}", name.trim()))?;
+            if share && found.saved_token.as_deref().is_none_or(str::is_empty) {
+                return Err(format!("{} is not paired: connect to it first", found.name));
+            }
+            let id = found.id.clone();
+            let machine = found.name.clone();
+            tokio::task::spawn_blocking(move || {
+                okena_workspace::settings::update_remote_connections(|conns| {
+                    if let Some(c) = conns.iter_mut().find(|c| c.id == id) {
+                        c.share_through = share;
+                    }
+                })
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            reconcile().await;
+            Ok(serde_json::json!({ "machine": machine, "share": share }))
+        }
         ActionRequest::MachineSetupStatus => setup::handle(&ctx.workspace, &ctx.settings).await,
         ActionRequest::MachineSetupApply { file, dry_run } => {
             setup_apply::handle_apply(file, dry_run).await
@@ -259,6 +307,26 @@ pub fn connection_name(requested: Option<&str>, destination: &str, taken: &[&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_links_go_to_shared_connections_with_a_token() {
+        let conn = |id: &str, share: bool, token: Option<&str>| {
+            let mut c: RemoteConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "host": "hub.example", "port": 44100,
+            }))
+            .unwrap();
+            c.share_through = share;
+            c.saved_token = token.map(str::to_string);
+            c
+        };
+        let targets = relay_targets(&[
+            conn("shared", true, Some("t")),
+            conn("not-shared", false, Some("t")),
+            conn("no-token", true, None),
+        ]);
+        let ids: Vec<&str> = targets.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["shared"]);
+    }
 
     #[test]
     fn the_host_is_what_ssh_connects_to() {

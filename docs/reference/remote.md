@@ -69,9 +69,43 @@ No auth required (has its own rate limiting).
 { "token": "base64url-encoded-token", "expires_in": 1209600 }
 ```
 
+**Linked pairing:** `POST /v1/pair?linked=1` (the mobile app sends it) also
+lists the other machines this daemon is connected to, each with a fresh code of
+its own, so one code pairs a device with all of them:
+
+```json
+{ "token": "…", "expires_in": 1209600,
+  "machines": [{ "name": "devbox", "host": "devbox.example", "port": 44100,
+                 "code": "AB12-CD34", "expires_in": 60, "fingerprint": "…" }] }
+```
+
+The daemon asks each saved connection that has a token and an address another
+device can use (not a tunnel's near end on this machine) through
+`POST /v1/pair-code`, waiting up to 8 s each; one that does not answer is left
+out. The device then pairs with each machine itself, so it gets its own token
+and pins that machine's certificate: the listed `fingerprint` (the pin this
+daemon saved) when there is one, else the first certificate it is shown. A query
+parameter and not a body field, because older daemons refuse unknown body
+fields.
+
 **Errors:**
 - `401` — invalid or expired code
 - `429` — rate limited
+
+### `POST /v1/pair-code`
+
+A fresh pairing code for a new device: `{ "code": "K7M2-9QFP", "expires_in": 60 }`.
+Requires `Authorization: Bearer <token>` or the local socket. Any token holder
+may ask: a paired device or a daemon that joined this machine can pair another
+device, which gives it nothing it does not have already. Before 0.15 only a
+caller on the same machine was answered (403 otherwise). `DELETE` drops the
+current code and stays same-machine only.
+
+A daemon asks its saved connections for codes with the token it saved:
+`okena pair --machine <name or id>` prints one, and the desktop's **Pair
+Device** dialog has a button per connected machine
+(`MachinePairTargets` / `MachinePairCode` actions; transport in
+`okena_transport::pair_code`).
 
 ### `GET /v1/state`
 
@@ -547,6 +581,48 @@ rendered with the machine's name, destination and what the probe found. The
 agent works over `ssh` on what okena leaves to people: git access, `gh` and
 agent CLI logins, the repositories to clone, their own setup. Override the flow
 in a knowledge store to change what it is told.
+
+## Reaching a machine through another (relay)
+
+A machine clients cannot reach, such as a laptop behind NAT or a tailnet rule
+that lets nothing in, can share itself through a daemon they can reach, such as
+a devbox. The machine that shares itself is the *spoke*; the daemon it shares
+itself through is the *hub*.
+
+- **Turn it on (spoke):** `okena machine share <hub> [--off]`, or **Reach
+  this computer through … too** in the desktop's **Pair Device** dialog with
+  the hub selected (`MachineShare`). Either sets `share_through: true` on the
+  saved connection to the hub in `remote_connections` (`settings.json`) and
+  starts the link at once. The connection needs a saved token. The spoke's daemon reads saved connections every 30 s, as it
+  does for tunnels, and keeps a link to each such hub: a WebSocket to
+  `GET /v1/relay/link?name=<machine>`, authorized with the connection's bearer
+  token and TLS pin. A link that drops is tried again after 1 s, doubling to a
+  minute. The machine name is the spoke's host name, lowercased and cut at the
+  first dot.
+- **Ports (hub):** each machine name gets a port of its own on the hub, kept in
+  `<profile>/relay.json` so it stays the same across links and restarts. The
+  ports come from `OKENA_RELAY_PORTS=<start>-<end>`, else the 99 ports after
+  the hub's own (`OKENA_REMOTE_PORT=44100` gives 44101–44199). The hub listens
+  on a machine's port only while that machine is linked, on the same addresses
+  as its own server. A second link with the same name replaces the first.
+- **Connecting (clients):** a client adds the hub's host with the machine's
+  port, as it would any server. `GET /v1/relay/machines` on the hub lists the
+  names, ports and whether each is linked now.
+- **What passes through:** the hub passes each connection to the spoke as a
+  byte stream over the link (streams multiplexed over the one WebSocket). TLS
+  runs end to end with the spoke's own certificate, generated if the spoke had
+  none, so the hub cannot read or change the traffic, and the spoke's own
+  tokens authorize. The spoke serves relayed clients as remote peers: they are
+  never treated as local, whatever address the link has, so the same-host
+  routes (daemon management, `DELETE /v1/pair-code`) refuse them and every
+  other route wants a token.
+- **Pairing codes:** the hub can ask a spoke linked to it for a fresh pairing
+  code over the link. A linked pairing with the hub (`POST /v1/pair?linked=1`)
+  lists every linked spoke at the host the device used for the hub and the
+  spoke's port, with such a code, so pairing a phone with the hub pairs it
+  with the spoke too (its certificate pinned on first use, end to end). Sharing a machine through a hub therefore lets anyone the
+  hub authorizes pair a device with that machine: share only through a daemon
+  you would trust with the machine itself.
 
 ## Port Binding
 

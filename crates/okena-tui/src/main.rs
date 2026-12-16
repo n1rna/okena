@@ -856,6 +856,7 @@ fn connection_config(args: &Args) -> Result<RemoteConnectionConfig> {
         pinned_cert_sha256,
         local_endpoint,
         ssh: None,
+        share_through: false,
     };
     check_credential_exposure(
         &config,
@@ -1151,6 +1152,7 @@ mod tests {
             pinned_cert_sha256: None,
             local_endpoint: Some(endpoint),
             ssh: None,
+            share_through: false,
         };
 
         let pipe = config(LocalEndpoint::NamedPipe {

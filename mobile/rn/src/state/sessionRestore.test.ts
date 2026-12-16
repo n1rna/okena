@@ -57,6 +57,8 @@ function stubNative(connect: jest.Mock): ConnectionNative {
     getCertFingerprint: () => 'fp',
     canReportCertFingerprint: () => true,
     pair: () => Promise.resolve(),
+    takeLinkedMachines: () => [],
+    pairMachine: () => Promise.reject(new Error('unused')),
     disconnect: () => {},
     connectionStatus: () => ({ kind: 'connecting' }),
     secondsSinceActivity: () => 0,

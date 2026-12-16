@@ -420,6 +420,25 @@ export interface SavedToken {
   obtainedAt?: number;
 }
 
+/** A machine a linked pairing listed, with a pairing code of its own. */
+export interface LinkedMachine {
+  name: string;
+  host: string;
+  port: number;
+  code: string;
+  /** The certificate the listing server pinned for it, when it has one. */
+  fingerprint?: string;
+}
+
+/** What pairing with a listed machine gave. */
+export interface PairedServer {
+  token: string;
+  /** Unix seconds. */
+  obtainedAt: number;
+  fingerprint?: string;
+  tls: boolean;
+}
+
 export interface OkenaNative {
   // ── connection.rs ──────────────────────────────────────────────────────
 
@@ -473,6 +492,24 @@ export interface OkenaNative {
 
   /** Pair with the server using a pairing code (async — awaits the server). */
   pair(connId: ConnId, code: string): Promise<void>;
+
+  /**
+   * The other machines the last pairing on `connId` listed, each with a code
+   * of its own (each listed once). Empty on a binding built before linked
+   * pairing.
+   */
+  takeLinkedMachines(connId: ConnId): LinkedMachine[];
+
+  /**
+   * Pair with a listed machine using its code: the phone gets its own token
+   * and pins the certificate (the listed one when given).
+   */
+  pairMachine(
+    host: string,
+    port: number,
+    code: string,
+    fingerprint: string | undefined,
+  ): Promise<PairedServer>;
 
   /** Close the WS and clean up. */
   disconnect(connId: ConnId): void;
@@ -1090,6 +1127,27 @@ export function getOkenaNative(): OkenaNative {
       canReconnectNow: () => typeof gen.reconnectNow === 'function',
       getCertFingerprint: (connId: ConnId) =>
         pinsReadable ? gen.getCertFingerprint(connId) : undefined,
+      takeLinkedMachines: (connId: ConnId): LinkedMachine[] =>
+        typeof gen.takeLinkedMachines === 'function'
+          ? (gen.takeLinkedMachines(connId) as LinkedMachine[])
+          : [],
+      pairMachine: async (
+        host: string,
+        port: number,
+        code: string,
+        fingerprint: string | undefined,
+      ): Promise<PairedServer> => {
+        if (typeof gen.pairMachine !== 'function') {
+          throw new Error('this build cannot pair with listed machines');
+        }
+        const paired = (await gen.pairMachine(host, port, code, fingerprint)) as {
+          token: string;
+          obtainedAt: bigint;
+          fingerprint?: string;
+          tls: boolean;
+        };
+        return { ...paired, obtainedAt: Number(paired.obtainedAt) };
+      },
       // The binding takes and returns the age as an i64 (`bigint`). One built
       // before token refresh ignores the extra argument.
       connect: (

@@ -1066,6 +1066,12 @@ pub struct RemoteClient<H: ConnectionHandler> {
     windows: Arc<std::sync::RwLock<Vec<ApiWindow>>>,
     /// Lifecycle signals into the background task (retry now, probe, pause).
     control: SessionControl,
+    /// Ask the server, when pairing, for the other machines it is connected
+    /// to (`POST /v1/pair?linked=1`). Off by default: the desktop pairs one
+    /// machine at a time; a phone pairs everything in one go.
+    pair_linked: bool,
+    /// The machines the last pairing listed, for the caller to pair next.
+    linked_machines: Arc<std::sync::Mutex<Vec<okena_core::api::LinkedMachine>>>,
 }
 
 impl<H: ConnectionHandler> RemoteClient<H> {
@@ -1093,7 +1099,22 @@ impl<H: ConnectionHandler> RemoteClient<H> {
             visible_projects: Arc::new(std::sync::RwLock::new(Vec::new())),
             windows: Arc::new(std::sync::RwLock::new(Vec::new())),
             control: SessionControl::new(),
+            pair_linked: false,
+            linked_machines: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
+    }
+
+    /// Ask for the other machines the server is connected to when pairing.
+    pub fn set_pair_linked(&mut self, linked: bool) {
+        self.pair_linked = linked;
+    }
+
+    /// Take the machines the last pairing listed (each once).
+    pub fn take_linked_machines(&self) -> Vec<okena_core::api::LinkedMachine> {
+        self.linked_machines
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
     }
 
     /// Retry right away: abort the in-flight reconnect attempt or backoff
@@ -1570,6 +1591,12 @@ impl<H: ConnectionHandler> RemoteClient<H> {
         let event_tx = self.event_tx.clone();
         let handler = self.handler.clone();
         let shared_token = self.shared_token.clone();
+        let pair_path = if self.pair_linked {
+            "/v1/pair?linked=1"
+        } else {
+            "/v1/pair"
+        };
+        let linked_machines = self.linked_machines.clone();
 
         // Create fresh WS message channel
         let (ws_tx, ws_rx) = ws_message_channel();
@@ -1610,9 +1637,10 @@ impl<H: ConnectionHandler> RemoteClient<H> {
             // POST /v1/pair with the code
             let pair_body = serde_json::json!({ "code": code });
             match client
-                .post(format!("{}/v1/pair", base_url))
+                .post(format!("{base_url}{pair_path}"))
                 .json(&pair_body)
-                .timeout(std::time::Duration::from_secs(10))
+                // A linked pairing waits for the other machines' codes too.
+                .timeout(std::time::Duration::from_secs(20))
                 .send()
                 .await
             {
@@ -1622,10 +1650,20 @@ impl<H: ConnectionHandler> RemoteClient<H> {
                         token: String,
                         #[allow(dead_code)]
                         expires_in: u64,
+                        #[serde(default)]
+                        machines: Vec<okena_core::api::LinkedMachine>,
                     }
                     match resp.json::<PairResp>().await {
                         Ok(pair_resp) => {
-                            log::info!("Paired with {}:{}", config.host, config.port);
+                            log::info!(
+                                "Paired with {}:{} ({} more machines listed)",
+                                config.host,
+                                config.port,
+                                pair_resp.machines.len()
+                            );
+                            if let Ok(mut list) = linked_machines.lock() {
+                                *list = pair_resp.machines.clone();
+                            }
 
                             // Update shared token
                             if let Ok(mut guard) = shared_token.write() {
@@ -3372,6 +3410,7 @@ mod tests {
             pinned_cert_sha256: None,
             local_endpoint,
             ssh: None,
+            share_through: false,
         }
     }
 

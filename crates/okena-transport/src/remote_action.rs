@@ -95,11 +95,15 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::AgentHandoverAttach { .. } => ActionClientKind::LongMutation,
         // A join replies with its job id at once, but reads `settings.json`
         // first; removing a machine writes it. Listing reads it too.
-        ActionRequest::MachineJoin { .. } | ActionRequest::MachineRemove { .. } => {
+        ActionRequest::MachineJoin { .. }
+        | ActionRequest::MachineRemove { .. }
+        | ActionRequest::MachineShare { .. } => {
             ActionClientKind::LongMutation
         }
         // The setup checklist waits on `gh auth status`, which asks GitHub.
         ActionRequest::MachineSetupStatus => ActionClientKind::LongMutation,
+        // Asks the other machine over the network, up to 15 s per try.
+        ActionRequest::MachinePairCode { .. } => ActionClientKind::LongMutation,
         // Each secret file is a call to 1Password, up to 15 s.
         ActionRequest::WorktreeSetupSyncSecrets { .. } => ActionClientKind::LongMutation,
         // Applying a setup file waits for its clones (the daemon stops
@@ -830,6 +834,7 @@ mod tests {
             pinned_cert_sha256: None,
             local_endpoint: None,
             ssh: None,
+            share_through: false,
         }
     }
 
@@ -992,6 +997,7 @@ mod tests {
             pinned_cert_sha256: None,
             local_endpoint: None,
             ssh: None,
+            share_through: false,
         }
     }
 

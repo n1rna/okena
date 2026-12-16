@@ -45,7 +45,15 @@ pub enum Command {
     },
     // ── KEPT (reimplemented under clap) ──────────────────────────────────────
     /// Generate a pairing code for remote clients
-    Pair,
+    Pair {
+        /// Pair with a machine this one is connected to (its name or
+        /// connection id) instead: the code comes from that machine
+        #[arg(long)]
+        machine: Option<String>,
+        /// Output JSON instead of the default plain text
+        #[arg(long)]
+        json: bool,
+    },
     /// Server health check
     Health {
         /// Output JSON instead of the default plain text
@@ -691,6 +699,16 @@ pub enum MachineCmd {
     Rm {
         /// Its name or connection id
         name: String,
+    },
+    /// Reach this machine through another one it is connected to (a devbox
+    /// your phone can reach, say): okena keeps a link to it, and that
+    /// machine gives this one a port of its own. `--off` stops.
+    Share {
+        /// The other machine's name or connection id
+        name: String,
+        /// Stop reaching this machine through it
+        #[arg(long)]
+        off: bool,
     },
 }
 

@@ -924,6 +924,7 @@ mod draft_tests {
                 pinned_cert_sha256: None,
                 local_endpoint: None,
                 ssh: None,
+                share_through: false,
             };
             let ctx = PaneContext {
                 client: okena_transport::remote_action::RemoteActionClient::new(

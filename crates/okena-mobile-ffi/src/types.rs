@@ -60,6 +60,28 @@ pub struct SavedToken {
     pub obtained_at: Option<i64>,
 }
 
+/// A machine to pair with next, listed by a linked pairing.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LinkedMachineInfo {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub code: String,
+    /// The certificate the listing server pinned for it; pass it on to
+    /// `pair_machine` so the phone checks the same one.
+    pub fingerprint: Option<String>,
+}
+
+/// What pairing with a listed machine gave.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PairedServer {
+    pub token: String,
+    /// Unix seconds.
+    pub obtained_at: i64,
+    pub fingerprint: Option<String>,
+    pub tls: bool,
+}
+
 /// A single terminal grid cell (flat, FFI-friendly).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CellData {

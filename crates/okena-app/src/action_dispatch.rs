@@ -2220,6 +2220,9 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::MachineJoinStatus { .. }
         | ActionRequest::MachineList
         | ActionRequest::MachineRemove { .. }
+        | ActionRequest::MachinePairTargets
+        | ActionRequest::MachinePairCode { .. }
+        | ActionRequest::MachineShare { .. }
         | ActionRequest::MachineSetupStatus
         | ActionRequest::MachineSetupApply { .. }
         | ActionRequest::MachineSetupExport

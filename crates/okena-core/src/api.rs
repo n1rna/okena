@@ -3451,6 +3451,27 @@ pub enum ActionRequest {
     MachineRemove {
         name: String,
     },
+    /// The saved connections a new device can be paired with through this
+    /// daemon: every one with a token. Replies `[{id, name, address}]`;
+    /// `address` is `host:port` when the machine is reached at an address
+    /// another device can use too (not a tunnel's near end on this machine).
+    MachinePairTargets,
+    /// A pairing code for a new device on a saved connection (name or
+    /// connection id). The daemon asks that machine with the token it saved;
+    /// the machine must be 0.15 or newer. Replies `{machine, code,
+    /// expires_in, address, fingerprint}`.
+    MachinePairCode {
+        name: String,
+    },
+    /// Reach this machine through a saved connection (name or connection
+    /// id), or stop: sets the connection's `share_through`, and this daemon
+    /// keeps a relay link to that machine while it is on
+    /// (`docs/reference/remote.md` § Reaching a machine through another).
+    /// Replies `{machine, share}`.
+    MachineShare {
+        name: String,
+        share: bool,
+    },
     /// What is set up on this machine and what is left: GitHub, git
     /// identity, the agent CLI, projects, the task tracker, Slack,
     /// automations, and a cmd-twr config to import when there is one.
@@ -3958,6 +3979,27 @@ pub struct PairRequest {
 pub struct PairResponse {
     pub token: String,
     pub expires_in: u64,
+    /// Asked for with `?linked=1`: the other machines this daemon is
+    /// connected to, each with a fresh pairing code of its own, so one code
+    /// pairs a device with all of them. The device pairs with each machine
+    /// itself and gets its own token and certificate pin. Empty (and left
+    /// out) when not asked for or when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<LinkedMachine>,
+}
+
+/// A machine to pair with next, as `POST /v1/pair?linked=1` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedMachine {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub code: String,
+    pub expires_in: u64,
+    /// The machine's certificate fingerprint, as the daemon that listed it
+    /// pinned it; none when it was reached without TLS.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
 }
 
 /// Generic error response
