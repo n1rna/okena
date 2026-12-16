@@ -178,6 +178,17 @@ mod tests {
     }
 
     #[test]
+    fn every_nav_shortcut_names_an_action_the_app_registers() {
+        for name in okena_views_sidebar::sidebar::nav_shortcut_actions() {
+            let bare = name.strip_prefix("okena::").expect("in the okena namespace");
+            assert!(
+                crate::keybindings::action_for_name(bare).is_some(),
+                "{name} is not an action the app registers"
+            );
+        }
+    }
+
+    #[test]
     fn every_section_reaches_the_nav_the_views_and_the_saved_layout() {
         // The nav, the pane's views and the window layout each read
         // `HarnessSection::all()` on their own. The pane's render is an

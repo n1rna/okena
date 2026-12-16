@@ -16,6 +16,43 @@ use okena_workspace::requests::WorkbenchRequest;
 
 use super::{Sidebar, SidebarList};
 
+/// The action that opens `section` from the keyboard, by its registered name:
+/// the sidebar cannot name the app's action types, and a name lets the hint
+/// follow whatever the user rebound it to.
+fn section_action(section: HarnessSection) -> &'static str {
+    match section {
+        HarnessSection::Home => "okena::ShowHome",
+        HarnessSection::Tasks => "okena::ShowHarness",
+        HarnessSection::Library => "okena::ShowLibrary",
+    }
+}
+
+/// The overview a list opens, as for [`section_action`].
+fn overview_action(list: SidebarList) -> &'static str {
+    match list {
+        SidebarList::Agents => "okena::ShowAgentsOverview",
+        SidebarList::Projects => "okena::ShowProjectsOverview",
+    }
+}
+
+/// Every action name the nav shows a shortcut for. Public so the app can
+/// check each one names an action it registers: a stale name would only lose
+/// its hint, silently.
+pub fn nav_shortcut_actions() -> Vec<&'static str> {
+    HarnessSection::all()
+        .into_iter()
+        .map(section_action)
+        .chain([SidebarList::Agents, SidebarList::Projects].map(overview_action))
+        .collect()
+}
+
+/// The shortcut bound to the action named `name`, formatted as tooltips show
+/// it (`⌘K ⌘H`), or `None` when it is unbound.
+fn shortcut_label(name: &str, cx: &App) -> Option<SharedString> {
+    let action = cx.build_action(name, None).ok()?;
+    okena_ui::shortcuts::shortcut_for_action_in(action.as_ref(), &[], cx).map(SharedString::from)
+}
+
 /// The harness views the nav lists, in order, with each entry's element id.
 ///
 /// Public so the app can check that the nav, the views and the saved window
@@ -56,6 +93,7 @@ impl Sidebar {
                 is_active,
                 cx,
             )
+            .child(shortcut_hint(shortcut_label(overview_action(list), cx), cx))
             .on_click(cx.listener(move |this, _, _window, cx| {
                 this.open_overview(list, cx);
             }))
@@ -72,6 +110,7 @@ impl Sidebar {
             let broker = self.request_broker.clone();
             let is_active = active == Some(section);
             self.nav_item(id, section.label(), is_active, cx)
+                .child(shortcut_hint(shortcut_label(section_action(section), cx), cx))
                 .on_click(move |_, _window, cx| {
                     broker.update(cx, |b, cx| {
                         b.push_workbench_request(WorkbenchRequest::OpenHarnessView(section), cx);
@@ -86,6 +125,7 @@ impl Sidebar {
                 let broker = self.request_broker.clone();
                 let is_active = active == Some(section);
                 self.nav_item(id, section.label(), is_active, cx)
+                    .child(shortcut_hint(shortcut_label(section_action(section), cx), cx))
                     .on_click(move |_, _window, cx| {
                         broker.update(cx, |b, cx| {
                             b.push_workbench_request(
@@ -175,6 +215,18 @@ impl Sidebar {
                     .child(divider())
             })
     }
+}
+
+/// A nav entry's shortcut, right-aligned and muted; nothing when unbound.
+fn shortcut_hint(shortcut: Option<SharedString>, cx: &App) -> impl IntoElement {
+    let t = theme(cx);
+    div()
+        .ml_auto()
+        .pl(px(8.0))
+        .flex_shrink_0()
+        .text_size(ui_text_ms(cx))
+        .text_color(rgb(t.text_muted))
+        .children(shortcut)
 }
 
 impl Sidebar {
