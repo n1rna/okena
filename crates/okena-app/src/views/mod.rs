@@ -12,6 +12,7 @@
 // Submodules
 pub(crate) mod agent_jump;
 pub mod agent_session;
+pub mod agent_chat;
 pub mod agent_studio;
 pub mod canvas_kit;
 pub mod chrome;

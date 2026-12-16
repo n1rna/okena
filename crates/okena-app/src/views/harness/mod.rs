@@ -19,7 +19,7 @@ mod library_freeform;
 mod library_knowledge;
 mod library_spec;
 mod library_view;
-mod markdown;
+pub(crate) mod markdown;
 mod new_task_form;
 mod project_detail;
 mod project_run;

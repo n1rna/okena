@@ -319,6 +319,51 @@ impl RemoteActionClient {
         &self.inner.config.id
     }
 
+    /// `GET` a JSON route outside `/v1/actions`, such as the Claude
+    /// transcript. Blocking, like [`Self::post_action`]: call it off the UI
+    /// thread. Path segments and query values are percent-encoded.
+    pub fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<T, JsonRequestError> {
+        let (client, url) = self.json_route(segments, query)?;
+        send_json_request_blocking(client.get(url), &self.inner.token)
+    }
+
+    /// `POST` a JSON body to a route; see [`Self::get_json`].
+    pub fn post_json<T: serde::de::DeserializeOwned, B: serde::Serialize + ?Sized>(
+        &self,
+        segments: &[&str],
+        body: &B,
+    ) -> Result<T, JsonRequestError> {
+        let (client, url) = self.json_route(segments, &[])?;
+        send_json_request_blocking(client.post(url).json(body), &self.inner.token)
+    }
+
+    /// The fast client and the URL of a route on this connection.
+    fn json_route(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<(reqwest::blocking::Client, reqwest::Url), JsonRequestError> {
+        let (client, _) = self
+            .inner
+            .fast
+            .get_or_init(|| {
+                crate::remote_http::blocking_client_and_url(
+                    &self.inner.config,
+                    ACTIONS_PATH,
+                    std::time::Duration::from_secs(FAST_TIMEOUT_SECS),
+                )
+            })
+            .as_ref()
+            .map_err(|error| JsonRequestError::Transport(error.clone()))?;
+        let url = route_url(&self.inner.config.http_url(""), segments, query)
+            .map_err(JsonRequestError::Transport)?;
+        Ok((client.clone(), url))
+    }
+
     pub fn connection_name(&self) -> &str {
         &self.inner.config.name
     }
@@ -573,7 +618,7 @@ async fn read_limited_body_async(response: &mut reqwest::Response) -> Result<Vec
 }
 
 /// Failure of a JSON request to a daemon route outside `/v1/actions`.
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", feature = "blocking-http"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JsonRequestError {
     /// The server answered with a non-success status; `body` is its text.
@@ -582,7 +627,7 @@ pub enum JsonRequestError {
     Transport(String),
 }
 
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", feature = "blocking-http"))]
 impl std::fmt::Display for JsonRequestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -651,7 +696,7 @@ const FAST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(FAST_TI
 #[cfg(feature = "client")]
 const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", feature = "blocking-http"))]
 fn route_url(
     origin: &str,
     segments: &[&str],
@@ -685,6 +730,36 @@ async fn send_json_request<T: serde::de::DeserializeOwned>(
     let body = read_limited_body_async(&mut response)
         .await
         .map_err(JsonRequestError::Transport)?;
+    if !status.is_success() {
+        return Err(JsonRequestError::Status {
+            status: status.as_u16(),
+            body: String::from_utf8_lossy(&body).into_owned(),
+        });
+    }
+    serde_json::from_slice(&body)
+        .map_err(|e| JsonRequestError::Transport(format!("Failed to parse response: {e}")))
+}
+
+/// The blocking twin of `send_json_request`, with the same size limit.
+#[cfg(feature = "blocking-http")]
+fn send_json_request_blocking<T: serde::de::DeserializeOwned>(
+    request: reqwest::blocking::RequestBuilder,
+    token: &str,
+) -> Result<T, JsonRequestError> {
+    use std::io::Read as _;
+    let resp = request
+        .bearer_auth(token)
+        .send()
+        .map_err(|e| JsonRequestError::Transport(format!("HTTP request failed: {e}")))?;
+    reject_declared_oversize(resp.content_length()).map_err(JsonRequestError::Transport)?;
+    let status = resp.status();
+    let mut body = Vec::new();
+    resp.take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| JsonRequestError::Transport(format!("Failed to read response: {e}")))?;
+    if body.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err(JsonRequestError::Transport(response_too_large_error()));
+    }
     if !status.is_success() {
         return Err(JsonRequestError::Status {
             status: status.as_u16(),

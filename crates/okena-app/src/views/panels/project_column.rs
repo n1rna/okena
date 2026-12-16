@@ -199,6 +199,12 @@ pub struct ProjectColumn {
     /// Whether the info panel showed in the last frame: what the shortcut
     /// flips.
     info_showing: bool,
+    /// The chat view of a session whose agent is Claude, built on first use
+    /// and rebuilt when the agent's terminal changes.
+    chat: Option<Entity<crate::views::agent_chat::AgentChat>>,
+    /// Whether the user switched this session's column to its terminal. A
+    /// Claude session opens on its chat.
+    chat_off: bool,
 }
 
 /// Width of the floating info panel.
@@ -422,7 +428,52 @@ impl ProjectColumn {
             info_expanded: false,
             info_full: false,
             info_showing: false,
+            chat: None,
+            chat_off: false,
         }
+    }
+
+    /// The terminal a chat can read: a session's agent pane, when Claude
+    /// runs there and the column can reach the daemon.
+    fn chat_terminal(&self, project: &ProjectData) -> Option<String> {
+        if info_kind(project) != InfoKind::Agent || self.info_panel_ctx.is_none() {
+            return None;
+        }
+        let layout = project.layout.as_ref()?;
+        let id = layout.agent_terminal_id().or_else(|| layout.visible_terminal_id())?;
+        let title = self.terminals.lock().get(&id).and_then(|t| t.title());
+        (project.terminal_agent(&id, title.as_deref())?.as_str() == "claude").then_some(id)
+    }
+
+    /// The chat on `terminal_id`, built when there is none for it yet.
+    fn ensure_chat(
+        &mut self,
+        terminal_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::views::agent_chat::AgentChat>> {
+        let client = self.info_panel_ctx.as_ref()?.client.clone();
+        let wanted = okena_transport::client::strip_prefix(terminal_id, client.connection_id());
+        if let Some(chat) = &self.chat
+            && chat.read(cx).terminal_id() == wanted
+        {
+            return Some(chat.clone());
+        }
+        let chat = cx.new(|cx| crate::views::agent_chat::AgentChat::new(client, terminal_id, cx));
+        self.chat = Some(chat.clone());
+        Some(chat)
+    }
+
+    /// The chat to show in place of the pane tree, when this column shows one.
+    fn chat_view(&mut self, project: &ProjectData, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let terminal = self.chat_terminal(project);
+        if terminal.is_none() {
+            self.chat = None;
+        }
+        if self.chat_off {
+            return None;
+        }
+        let chat = self.ensure_chat(&terminal?, cx)?;
+        Some(div().size_full().min_h_0().child(chat).into_any_element())
     }
 
     /// Identifies which window-scoped slot on the shared `Workspace` this
@@ -1604,8 +1655,45 @@ impl ProjectColumn {
                 .into_any_element()
         });
 
+        // Chat or terminal, for a session whose agent is Claude.
+        let chat_switch: Option<AnyElement> = self.chat_terminal(project).map(|_| {
+            let chat_on = !self.chat_off;
+            let column = cx.entity().downgrade();
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(okena_ui::toggle::segmented_control(
+                    "chat-switch",
+                    &[
+                        okena_ui::toggle::Segment {
+                            id: "chat".into(),
+                            label: "Chat",
+                            selected: chat_on,
+                            disabled: false,
+                            tooltip: Some("The conversation, readable".into()),
+                        },
+                        okena_ui::toggle::Segment {
+                            id: "terminal".into(),
+                            label: "Terminal",
+                            selected: !chat_on,
+                            disabled: false,
+                            tooltip: Some("The agent's terminal".into()),
+                        },
+                    ],
+                    &t,
+                    cx,
+                    move |index, _window, cx| {
+                        let _ = column.update(cx, |this, cx| {
+                            this.chat_off = index == 1;
+                            cx.notify();
+                        });
+                    },
+                ))
+                .into_any_element()
+        });
+
         let right_controls = h_flex()
             .gap(px(8.0))
+            .when_some(chat_switch, |d, switch| d.child(switch))
             .child(self.render_hidden_taskbar(project, t, cx))
             .child(
                 h_flex()
@@ -2128,10 +2216,14 @@ impl Render for ProjectColumn {
                     // place of it when the column is too narrow for both.
                     ColumnContent::Layout if show_info => {
                         let path = project.path.clone();
+                        let chat_project = project.clone();
                         self.render_with_info(
                             &project,
                             true,
                             move |this, cx| {
+                                if let Some(chat) = this.chat_view(&chat_project, cx) {
+                                    return Some(chat);
+                                }
                                 this.ensure_layout_container(path, cx);
                                 this.layout_container.clone().map(|container| {
                                     AnyView::from(container)
@@ -2150,6 +2242,7 @@ impl Render for ProjectColumn {
                         cx,
                     ),
                     ColumnContent::Layout => {
+                        let chat = self.chat_view(&project, cx);
                         self.ensure_layout_container(project.path.clone(), cx);
 
                         div()
@@ -2157,11 +2250,14 @@ impl Render for ProjectColumn {
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
-                            .when_some(self.layout_container.clone(), |d, container| {
-                                d.child(
-                                    AnyView::from(container)
-                                        .cached(StyleRefinement::default().size_full()),
-                                )
+                            .when_some(chat, |d, chat| d.child(chat))
+                            .when(self.chat_off || self.chat.is_none(), |d| {
+                                d.when_some(self.layout_container.clone(), |d, container| {
+                                    d.child(
+                                        AnyView::from(container)
+                                            .cached(StyleRefinement::default().size_full()),
+                                    )
+                                })
                             })
                             .into_any_element()
                     }

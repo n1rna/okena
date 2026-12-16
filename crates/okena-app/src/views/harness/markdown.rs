@@ -62,6 +62,15 @@ impl HarnessPane {
         doc: &MarkdownDocument,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        markdown_blocks(doc, cx)
+    }
+}
+
+/// Every block of a parsed Markdown document, spaced the way the file viewer
+/// spaces them. Shared with any view that shows Markdown, such as the agent
+/// chat.
+pub(crate) fn markdown_blocks(doc: &MarkdownDocument, cx: &App) -> Vec<AnyElement> {
+    {
         let t = theme(cx);
         (0..doc.node_count())
             .filter_map(|idx| {
