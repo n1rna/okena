@@ -336,7 +336,9 @@ impl TerminalState {
     ) -> Result<PtyRoute, ClaudeRemoteError> {
         // Typing into a pane without Claude would run the prompt in a shell.
         // Hooks outlive a `claude` that crashed, so the foreground decides.
-        if !runs_claude(info) || (!self.hooks_live() && info.lifecycle.is_none()) {
+        // Without hooks or a reported state, Claude in front is enough: a
+        // prompt typed mid-turn waits in Claude's own input queue.
+        if !runs_claude(info) {
             return Err(ClaudeRemoteError::NoClaudeSession);
         }
         if self.busy(now, info.lifecycle) == Some(true) {
@@ -2436,6 +2438,25 @@ mod tests {
 
         assert_eq!(delivery.expect("accepted"), ApiClaudePromptDelivery::Queued);
         assert_eq!(queued_prompts(&hub, "t1"), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_is_typed_into_claude_without_hooks_or_a_reported_state() {
+        // An agent okena started without the bundled plugin: no hooks, no
+        // lifecycle, `claude` in front. Its chat must still be able to send.
+        let (hub, _version, mut pty) = hub_with_daemon(claude_in_pane());
+
+        let delivery = hub.send_prompt("t1", "carry on".into(), None).await;
+
+        assert_eq!(delivery.expect("delivered"), ApiClaudePromptDelivery::Pty);
+        assert_eq!(pty.recv().await.as_deref(), Some("paste t1 carry on"));
+        assert_eq!(pty.recv().await.as_deref(), Some("enter t1"));
+        // A shell in front still gets nothing.
+        let (hub, _version, _pty) = hub_with_daemon(shell_in_pane());
+        assert!(matches!(
+            hub.send_prompt("t1", "carry on".into(), None).await,
+            Err(ClaudeRemoteError::NoClaudeSession)
+        ));
     }
 
     #[tokio::test]

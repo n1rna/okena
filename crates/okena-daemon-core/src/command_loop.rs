@@ -6131,8 +6131,7 @@ pub async fn daemon_command_loop(
                             spawn_blocking_command_with(reply, &runtime, move || {
                                 let shell_pid = backend.get_foreground_shell_pid(&terminal_id);
                                 serialize_terminal_info(ClaudeTerminalInfo {
-                                    foreground_command: shell_pid
-                                        .and_then(okena_terminal::terminal::foreground_command),
+                                    foreground_command: shell_pid.and_then(pane_foreground),
                                     shell_idle: shell_pid.is_some_and(shell_is_idle),
                                     ..info
                                 })
@@ -6153,6 +6152,18 @@ pub async fn daemon_command_loop(
 
 /// The pane's shell is known to run nothing. A shell replaced by
 /// `exec claude` is `claude` itself, which may run no child either.
+/// What runs in front in a pane whose root process is `shell_pid`. A pane
+/// okena starts an agent in runs `claude` itself, with no shell around it
+/// (under dtach, say): then `claude` is in front, not whichever tool or MCP
+/// server it started first.
+fn pane_foreground(shell_pid: u32) -> Option<String> {
+    let root = okena_terminal::terminal::process_name(shell_pid);
+    if root.as_deref() == Some("claude") {
+        return root;
+    }
+    okena_terminal::terminal::foreground_command(shell_pid)
+}
+
 fn shell_is_idle(shell_pid: u32) -> bool {
     okena_terminal::terminal::process_name(shell_pid).is_some_and(|name| name != "claude")
         && okena_terminal::terminal::has_no_child_processes(shell_pid)
