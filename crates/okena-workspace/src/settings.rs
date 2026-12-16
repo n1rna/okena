@@ -3008,6 +3008,7 @@ mod tests {
     const FORK_ADDED_SETTINGS_KEYS: &[&str] = &[
         "spaces",
         "agent_panel_pins",
+        "agent_chat_by_default",
         "active_space",
         "harness",
         "harness_files",
