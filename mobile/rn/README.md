@@ -109,8 +109,13 @@ The workflow produces artifacts; it does not create a Play listing or roll out a
 
 Okena mobile controls an existing Okena server; it does not provide a shell on the phone.
 Run the desktop/server on a host reachable from the phone over LAN or VPN. Add its host
-and port (normally 19100), keep TLS enabled, and enter the pairing code from `okena pair`.
+and port (normally 19100), keep **Require TLS** on, and enter the pairing code from `okena pair`.
 The code expires after 60 seconds. For an emulator, `10.0.2.2` addresses the development host.
+
+A daemon that speaks plain HTTP, such as one on a devbox reached over a tailnet, needs
+**Require TLS** off. The app then tries HTTPS first and falls back to HTTP. A server added
+that way keeps its token without a certificate pin; once it answers over HTTPS, its
+certificate is pinned and TLS is required from then on.
 
 ## iOS toolchain
 

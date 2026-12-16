@@ -26,6 +26,7 @@ import {
   Modal,
   Pressable,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -198,12 +199,14 @@ const AddServerSheet: React.FC<{
   const [host, setHost] = useState('');
   const [port, setPort] = useState(DEFAULT_PORT);
   const [label, setLabel] = useState('');
+  const [tls, setTls] = useState(true);
 
   // Reset fields each time the sheet is opened.
   const reset = () => {
     setHost('');
     setPort(DEFAULT_PORT);
     setLabel('');
+    setTls(true);
   };
 
   const trimmedHost = host.trim();
@@ -216,6 +219,7 @@ const AddServerSheet: React.FC<{
       host: trimmedHost,
       port: Number.isFinite(parsedPort) ? parsedPort : 19100,
       label: label.trim() === '' ? undefined : label.trim(),
+      tls,
     });
     onAdd(server);
     reset();
@@ -275,6 +279,22 @@ const AddServerSheet: React.FC<{
               autoCapitalize="words"
               onSubmitEditing={submit}
             />
+            <View style={styles.switchRow}>
+              <View style={styles.switchText}>
+                <Text style={styles.switchLabel}>Require TLS</Text>
+                <Text style={styles.switchHint}>
+                  {tls
+                    ? 'Connect over HTTPS only.'
+                    : 'Try HTTPS, then plain HTTP. Only for a server reached over a tailnet or VPN, such as a devbox.'}
+                </Text>
+              </View>
+              <Switch
+                value={tls}
+                onValueChange={setTls}
+                accessibilityLabel="Require TLS"
+                trackColor={{ true: OkenaColors.accent }}
+              />
+            </View>
 
             <Pressable
               disabled={!canSubmit}
@@ -435,6 +455,10 @@ const styles = StyleSheet.create({
   },
   sheetSub: { ...OkenaTypography.callout, color: OkenaColors.textTertiary, marginTop: 4, marginBottom: 24 },
   field: { marginBottom: 14 },
+  switchRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 20, gap: 12 },
+  switchText: { flex: 1 },
+  switchLabel: { ...OkenaTypography.body },
+  switchHint: { ...OkenaTypography.caption, color: OkenaColors.textTertiary, marginTop: 2 },
   fieldLabel: { ...OkenaTypography.caption, color: OkenaColors.textSecondary, marginBottom: 6 },
   input: {
     height: 44,

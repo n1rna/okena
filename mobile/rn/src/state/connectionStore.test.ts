@@ -92,23 +92,24 @@ describe('connectSavedServer', () => {
     );
   });
 
-  it('withholds a saved token on a plaintext server too', () => {
+  it('replays the token of a server the user added with TLS off', () => {
     const connect = jest.fn(() => 'conn-1');
     const server = createSavedServer({
-      host: 'okena.lan',
-      port: 19100,
+      host: 'devbox',
+      port: 44100,
       token: 'saved-token',
+      tokenObtainedAt: 1_700_000_000,
       tls: false,
     });
 
     connectSavedServer({ connect }, server);
     expect(connect).toHaveBeenCalledWith(
-      'okena.lan',
-      19100,
-      undefined,
+      'devbox',
+      44100,
+      'saved-token',
       false,
       undefined,
-      undefined,
+      1_700_000_000,
     );
   });
 

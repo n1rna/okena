@@ -242,9 +242,14 @@ function persistServers(servers: readonly SavedServer[]): void {
  * Whether the saved credentials for `server` rest on an established server
  * identity. Without a pin the transport accepts any certificate, so replaying
  * the bearer token would hand it to whoever answers — plaintext included.
+ *
+ * A server added with TLS off is the exception: its user chose plain HTTP
+ * (a daemon reached over a tailnet or VPN, which encrypts the traffic), so
+ * there is no certificate to pin and the token is replayed as it is. Once
+ * that server answers over TLS its fingerprint is pinned and `tls` turns on.
  */
 export function hasEstablishedTrust(server: SavedServer): boolean {
-  return server.fingerprint !== undefined;
+  return server.fingerprint !== undefined || !server.tls;
 }
 
 /**
