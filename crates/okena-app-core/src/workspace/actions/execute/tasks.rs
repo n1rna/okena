@@ -5308,6 +5308,7 @@ mod custom_session_tests {
     #[test]
     fn a_brief_without_projects_is_the_goal_and_the_reporting_rule() {
         // No project list and no context block when none were given — and,
+        // how to name the session first, then,
         // like every brief, how to look context up and how to report when it
         // stops to wait.
         let b = custom_brief(
@@ -5322,7 +5323,12 @@ mod custom_session_tests {
             .expect("context-lookup partial");
         let reporting = okena_knowledge::prompts::defaults::partial_body("reporting")
             .expect("reporting partial");
-        assert_eq!(b, format!("Do the thing\n\n{lookup}\n\n{reporting}"));
+        let naming = okena_knowledge::prompts::defaults::partial_body("naming")
+            .expect("naming partial");
+        assert_eq!(
+            b,
+            format!("Do the thing\n\n{naming}\n\n{lookup}\n\n{reporting}")
+        );
     }
 }
 

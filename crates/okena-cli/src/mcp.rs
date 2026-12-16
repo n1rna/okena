@@ -24,6 +24,20 @@ use std::io::{BufRead, Write};
 /// MCP revision this server implements.
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// What every agent on this server is told, whatever started it: a bare
+/// agent has no brief, so this is the only place it hears it should name its
+/// session.
+const INSTRUCTIONS: &str = "okena runs this agent in a session listed by its \
+title. Unless the session was started for a task (okena_whoami's `task`), \
+name it with okena_set_title as soon as you know what the work is: right \
+away when you were given a goal, after the first message when you were \
+started without one. Use 3 to 6 words about the work, not the repository. \
+Rename it when the work changes course.";
+
+/// The longest title `okena_set_title` keeps, in characters: past this a
+/// sidebar row truncates it anyway.
+const TITLE_MAX: usize = 60;
+
 /// JSON-RPC error codes used here (per the spec's reserved range).
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
@@ -84,6 +98,7 @@ fn dispatch(method: &str, params: &Value) -> Result<Value, Value> {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "okena", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": INSTRUCTIONS,
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
@@ -166,6 +181,22 @@ fn tool_definitions() -> Value {
                  (`okena_start_work`), `worktree` a checkout cut from one, \
                  `session` an agent's session.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "okena_set_title",
+            "description":
+                "Name this session: the title okena lists it by. Call it as soon \
+                 as you know what the work is, with 3 to 6 words about the work \
+                 (\"Fix login redirect loop\"), not the repository's name. Call \
+                 it again when the work changes course.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "The session's new title." }
+                },
+                "required": ["title"],
+                "additionalProperties": false
+            }
         },
         {
             "name": "okena_report_status",
@@ -1167,6 +1198,7 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         "okena_whoami" => whoami(),
         "okena_list_projects" => list_projects(),
         "okena_report_status" => report_status(&args),
+        "okena_set_title" => set_title(&args),
         "okena_report_spec" => report_spec(&args),
         "okena_list_subtasks" => list_subtasks(&args),
         "okena_list_containers" => list_containers(),
@@ -1361,6 +1393,34 @@ fn report_status(args: &Value) -> Result<Value, String> {
         super::api_action(&token, &body.to_string())?;
     }
     Ok(json!({ "ok": true, "project_id": session.project.id }))
+}
+
+/// The title `okena_set_title` gives: one line, trimmed, at most
+/// [`TITLE_MAX`] characters.
+fn session_title(args: &Value) -> Result<String, String> {
+    let title = str_arg(args, "title").unwrap_or("");
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return Err("`title` is required: a few words about the work".into());
+    }
+    if line.chars().count() <= TITLE_MAX {
+        return Ok(line);
+    }
+    let cut: String = line.chars().take(TITLE_MAX).collect();
+    Ok(cut.trim_end().to_string())
+}
+
+/// Rename this agent's session. Identity comes from the terminal, so an
+/// agent can only rename its own.
+fn set_title(args: &Value) -> Result<Value, String> {
+    let title = session_title(args)?;
+    let session = current_session()?;
+    action(&json!({
+        "action": "rename_project",
+        "project_id": session.project.id,
+        "name": title,
+    }))?;
+    Ok(json!({ "ok": true, "title": title }))
 }
 
 /// Tell okena which OpenSpec change this session is on. Only the fields
@@ -3177,6 +3237,7 @@ mod tests {
                 "okena_report_spec",
                 "okena_report_status",
                 "okena_set_task_state",
+                "okena_set_title",
                 "okena_start_session",
                 "okena_start_work",
                 "okena_stop_session",
@@ -3216,6 +3277,25 @@ mod tests {
         assert_eq!(link.group, Some(2));
         assert!(super::spec_args(&json!({})).is_err());
         assert!(super::spec_args(&json!({ "phase": "later" })).is_err());
+    }
+
+    #[test]
+    fn a_title_is_one_trimmed_line_of_bounded_length() {
+        assert_eq!(
+            super::session_title(&json!({ "title": "  Fix the\nlogin   loop " })).unwrap(),
+            "Fix the login loop"
+        );
+        assert!(super::session_title(&json!({ "title": "  " })).is_err());
+        assert!(super::session_title(&json!({})).is_err());
+        let long = "word ".repeat(30);
+        let cut = super::session_title(&json!({ "title": long })).unwrap();
+        assert!(cut.chars().count() <= super::TITLE_MAX && !cut.ends_with(' '));
+    }
+
+    #[test]
+    fn initialize_tells_agents_to_name_their_session() {
+        let r = dispatch("initialize", &json!({})).expect("initialize must succeed");
+        assert!(r["instructions"].as_str().is_some_and(|i| i.contains("okena_set_title")));
     }
 
     #[test]

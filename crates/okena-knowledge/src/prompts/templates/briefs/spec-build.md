@@ -10,6 +10,8 @@ Take this idea through the OpenSpec process of the repository at `{root_path}`:
 
 {workflow}
 
+{>naming}
+
 Keep okena told where the change stands with `okena_report_spec`, sending only what changed:
 - as soon as the change id is picked: `{ "change": "<id>", "phase": "shaping" }`;
 - once the Linear project and tickets exist: `linear_project` and `verify_ticket`, then `"phase": "building"` when agents are dispatched;

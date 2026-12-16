@@ -53,6 +53,7 @@ pub const fn file(flow: Flow) -> &'static str {
 /// description or none — and never how it is worded.
 pub const PARTIALS: &[(&str, &str)] = &[
     ("reporting", include_str!("templates/partials/reporting.md")),
+    ("naming", include_str!("templates/partials/naming.md")),
     (
         "no-description",
         include_str!("templates/partials/no-description.md"),

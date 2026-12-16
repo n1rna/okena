@@ -41,7 +41,11 @@ shown verbatim.
   not running has a dashed card on top of the list that starts it. A session's project is the repo of the
   worktrees on its tickets, else the repos it was given, else the checkout it
   runs in (`agent_links::session_repos`). A heading folds its sessions away and
-  counts them. A card's badge is its ticket key when it has one (its kind
+  counts them. A card's title is the session's name. An agent renames its
+  own session with the `okena_set_title` MCP tool (a `rename_project` of
+  its session); okena's MCP server tells every agent to do so once it knows
+  the work, unless the session was started for a task, and the free-form
+  and spec-build briefs ask for it first (`naming` partial). A card's badge is its ticket key when it has one (its kind
   otherwise); more tickets add `+N`, and hovering the badge lists them all.
   Cards working in several repos name their projects under the title.
   Agents on one piece of work are one [group](#agent-groups): the members

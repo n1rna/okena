@@ -461,6 +461,7 @@ the partial it picks.
 | Partial | Used for |
 |---|---|
 | `reporting` | Every flow sent on its own: report `state` and `suggestions` through `okena_report_status` when stopping to wait |
+| `naming` | Free-form agent sessions and spec builds: name the session with `okena_set_title` before anything else |
 | `no-description`, `no-description-yet` | A breakdown or draft brief when there is no description |
 | `given-projects`, `given-worktrees` | Heading over the `projects` list (`{list}`) |
 | `spec-store-note`, `spec-folder-note` | How to use the `openspec` CLI (`{store_id}`, `{change}`) |

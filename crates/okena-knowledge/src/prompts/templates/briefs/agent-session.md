@@ -5,6 +5,8 @@ for: agent-session
 ---
 {goal}{projects}{context}
 
+{>naming}
+
 {>context-lookup}
 
 {>reporting}
