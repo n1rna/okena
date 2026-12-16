@@ -582,6 +582,42 @@ agent works over `ssh` on what okena leaves to people: git access, `gh` and
 agent CLI logins, the repositories to clone, their own setup. Override the flow
 in a knowledge store to change what it is told.
 
+## Reaching a machine through another (relay)
+
+A machine clients cannot reach, such as a laptop behind NAT or a tailnet rule
+that lets nothing in, can share itself through a daemon they can reach, such as
+a devbox. The machine that shares itself is the *spoke*; the daemon it shares
+itself through is the *hub*.
+
+- **Turn it on (spoke):** set `share_through: true` on the saved connection to
+  the hub in `remote_connections` (`settings.json`). The connection needs a
+  saved token. The spoke's daemon reads saved connections every 30 s, as it
+  does for tunnels, and keeps a link to each such hub: a WebSocket to
+  `GET /v1/relay/link?name=<machine>`, authorized with the connection's bearer
+  token and TLS pin. A link that drops is tried again after 1 s, doubling to a
+  minute. The machine name is the spoke's host name, lowercased and cut at the
+  first dot.
+- **Ports (hub):** each machine name gets a port of its own on the hub, kept in
+  `<profile>/relay.json` so it stays the same across links and restarts. The
+  ports come from `OKENA_RELAY_PORTS=<start>-<end>`, else the 99 ports after
+  the hub's own (`OKENA_REMOTE_PORT=44100` gives 44101–44199). The hub listens
+  on a machine's port only while that machine is linked, on the same addresses
+  as its own server. A second link with the same name replaces the first.
+- **Connecting (clients):** a client adds the hub's host with the machine's
+  port, as it would any server. `GET /v1/relay/machines` on the hub lists the
+  names, ports and whether each is linked now.
+- **What passes through:** the hub passes each connection to the spoke as a
+  byte stream over the link (streams multiplexed over the one WebSocket). TLS
+  runs end to end with the spoke's own certificate, generated if the spoke had
+  none, so the hub cannot read or change the traffic, and the spoke's own
+  tokens authorize. The spoke serves relayed clients as remote peers: they are
+  never treated as local, whatever address the link has, so the same-host
+  routes (`/v1/pair-code`, daemon management) refuse them.
+- **Pairing codes:** the hub can ask a spoke linked to it for a fresh pairing
+  code over the link. Sharing a machine through a hub therefore lets anyone the
+  hub authorizes pair a device with that machine: share only through a daemon
+  you would trust with the machine itself.
+
 ## Port Binding
 
 The server tries ports 19100-19200 in order, falling back to an OS-assigned port if all are taken. The actual port is always reported in `remote.json` and the status bar.

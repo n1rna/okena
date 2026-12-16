@@ -3570,6 +3570,7 @@ mod workspace_tests {
                 pinned_cert_sha256: None,
                 local_endpoint: None,
                 ssh: None,
+                share_through: false,
             },
             state: Some(StateResponse {
                 spaces: Vec::new(),
@@ -5521,6 +5522,7 @@ mod gpui_tests {
                 pinned_cert_sha256: None,
                 local_endpoint: None,
                 ssh: None,
+                share_through: false,
             },
             state: Some(StateResponse {
                 spaces: Vec::new(),

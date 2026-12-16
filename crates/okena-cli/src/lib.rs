@@ -861,6 +861,7 @@ pub(crate) fn api_action(token: &str, body: &str) -> Result<String, String> {
         pinned_cert_sha256: None,
         local_endpoint: server.local_endpoint,
         ssh: None,
+        share_through: false,
     };
     match okena_transport::remote_action::RemoteActionClient::new(config, token.to_string())
         .post_action(action)?

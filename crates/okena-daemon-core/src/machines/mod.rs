@@ -98,11 +98,25 @@ async fn saved_connections() -> Vec<RemoteConnectionConfig> {
         .unwrap_or_default()
 }
 
-/// Bring the tunnels in line with the saved connections.
+/// Bring the tunnels, and the relay links this machine shares itself over,
+/// in line with the saved connections.
 async fn reconcile() {
     let Some(ctx) = CONTEXT.get() else { return };
     let connections = saved_connections().await;
     ctx.tunnels.reconcile(&connections);
+    if let Some(links) = okena_remote_server::relay::spoke_links() {
+        links.reconcile(relay_targets(&connections));
+    }
+}
+
+/// The hubs to keep relay links to: connections marked `share_through` that
+/// have a token (`docs/reference/remote.md` § Reaching a machine through
+/// another).
+fn relay_targets(connections: &[RemoteConnectionConfig]) -> Vec<okena_remote_server::relay::LinkTarget> {
+    connections
+        .iter()
+        .filter_map(okena_remote_server::relay::LinkTarget::from_config)
+        .collect()
 }
 
 /// Answer one of the `Machine*` actions.
@@ -271,6 +285,26 @@ pub fn connection_name(requested: Option<&str>, destination: &str, taken: &[&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_links_go_to_shared_connections_with_a_token() {
+        let conn = |id: &str, share: bool, token: Option<&str>| {
+            let mut c: RemoteConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "host": "hub.example", "port": 44100,
+            }))
+            .unwrap();
+            c.share_through = share;
+            c.saved_token = token.map(str::to_string);
+            c
+        };
+        let targets = relay_targets(&[
+            conn("shared", true, Some("t")),
+            conn("not-shared", false, Some("t")),
+            conn("no-token", true, None),
+        ]);
+        let ids: Vec<&str> = targets.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["shared"]);
+    }
 
     #[test]
     fn the_host_is_what_ssh_connects_to() {

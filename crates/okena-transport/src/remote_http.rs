@@ -75,6 +75,7 @@ mod tests {
             pinned_cert_sha256: Some("00".repeat(32)),
             local_endpoint,
             ssh: None,
+            share_through: false,
         }
     }
 
