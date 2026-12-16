@@ -342,6 +342,13 @@ impl Render for AgentChat {
         let empty = self.rows.is_empty();
         let placeholder = if let Some(error) = &self.error {
             Some(error.clone())
+        } else if empty && self.session.as_ref().is_some_and(|s| !s.has_transcript) {
+            Some(
+                "The daemon can't find this session's conversation yet. It learns where \
+                 Claude saves it from the session's status line, so it appears after \
+                 Claude's next turn."
+                    .to_string(),
+            )
         } else if empty && self.transcript.loaded {
             Some("No messages yet".to_string())
         } else if empty {
