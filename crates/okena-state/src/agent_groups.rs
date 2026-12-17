@@ -12,6 +12,7 @@
 //! session's report on its own agent's pane.
 
 use crate::active_agents::{ActiveAgent, AgentTier};
+use okena_core::agent_activity::AgentActivity;
 
 /// Which panes of a session run which agent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,38 +135,112 @@ pub fn as_entry(root: &str, members: &[ActiveAgent]) -> Option<ActiveAgent> {
     })
 }
 
-/// Which members a group shows: all of them when it is open; when folded,
-/// only those that need you or are working, so folding never hides an agent
-/// you have to look at. Returns one flag per tier given, and how many are
-/// hidden.
-pub fn shown_members(tiers: &[AgentTier], folded: bool) -> (Vec<bool>, usize) {
-    let shown: Vec<bool> = tiers
+/// Whether a group's top session can take its members' reports: its agent
+/// runs. A group whose parent is stopped has nobody to hand them to, so they
+/// come to you as before.
+pub fn parent_takes_reports(root: AgentActivity) -> bool {
+    !matches!(root, AgentActivity::Stopped)
+}
+
+/// What a member of a group shows *you*, given whether its parent takes its
+/// reports ([`parent_takes_reports`]).
+///
+/// A parent started its members and is briefed to review and clean up after
+/// them, so a member that is ready for review is the parent's to look at:
+/// to you it is waiting, and it does not put the group in "Needs you". One
+/// that is blocked or asks something still comes to you: a parent cannot
+/// grant a permission or always unblock a build.
+pub fn shown_to_you(activity: AgentActivity, parent_takes_reports: bool) -> AgentActivity {
+    match activity {
+        AgentActivity::ReadyForReview if parent_takes_reports => AgentActivity::Waiting,
+        other => other,
+    }
+}
+
+/// One member of a group, as its fold row and fold see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member {
+    /// Its tier for you, after [`shown_to_you`].
+    pub tier: AgentTier,
+    /// Ready for review, with its parent to look at it.
+    pub with_parent: bool,
+    /// Nothing left to do (`session_cleanup::finished`): listed apart, for
+    /// its parent or you to close.
+    pub finished: bool,
+}
+
+/// Where a member is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Among the group's members.
+    Listed,
+    /// In the group's "Finished" section.
+    Finished,
+    /// Not drawn: the group, or its finished section, is folded.
+    Hidden,
+}
+
+/// Where each member of a group goes. Open, every member is listed but the
+/// finished ones, which go to their own section, shown only when
+/// `finished_open`. Folded, only the members that need you stay in view: a
+/// folded group is one line, and nothing you have to look at hides in it.
+pub fn place_members(members: &[Member], folded: bool, finished_open: bool) -> Vec<Place> {
+    members
         .iter()
-        .map(|tier| !folded || *tier != AgentTier::Idle)
-        .collect();
-    let hidden = shown.iter().filter(|s| !**s).count();
-    (shown, hidden)
+        .map(|m| {
+            if m.tier == AgentTier::NeedsYou {
+                Place::Listed
+            } else if folded {
+                Place::Hidden
+            } else if m.finished {
+                if finished_open {
+                    Place::Finished
+                } else {
+                    Place::Hidden
+                }
+            } else {
+                Place::Listed
+            }
+        })
+        .collect()
 }
 
 /// What a group's fold row says: how many agents are in it beside the top
-/// one, how many need you, and — folded — how many quiet ones it hides.
-pub fn fold_summary(tiers: &[AgentTier], hidden: usize) -> String {
-    let needs = tiers.iter().filter(|t| **t == AgentTier::NeedsYou).count();
-    let noun = if tiers.len() == 1 { "agent" } else { "agents" };
-    let mut text = format!("{} more {noun}", tiers.len());
+/// one, then — of those not finished — how many need you, work, and are
+/// ready for the parent's review, and how many are finished.
+pub fn fold_summary(members: &[Member]) -> String {
+    let count = |f: &dyn Fn(&Member) -> bool| members.iter().filter(|m| f(m)).count();
+    let noun = if members.len() == 1 {
+        "agent"
+    } else {
+        "agents"
+    };
+    let mut parts = vec![format!("{} {noun}", members.len())];
+    let needs = count(&|m| m.tier == AgentTier::NeedsYou);
+    let working = count(&|m| m.tier == AgentTier::Working);
+    let ready = count(&|m| m.with_parent && !m.finished && m.tier == AgentTier::Idle);
+    let finished = count(&|m| m.finished && m.tier != AgentTier::NeedsYou);
     if needs > 0 {
-        text.push_str(&format!(" · {needs} need you"));
+        parts.push(format!(
+            "{needs} need{} you",
+            if needs == 1 { "s" } else { "" }
+        ));
     }
-    if hidden > 0 {
-        text.push_str(&format!(" · {hidden} quiet hidden"));
+    if working > 0 {
+        parts.push(format!("{working} working"));
     }
-    text
+    if ready > 0 {
+        parts.push(format!("{ready} to review"));
+    }
+    if finished > 0 {
+        parts.push(format!("{finished} finished"));
+    }
+    parts.join(" · ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use okena_core::agent_activity::AgentActivity;
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -285,21 +360,75 @@ mod tests {
         assert_eq!(AgentTier::of(entry.activity), AgentTier::Working);
     }
 
+    fn member(tier: AgentTier, with_parent: bool, finished: bool) -> Member {
+        Member {
+            tier,
+            with_parent,
+            finished,
+        }
+    }
+
     #[test]
-    fn folding_hides_only_quiet_members() {
-        let tiers = [AgentTier::Idle, AgentTier::NeedsYou, AgentTier::Working, AgentTier::Idle];
-        assert_eq!(shown_members(&tiers, false), (vec![true; 4], 0));
+    fn a_running_parent_takes_its_members_reviews_but_not_their_questions() {
         assert_eq!(
-            shown_members(&tiers, true),
-            (vec![false, true, true, false], 2)
+            shown_to_you(AgentActivity::ReadyForReview, true),
+            AgentActivity::Waiting
+        );
+        for a in [
+            AgentActivity::NeedsInput,
+            AgentActivity::Blocked,
+            AgentActivity::Unknown,
+        ] {
+            assert_eq!(shown_to_you(a, true), a, "{a:?}");
+        }
+        // A stopped parent takes nothing.
+        assert!(!parent_takes_reports(AgentActivity::Stopped));
+        assert_eq!(
+            shown_to_you(AgentActivity::ReadyForReview, false),
+            AgentActivity::ReadyForReview
         );
     }
 
     #[test]
-    fn the_fold_row_says_what_is_in_the_group() {
-        let tiers = [AgentTier::Idle, AgentTier::NeedsYou, AgentTier::Working];
-        assert_eq!(fold_summary(&tiers, 0), "3 more agents · 1 need you");
-        assert_eq!(fold_summary(&tiers, 1), "3 more agents · 1 need you · 1 quiet hidden");
-        assert_eq!(fold_summary(&[AgentTier::Idle], 1), "1 more agent · 1 quiet hidden");
+    fn a_folded_group_shows_only_what_needs_you() {
+        let members = [
+            member(AgentTier::Idle, true, false),
+            member(AgentTier::NeedsYou, false, false),
+            member(AgentTier::Working, false, false),
+            member(AgentTier::Idle, false, true),
+        ];
+        use Place::*;
+        assert_eq!(
+            place_members(&members, true, true),
+            [Hidden, Listed, Hidden, Hidden]
+        );
+        assert_eq!(
+            place_members(&members, false, false),
+            [Listed, Listed, Listed, Hidden]
+        );
+        assert_eq!(
+            place_members(&members, false, true),
+            [Listed, Listed, Listed, Finished]
+        );
+    }
+
+    #[test]
+    fn the_fold_row_counts_what_is_in_the_group() {
+        let members = [
+            member(AgentTier::Idle, true, false),
+            member(AgentTier::Idle, true, false),
+            member(AgentTier::NeedsYou, false, false),
+            member(AgentTier::Working, false, false),
+            member(AgentTier::Idle, true, true),
+            member(AgentTier::Idle, false, false),
+        ];
+        assert_eq!(
+            fold_summary(&members),
+            "6 agents · 1 needs you · 1 working · 2 to review · 1 finished"
+        );
+        assert_eq!(
+            fold_summary(&[member(AgentTier::Idle, false, false)]),
+            "1 agent"
+        );
     }
 }

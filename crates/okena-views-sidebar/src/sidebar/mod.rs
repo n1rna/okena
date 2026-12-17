@@ -18,8 +18,8 @@ mod renames;
 mod render;
 pub(crate) mod section_header;
 pub(crate) mod sections;
-pub(crate) mod status_groups;
 mod space_selector;
+pub(crate) mod status_groups;
 mod worktree;
 
 #[cfg(test)]
@@ -333,6 +333,9 @@ pub struct Sidebar {
     /// Whether the Active view also shows agents quiet for longer than the
     /// idle cutoff. A passing look, so not persisted.
     pub(crate) active_agents_show_all: bool,
+    /// Groups whose "Finished" section is open, by top session id. Shut by
+    /// default and a passing look, so not persisted.
+    pub(super) finished_open: std::collections::HashSet<String>,
 }
 
 impl Sidebar {
@@ -464,6 +467,7 @@ impl Sidebar {
             overflow_button_bounds: Bounds::default(),
             active_agents_order: Vec::new(),
             active_agents_show_all: false,
+            finished_open: Default::default(),
         }
     }
 

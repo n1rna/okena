@@ -52,8 +52,12 @@ shown verbatim.
   are listed under the top session's card as one line each (state dot,
   ticket key, name, state; its last status on hover) on a thin guide line, in
   its project section, after the agents opened in its own panes. A fold row
-  under the card counts them and those that need you; folding hides only the
-  quiet members.
+  under the card counts them ("17 agents · 1 needs you · 2 working · 9 to
+  review · 4 finished"). Folding leaves only the members that need you; the
+  fold is kept per window. Open, finished members go under a "Finished (n)"
+  line, shut until clicked, whose **Close n** closes them all (worktrees
+  removed when that loses nothing, as
+  [`okena_close_sessions`](automations.md#orchestrator) does).
   While the grid shows the Agents overview, every card and sub-agent line
   has a tick box: ticked means the session has a column in the overview. A row
   above the list counts them ("In overview: 4 of 9") and ticks All or None.
@@ -145,8 +149,9 @@ active more than a day ago are left out; a line at the foot counts them and
 you or is working is never left out, however old its last activity stamp.
 
 The unit listed is the [group](#agent-groups), placed by the member that asks
-most of you (`agent_groups::as_entry`): a group with one agent that needs you
-is under "Needs you", and one with a working member is never left out as
+most of you (`agent_groups::as_entry`, members read through
+`agent_groups::shown_to_you`): a group with one agent that needs you is under
+"Needs you", and one with a working member is never left out as
 quiet. It is drawn as in the grouped view — the top session's card, plus how
 long ago it was last active, the other members as lines, each with its own
 emphasis. Pins do not apply. A click focuses the session exactly
@@ -200,6 +205,18 @@ terminal, state and session panel. A session's group is everything
 that hangs from nothing itself, so a group never loops. The pure parts —
 cutting a list into groups, the group's lead, what a folded group still
 shows — are `okena-state/src/agent_groups.rs`.
+
+**The parent takes its members' reviews.** While the top session's agent
+runs (`agent_groups::parent_takes_reports`: it is not stopped), a member
+that is ready for review is the parent's to look at, not yours
+(`agent_groups::shown_to_you`): it does not put the group in "Needs you",
+count as needing you on the fold row, or stop the next-waiting-agent step.
+Its own line still says "ready for review". A member that is blocked, asks a
+question or is in a state this build does not know still comes to you. With
+the parent stopped, every member's state comes to you as it is.
+`okena_settle_session` lets a parent take one out of your "Needs you"
+otherwise, and finished members are for it to close
+([orchestrator](automations.md#orchestrator)).
 
 **Pane agents.** An agent opened in another pane of a session's window — a
 split of the orchestrator running `claude`, OpenCode in a new tab — is an

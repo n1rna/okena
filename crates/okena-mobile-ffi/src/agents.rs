@@ -124,12 +124,28 @@ pub fn agent_groups(state: &StateResponse, now: u64) -> Vec<AgentGroup> {
                 members.extend(session_rows(p, depth as u32));
             }
         }
+        // A running top session takes its members' reviews, as on the
+        // desktop (`agent_groups::shown_to_you`).
+        let parent_takes = members
+            .first()
+            .is_some_and(|root| agent_groups::parent_takes_reports(activity_of(&root.activity)));
         let agents: Vec<ActiveAgent> = members
             .iter()
-            .map(|m| ActiveAgent {
-                id: format!("{}/{}", m.session_id, m.terminal_id.as_deref().unwrap_or("")),
-                activity: activity_of(&m.activity),
-                last_activity_at: m.last_activity_at,
+            .map(|m| {
+                let activity = activity_of(&m.activity);
+                ActiveAgent {
+                    id: format!(
+                        "{}/{}",
+                        m.session_id,
+                        m.terminal_id.as_deref().unwrap_or("")
+                    ),
+                    activity: if m.session_id == group.root {
+                        activity
+                    } else {
+                        agent_groups::shown_to_you(activity, parent_takes)
+                    },
+                    last_activity_at: m.last_activity_at,
+                }
             })
             .collect();
         let Some(entry) = agent_groups::as_entry(&group.root, &agents) else {

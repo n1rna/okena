@@ -142,20 +142,33 @@ impl Sidebar {
         let mut rows = rows.into_iter();
         for group in agent_groups::groups_of(&depths) {
             let members: Vec<SessionRow> = rows.by_ref().take(1 + group.members.len()).collect();
+            // A running top session takes its members' reviews: a member
+            // ready for review does not put the group in "Needs you".
+            let parent_takes = members
+                .first()
+                .is_some_and(|root| agent_groups::parent_takes_reports(root.card));
             let agents: Vec<ActiveAgent> = members
                 .iter()
-                .flat_map(|row| {
+                .enumerate()
+                .flat_map(|(i, row)| {
                     let last = workspace
                         .project(&row.info.id)
                         .and_then(|p| p.last_activity_at);
+                    let for_you = move |a| {
+                        if i == 0 {
+                            a
+                        } else {
+                            agent_groups::shown_to_you(a, parent_takes)
+                        }
+                    };
                     std::iter::once(ActiveAgent {
                         id: row.info.id.clone(),
-                        activity: row.card,
+                        activity: for_you(row.card),
                         last_activity_at: last,
                     })
                     .chain(row.panes.iter().map(move |pane| ActiveAgent {
                         id: format!("{}/{}", pane.project_id, pane.terminal_id),
-                        activity: pane.card,
+                        activity: for_you(pane.card),
                         last_activity_at: last,
                     }))
                 })

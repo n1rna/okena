@@ -101,15 +101,20 @@ pub(super) struct SessionRow {
     /// Agents opened in other panes of its window, each its own agent:
     /// listed under its card as lines.
     pub(super) panes: Vec<PaneRow>,
+    /// Nothing left to do (`session_cleanup::finished`): its group lists it
+    /// in a "Finished" section, to close.
+    pub(super) finished: bool,
 }
 
 impl SessionRow {
-    /// The strongest tier among the session's own agent and its pane agents.
-    pub(super) fn tier(&self) -> AgentTier {
+    /// Its tier as you see it under a parent that takes its members'
+    /// reviews or not (`agent_groups::shown_to_you`).
+    pub(super) fn tier_for_you(&self, parent_takes: bool) -> AgentTier {
         self.panes
             .iter()
-            .map(|pane| AgentTier::of(pane.card))
-            .chain(std::iter::once(AgentTier::of(self.card)))
+            .map(|pane| pane.card)
+            .chain(std::iter::once(self.card))
+            .map(|a| AgentTier::of(agent_groups::shown_to_you(a, parent_takes)))
             .min()
             .unwrap_or(AgentTier::Idle)
     }
@@ -292,13 +297,29 @@ impl Sidebar {
             .as_ref()
             .and_then(|a| a.status.clone())
             .filter(|s| !s.trim().is_empty());
+        let card = card_state(running, activity);
+        let finished = okena_workspace::state::session_cleanup::finished(
+            p.agent.as_ref().and_then(|a| a.state),
+            Some(card),
+            p.agent
+                .as_ref()
+                .map(|a| {
+                    a.tracked_prs
+                        .iter()
+                        .map(|pr| pr.state.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        )
+        .is_some();
         SessionRow {
+            finished,
             info,
             role,
             depth: 0,
             pinned: false,
             focused: focused_id == Some(p.id.as_str()),
-            card: card_state(running, activity),
+            card,
             status,
             tokens: p.agent_usage.as_ref().and_then(|usage| usage.tokens_short()),
             tickets: p
@@ -1168,10 +1189,14 @@ impl Sidebar {
     /// task or the same OpenSpec change).
     ///
     /// The card is the top session's; every member is one line, so a group
-    /// reads as one piece of work without a card per agent. The fold row
-    /// counts the members and those that want you. Folding hides only the
-    /// quiet members (`agent_groups::shown_members`): an agent that needs
-    /// you or is working stays in view, as the Active view's emphasis asks.
+    /// reads as one piece of work without a card per agent. While the top
+    /// session's agent runs it takes its members' reviews
+    /// (`agent_groups::shown_to_you`): a member ready for review does not
+    /// ask you, only one blocked or asking does. The fold row counts what is
+    /// in the group. Folded, only the members that need you stay in view;
+    /// open, finished members go to a "Finished" section of their own, shut
+    /// until opened, with a button to close them all
+    /// (`agent_groups::place_members`).
     ///
     /// `rows` is in `agent_tree` order, so a node's descendants follow it with
     /// a greater depth; this consumes them and returns how many rows it used.
@@ -1181,23 +1206,55 @@ impl Sidebar {
         group_repo: Option<&str>,
         cx: &mut Context<Self>,
     ) -> (AnyElement, usize) {
+        let parent_takes = agent_groups::parent_takes_reports(rows[0].card);
+        self.render_agent_subgroup(rows, group_repo, parent_takes, cx)
+    }
+
+    fn render_agent_subgroup(
+        &self,
+        rows: &[SessionRow],
+        group_repo: Option<&str>,
+        parent_takes: bool,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, usize) {
         let root = &rows[0];
         let mut used = 1;
-        // Each member under the card, with the strongest tier in it: its own
-        // and its pane agents', and its sub-agents' for a nested group.
-        let mut children: Vec<(AnyElement, AgentTier)> = Vec::new();
+        // Each member under the card, with what its fold needs: the
+        // strongest tier in it for you (its own and its pane agents', and
+        // its sub-agents' for a nested group), whether it waits on its
+        // parent's review, and whether it is finished.
+        let mut children: Vec<(AnyElement, agent_groups::Member, Option<String>)> = Vec::new();
         for pane in &root.panes {
-            children.push((self.render_pane_agent_line(pane, cx), AgentTier::of(pane.card)));
+            let tier = AgentTier::of(agent_groups::shown_to_you(pane.card, parent_takes));
+            children.push((
+                self.render_pane_agent_line(pane, cx),
+                agent_groups::Member {
+                    tier,
+                    with_parent: false,
+                    finished: false,
+                },
+                None,
+            ));
         }
         while used < rows.len() && rows[used].depth > root.depth {
-            let (child, consumed) = self.render_agent_group(&rows[used..], group_repo, cx);
-            let tier = rows[used..used + consumed.max(1)]
+            let member = &rows[used];
+            let (child, consumed) =
+                self.render_agent_subgroup(&rows[used..], group_repo, parent_takes, cx);
+            let consumed = consumed.max(1);
+            let tier = rows[used..used + consumed]
                 .iter()
-                .map(SessionRow::tier)
+                .map(|r| r.tier_for_you(parent_takes))
                 .min()
                 .unwrap_or(AgentTier::Idle);
-            children.push((child, tier));
-            used += consumed.max(1);
+            let info = agent_groups::Member {
+                tier,
+                with_parent: parent_takes && member.card == CardState::ReadyForReview,
+                // A member with members of its own that are not finished is
+                // not done with.
+                finished: rows[used..used + consumed].iter().all(|r| r.finished),
+            };
+            children.push((child, info, Some(member.info.id.clone())));
+            used += consumed;
         }
         let nested = root.depth > 0;
         let card = if nested {
@@ -1210,16 +1267,22 @@ impl Sidebar {
         }
 
         let t = theme(cx);
-        let tiers: Vec<AgentTier> = children.iter().map(|(_, tier)| *tier).collect();
-        let attention = tiers.contains(&AgentTier::NeedsYou);
+        let members: Vec<agent_groups::Member> = children.iter().map(|(_, m, _)| *m).collect();
+        let attention = members.iter().any(|m| m.tier == AgentTier::NeedsYou);
         let folded = self
             .sidebar_tree(cx)
             .is_some_and(|tree| tree.collapsed_agent_groups.contains(&root.info.id));
-        // Folding tidies away the quiet members only: one that needs you or
-        // works stays in view under its group.
-        let (shown, hidden) = agent_groups::shown_members(&tiers, folded);
-        let summary = agent_groups::fold_summary(&tiers, hidden);
         let fold_id = root.info.id.clone();
+        let finished_open = self.finished_open.contains(&fold_id);
+        let places = agent_groups::place_members(&members, folded, finished_open);
+        let summary = agent_groups::fold_summary(&members);
+        // The finished members, to close in one go; the section shows when
+        // the group is open and has any.
+        let finished_ids: Vec<String> = children
+            .iter()
+            .filter(|(_, m, _)| m.finished && m.tier != AgentTier::NeedsYou)
+            .filter_map(|(_, _, id)| id.clone())
+            .collect();
         // No frame: the members hang off a thin guide under the card, one
         // line each, so a group of five reads as one card and a short list
         // rather than six cards.
@@ -1228,68 +1291,189 @@ impl Sidebar {
         } else {
             okena_ui::theme::with_alpha(t.border, 0.9)
         };
-        let members: Vec<AnyElement> = children
-            .into_iter()
-            .zip(shown)
-            .filter_map(|((child, _), shown)| shown.then_some(child))
-            .collect();
-        let group = v_flex()
+        let mut listed: Vec<AnyElement> = Vec::new();
+        let mut finished: Vec<AnyElement> = Vec::new();
+        for ((child, _, _), place) in children.into_iter().zip(places) {
+            match place {
+                agent_groups::Place::Listed => listed.push(child),
+                agent_groups::Place::Finished => finished.push(child),
+                agent_groups::Place::Hidden => {}
+            }
+        }
+        let finished_section = (!folded && !finished_ids.is_empty()).then(|| {
+            self.render_finished_section(&fold_id, finished_ids, finished_open, finished, cx)
+        });
+        let group = v_flex().w_full().min_w_0().gap(px(1.0)).child(card).child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .ml(px(if nested { 6.0 } else { 9.0 }))
+                .pl(px(4.0))
+                .border_l_1()
+                .border_color(guide)
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("agent-group-fold-{fold_id}")))
+                        .debug_selector(|| format!("agent-fold-{fold_id}"))
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .gap(px(3.0))
+                        .items_center()
+                        .cursor_pointer()
+                        .rounded(px(3.0))
+                        .hover(|s| s.bg(rgb(t.bg_hover)))
+                        .child(
+                            svg()
+                                .path(if folded {
+                                    "icons/chevron-right.svg"
+                                } else {
+                                    "icons/chevron-down.svg"
+                                })
+                                .flex_shrink_0()
+                                .size(px(9.0))
+                                .text_color(rgb(t.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(ui_text_ms(cx))
+                                .text_color(rgb(if attention { t.warning } else { t.text_muted }))
+                                .child(summary),
+                        )
+                        .on_click(cx.listener({
+                            let fold_id = fold_id.clone();
+                            move |this, _, _window, cx| {
+                                this.toggle_agent_group(&fold_id, cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        })),
+                )
+                .children(listed)
+                .children(finished_section),
+        );
+        (group.into_any_element(), used)
+    }
+
+    /// A group's "Finished" section: a row that opens and shuts it, with a
+    /// button that closes every finished member (`AgentCloseSessions`: into
+    /// the Agents history, worktrees removed when that loses nothing), and
+    /// the members under it while open.
+    fn render_finished_section(
+        &self,
+        fold_id: &str,
+        ids: Vec<String>,
+        open: bool,
+        members: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let count = ids.len();
+        let header = h_flex()
+            .id(SharedString::from(format!(
+                "agent-group-finished-{fold_id}"
+            )))
+            .debug_selector(|| format!("agent-finished-{fold_id}"))
+            .w_full()
+            .px(px(4.0))
+            .py(px(1.0))
+            .gap(px(3.0))
+            .items_center()
+            .cursor_pointer()
+            .rounded(px(3.0))
+            .hover(|s| s.bg(rgb(t.bg_hover)))
+            .child(
+                svg()
+                    .path(if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    })
+                    .flex_shrink_0()
+                    .size(px(9.0))
+                    .text_color(rgb(t.text_muted)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(format!("Finished ({count})")),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "agent-group-close-finished-{fold_id}"
+                    )))
+                    .debug_selector(|| format!("agent-close-finished-{fold_id}"))
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .rounded(px(3.0))
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_secondary))
+                    .hover(|s| s.bg(rgb(t.bg_hover)).text_color(rgb(t.text_primary)))
+                    .child(if count == 1 {
+                        "Close".to_string()
+                    } else {
+                        format!("Close {count}")
+                    })
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.close_sessions(ids.clone(), cx);
+                    })),
+            )
+            .on_click(cx.listener({
+                let fold_id = fold_id.to_string();
+                move |this, _, _window, cx| {
+                    if !this.finished_open.remove(&fold_id) {
+                        this.finished_open.insert(fold_id.clone());
+                    }
+                    cx.notify();
+                }
+            }));
+        v_flex()
             .w_full()
             .min_w_0()
             .gap(px(1.0))
-            .child(card)
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .ml(px(if nested { 6.0 } else { 9.0 }))
-                    .pl(px(4.0))
-                    .border_l_1()
-                    .border_color(guide)
-                    .child(
-                        h_flex()
-                            .id(SharedString::from(format!("agent-group-fold-{fold_id}")))
-                            .debug_selector(|| format!("agent-fold-{fold_id}"))
-                            .px(px(4.0))
-                            .py(px(1.0))
-                            .gap(px(3.0))
-                            .items_center()
-                            .cursor_pointer()
-                            .rounded(px(3.0))
-                            .hover(|s| s.bg(rgb(t.bg_hover)))
-                            .child(
-                                svg()
-                                    .path(if folded {
-                                        "icons/chevron-right.svg"
-                                    } else {
-                                        "icons/chevron-down.svg"
-                                    })
-                                    .flex_shrink_0()
-                                    .size(px(9.0))
-                                    .text_color(rgb(t.text_muted)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_text_ms(cx))
-                                    .text_color(rgb(if attention {
-                                        t.warning
-                                    } else {
-                                        t.text_muted
-                                    }))
-                                    .child(summary),
-                            )
-                            .on_click(cx.listener({
-                                let fold_id = fold_id.clone();
-                                move |this, _, _window, cx| {
-                                    this.toggle_agent_group(&fold_id, cx);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .children(members),
+            .child(header)
+            .children(members)
+            .into_any_element()
+    }
+
+    /// Close these sessions into the Agents history, removing the worktrees
+    /// only they worked in when that loses nothing. One request per
+    /// connection: a group can mix local and remote sessions.
+    pub(super) fn close_sessions(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let mut by_owner: Vec<(String, Vec<String>)> = Vec::new();
+        {
+            let workspace = self.workspace.read(cx);
+            for id in ids {
+                let owner = workspace
+                    .project(&id)
+                    .and_then(|p| p.connection_id.clone())
+                    .unwrap_or_default();
+                match by_owner.iter_mut().find(|(o, _)| *o == owner) {
+                    Some((_, list)) => list.push(id),
+                    None => by_owner.push((owner, vec![id])),
+                }
+            }
+        }
+        for (_, ids) in by_owner {
+            let Some(first) = ids.first().cloned() else {
+                continue;
+            };
+            self.dispatch_action_for_project(
+                &first,
+                ActionRequest::AgentCloseSessions {
+                    project_ids: ids,
+                    remove_worktrees: true,
+                },
+                cx,
             );
-        (group.into_any_element(), used)
+        }
+        cx.notify();
     }
 
     /// The live agent sessions of the space showing, in the order both lists
@@ -1352,9 +1536,22 @@ impl Sidebar {
                         .and_then(|p| Some((p, p.agent_role()?)))
                         .is_some_and(|(p, role)| {
                             // Its own agent, or one in its panes: the stop
-                            // is the session, whose window holds both.
+                            // is the session, whose window holds both. A
+                            // review its running parent takes is no stop.
+                            let parent_takes = p
+                                .started_by
+                                .as_deref()
+                                .and_then(|id| workspace.project(id))
+                                .filter(|parent| !parent.is_closed())
+                                .and_then(|parent| Some((parent, parent.agent_role()?)))
+                                .is_some_and(|(parent, role)| {
+                                    agent_groups::parent_takes_reports(
+                                        self.live_session_row(parent, role, workspace, None).card,
+                                    )
+                                });
                             self.live_session_row(p, role, workspace, None)
-                                .wants_attention()
+                                .tier_for_you(parent_takes)
+                                == AgentTier::NeedsYou
                         })
             })
             .collect()
