@@ -14,8 +14,8 @@
 mod approve;
 mod chores;
 pub(crate) mod gh;
-pub mod integrations;
 mod intake;
+pub mod integrations;
 mod jobs;
 mod loops;
 pub mod my_prs;
@@ -90,6 +90,13 @@ pub enum Request {
         terminal_id: String,
         tool: String,
         args: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    /// Close sessions the person chose, worktrees and all when that loses
+    /// nothing (`ActionRequest::AgentCloseSessions`).
+    CloseSessions {
+        project_ids: Vec<String>,
+        remove_worktrees: bool,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
     OrchestratorOpen(oneshot::Sender<Result<serde_json::Value, String>>),
@@ -377,6 +384,14 @@ impl Engine {
                     .await;
                 let _ = reply.send(result);
             }
+            Request::CloseSessions {
+                project_ids,
+                remove_worktrees,
+                reply,
+            } => {
+                let result = self.close_chosen(&project_ids, remove_worktrees).await;
+                let _ = reply.send(result);
+            }
             Request::OrchestratorOpen(reply) => {
                 let _ = reply.send(self.orchestrator_open(&config).await);
             }
@@ -630,6 +645,9 @@ mod agent_command_tests {
         assert_eq!(pick_agent_command(None, None), "claude");
         assert_eq!(pick_agent_command(Some(" "), Some("")), "claude");
         assert_eq!(pick_agent_command(None, Some("codex")), "codex");
-        assert_eq!(pick_agent_command(Some("copilot"), Some("codex")), "copilot");
+        assert_eq!(
+            pick_agent_command(Some("copilot"), Some("codex")),
+            "copilot"
+        );
     }
 }

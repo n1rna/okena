@@ -3029,6 +3029,7 @@ pub async fn daemon_command_loop(
                 | ActionRequest::PrReviewCandidates { .. }
                 | ActionRequest::PrRequestReview { .. }
                 | ActionRequest::OrchestratorTool { .. }
+                | ActionRequest::AgentCloseSessions { .. }
                 | ActionRequest::OrchestratorOpen
                 | ActionRequest::OrchestratorStatus
                 | ActionRequest::ProjectRunStart { .. }
@@ -3106,6 +3107,16 @@ pub async fn daemon_command_loop(
                             terminal_id,
                             tool,
                             args,
+                            reply,
+                        })
+                        .await
+                        .and_then(|r| r),
+                        ActionRequest::AgentCloseSessions {
+                            project_ids,
+                            remove_worktrees,
+                        } => ask(|reply| Request::CloseSessions {
+                            project_ids,
+                            remove_worktrees,
                             reply,
                         })
                         .await

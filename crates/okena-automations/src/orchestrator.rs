@@ -82,10 +82,12 @@ impl Mode {
                 "you may look at sessions, but not message, start, answer or stop them"
             }
             Mode::Nudge => {
-                "you may look at sessions, message them, set your own wake-up and notify the user, \
-                 but not answer their questions, start, loop or stop them"
+                "you may look at sessions, message and settle them, set your own wake-up and notify \
+                 the user, but not answer their questions, start, loop, stop or close them"
             }
-            Mode::Act => "you may use every tool: look, message, answer, start, loop and stop",
+            Mode::Act => {
+                "you may use every tool: look, message, settle, answer, start, loop, stop and close"
+            }
         }
     }
 }
@@ -102,10 +104,12 @@ pub enum Tool {
     StopSession,
     StartSession,
     LoopSession,
+    CloseSessions,
+    SettleSession,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 9] = [
+    pub const ALL: [Tool; 11] = [
         Tool::ListSessions,
         Tool::ReadSession,
         Tool::MessageSession,
@@ -115,6 +119,8 @@ impl Tool {
         Tool::StopSession,
         Tool::StartSession,
         Tool::LoopSession,
+        Tool::CloseSessions,
+        Tool::SettleSession,
     ];
 
     /// The name on the wire, without the MCP's `okena_` prefix.
@@ -129,6 +135,8 @@ impl Tool {
             Tool::StopSession => "stop_session",
             Tool::StartSession => "start_session",
             Tool::LoopSession => "loop_session",
+            Tool::CloseSessions => "close_sessions",
+            Tool::SettleSession => "settle_session",
         }
     }
 
@@ -139,24 +147,37 @@ impl Tool {
         Tool::ALL.into_iter().find(|t| t.name() == name)
     }
 
-    /// Whether any session may use it on a session it started.
+    /// Whether any session may use it on a session it started (or one those
+    /// started).
     ///
-    /// A coordinator starts an agent per group of tasks and is briefed to
-    /// answer their questions and keep the boundaries it drew; it needs to
-    /// talk to them for that. The orchestrator's mode limits the
-    /// orchestrator, not this.
+    /// A parent owns what it started: a coordinator starts an agent per group
+    /// of tasks and is briefed to answer their questions, keep the boundaries
+    /// it drew, loop their pull requests and close them once they are
+    /// finished. The orchestrator's mode limits the orchestrator on sessions
+    /// that are not its own, not this. Starting new sessions stays the
+    /// orchestrator's: a parent starts its children with `okena_start_work`.
     pub const fn for_own_sessions(self) -> bool {
-        matches!(self, Tool::MessageSession | Tool::AnswerQuestion)
+        matches!(
+            self,
+            Tool::MessageSession
+                | Tool::AnswerQuestion
+                | Tool::StopSession
+                | Tool::LoopSession
+                | Tool::CloseSessions
+                | Tool::SettleSession
+        )
     }
 
     /// The lowest mode that allows it.
     pub const fn mode(self) -> Mode {
         match self {
             Tool::ListSessions | Tool::ReadSession => Mode::Observe,
-            Tool::MessageSession | Tool::WakeMe | Tool::Notify => Mode::Nudge,
-            Tool::AnswerQuestion | Tool::StopSession | Tool::StartSession | Tool::LoopSession => {
-                Mode::Act
-            }
+            Tool::MessageSession | Tool::WakeMe | Tool::Notify | Tool::SettleSession => Mode::Nudge,
+            Tool::AnswerQuestion
+            | Tool::StopSession
+            | Tool::StartSession
+            | Tool::LoopSession
+            | Tool::CloseSessions => Mode::Act,
         }
     }
 }
@@ -191,8 +212,8 @@ pub fn permit(caller: Caller, tool: Tool) -> Result<(), String> {
         )),
         Caller::Session => Err(format!(
             "okena_{} is only for this machine's orchestrator session; other sessions may only \
-             list and read sessions, and message or answer the sessions they started. Nothing \
-             was done.",
+             list and read sessions, and message, answer, settle, loop, stop and close the \
+             sessions they started. Nothing was done.",
             tool.name()
         )),
     }
@@ -358,9 +379,22 @@ mod tests {
     }
 
     #[test]
-    fn only_messages_and_answers_reach_a_started_session() {
-        let own: Vec<_> = Tool::ALL.into_iter().filter(|t| t.for_own_sessions()).collect();
-        assert_eq!(own, vec![Tool::MessageSession, Tool::AnswerQuestion]);
+    fn a_parent_steers_and_cleans_up_what_it_started_but_starts_nothing_new() {
+        let own: Vec<_> = Tool::ALL
+            .into_iter()
+            .filter(|t| t.for_own_sessions())
+            .collect();
+        assert_eq!(
+            own,
+            vec![
+                Tool::MessageSession,
+                Tool::AnswerQuestion,
+                Tool::StopSession,
+                Tool::LoopSession,
+                Tool::CloseSessions,
+                Tool::SettleSession,
+            ]
+        );
         let refusal = permit(Caller::Session, Tool::MessageSession).unwrap_err();
         assert!(refusal.contains("sessions you started"), "{refusal}");
     }

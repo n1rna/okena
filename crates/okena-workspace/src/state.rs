@@ -26,6 +26,7 @@ pub use okena_state::active_agents;
 pub use okena_state::agent_groups;
 pub use okena_state::agent_links;
 pub use okena_state::agent_order;
+pub use okena_state::session_cleanup;
 pub use okena_state::agent_tree;
 pub use okena_state::{
     AgentListView, AgentRole, AgentSortMode, CanvasPoint, CanvasViewport, DropZone, FocusedTerminalState,

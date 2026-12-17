@@ -1496,6 +1496,7 @@ pub fn execute_action(
         | ActionRequest::PrReviewCandidates { .. }
         | ActionRequest::PrRequestReview { .. }
         | ActionRequest::OrchestratorTool { .. }
+        | ActionRequest::AgentCloseSessions { .. }
         | ActionRequest::OrchestratorOpen
         | ActionRequest::OrchestratorStatus
         | ActionRequest::ProjectRunStart { .. }

@@ -2993,6 +2993,20 @@ pub enum ActionRequest {
     AgentClose {
         project_id: String,
     },
+    /// Close several agent sessions, as `AgentClose` does each, and remove
+    /// each worktree only the closed sessions worked in when that loses
+    /// nothing: no uncommitted changes, nothing unpushed (or, with no remote
+    /// branch left, a merged pull request of it). A checkout that would lose
+    /// work is kept, and the reply names it with the reason. One already
+    /// closed is not an error. The reply has one entry per session, with
+    /// `result` `closed`, `already_closed` or `failed`. Answered by the
+    /// daemon's automations loop, which agents' `okena_close_sessions` uses
+    /// too. `remove_worktrees` off keeps every checkout.
+    AgentCloseSessions {
+        project_ids: Vec<String>,
+        #[serde(default = "default_true")]
+        remove_worktrees: bool,
+    },
     /// Take an agent out of "Needs you" without answering it: you have seen
     /// what it asks (`agent_activity::Settled`). It shows as waiting until it
     /// works again or asks something new. `settle: false` takes the settle

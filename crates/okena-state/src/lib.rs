@@ -13,6 +13,7 @@ pub mod agent_links;
 pub mod agent_order;
 pub mod agent_tree;
 mod hooks_config;
+pub mod session_cleanup;
 mod toast;
 mod transient;
 mod window_id;

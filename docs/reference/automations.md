@@ -443,14 +443,39 @@ needs. The mode is the daemon's to enforce, not the prompt's.
 
 | Mode | Tools |
 |---|---|
-| `observe` | `okena_list_sessions` (id, name, project, machine, branch, task, activity, reported state and question, PRs, loop, the [OpenSpec change](specs.md#spec-work) it is on), `okena_read_session` (the same, plus path, worktrees, suggestions, its pending wake and the last lines of its agent's screen) |
-| `nudge` | the above, `okena_message_session`, `okena_wake_me { in_minutes \| at, reason }`, `okena_notify { title?, text }` |
-| `act` | the above, `okena_answer_question` (only to a session waiting on a question), `okena_stop_session { close? }`, `okena_start_session { project, goal, branch?, name?, model? }` (with `branch`, on a new worktree of it); the new session is listed under the session that started it, `okena_loop_session { session, goal: reviewed \| merged \| off }` |
+| `observe` | `okena_list_sessions { include_closed?, mine?, finished? }` (id, name, project, machine, branch, task, activity, reported state and question, PRs, loop, who started it, whether it is `finished` and why, the [OpenSpec change](specs.md#spec-work) it is on; `mine` keeps the caller's own sessions), `okena_read_session` (the same, plus path, worktrees, suggestions, its pending wake and the last lines of its agent's screen) |
+| `nudge` | the above, `okena_message_session`, `okena_settle_session { session, settle? }` (out of the person's "Needs you", `AgentSettle`), `okena_wake_me { in_minutes \| at, reason }`, `okena_notify { title?, text }` |
+| `act` | the above, `okena_answer_question` (only to a session waiting on a question), `okena_stop_session { close?, remove_worktrees? }` (with `close`, as `okena_close_sessions` closes one), `okena_close_sessions { sessions \| which: finished, remove_worktrees? }`, `okena_start_session { project, goal, branch?, name?, model? }` (with `branch`, on a new worktree of it); the new session is listed under the session that started it, `okena_loop_session { session, goal: reviewed \| merged \| off }` |
 
-Any session, whatever the mode, may also use `okena_message_session` and
-`okena_answer_question` on the sessions it started, and on theirs (by
-`started_by`, as the agents list nests them): a coordinator steering the
-agents it started with `okena_start_work`. Nothing else they can do grows.
+Any session, whatever the mode, may also use `okena_message_session`,
+`okena_answer_question`, `okena_settle_session`, `okena_loop_session`,
+`okena_stop_session` and `okena_close_sessions` on the sessions it started,
+and on theirs (by `started_by`, as the agents list nests them): a parent
+steers and cleans up the agents it started with `okena_start_work`. Starting
+sessions stays the orchestrator's. The orchestrator in a lower mode keeps
+the same reach over its own.
+
+**Finished sessions and closing them.** A session is *finished*
+(`okena_state::session_cleanup::finished`) when its agent reported `done`,
+or when every pull request it opened (at least one) is merged or closed
+while its agent is not working; one working, asking, blocked or in an
+unknown state never is. `okena_close_sessions` closes the sessions named, or
+with `which: finished` every finished one under the caller, each on its own:
+the reply has one entry per session with `result` `closed`,
+`already_closed` (not an error, so a cleanup can be repeated), `refused`
+(not the caller's, and the caller is not the orchestrator in `act`) or
+`failed`. Each closed session goes to the Agents history (`AgentClose`), and
+unless `remove_worktrees: false` each worktree only the closing sessions
+worked in (`session_cleanup::removable_checkouts`: the checkout it runs in,
+its `worktree_ids` and its tasks' worktrees, none for a coordinator with
+`repo_ids`, none another open session works in) is removed with
+`remove_worktree_project` when that loses nothing
+(`session_cleanup::safe_to_remove`): no uncommitted changes, and nothing
+unpushed, or, with its remote branch gone, a merged pull request of its
+branch. A checkout that would lose work is kept and listed in
+`worktrees_kept` with the reason. The person's **Close** on a group's
+Finished section in the sidebar sends `AgentCloseSessions`, which the
+automations loop answers with the same close, without the ownership check.
 
 A session is named by its id, its name, its task key or a branch it pushed.
 No tool acts on the caller's own session.
@@ -532,7 +557,8 @@ Each minute, and right after any control, an active run:
    answer and unblock them, steer them and keep the person told, and to start
    no worker itself. With `automations.orchestrator.enabled` its tool calls
    are held to the orchestrator's mode, as the orchestrator's are; otherwise
-   it has the read tools and messages and answers the agents nested under it.
+   it has the read tools and the parent's tools over the agents nested under
+   it (above).
    After any minute in which events were logged it is sent them
    (`project-run-lead-update`); when the run is stopped, done or failed it is
    told to write the person a summary (`project-run-lead-end`) and is left

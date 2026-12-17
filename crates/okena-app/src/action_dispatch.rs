@@ -1461,6 +1461,13 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         ActionRequest::AgentClose { project_id } => ActionRequest::AgentClose {
             project_id: s(&project_id),
         },
+        ActionRequest::AgentCloseSessions {
+            project_ids,
+            remove_worktrees,
+        } => ActionRequest::AgentCloseSessions {
+            project_ids: project_ids.iter().map(|id| s(id)).collect(),
+            remove_worktrees,
+        },
         ActionRequest::AgentSettle {
             project_id,
             terminal_id,

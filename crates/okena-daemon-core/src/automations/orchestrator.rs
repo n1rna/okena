@@ -12,9 +12,10 @@
 use std::collections::HashMap;
 
 use okena_automations::AutomationsConfig;
-use okena_automations::orchestrator::{Caller, Tool, permit, started_under, wake_time};
+use okena_automations::orchestrator::{Caller, Mode, Tool, permit, started_under, wake_time};
 use okena_core::agent_activity::AgentActivity;
 use okena_state::ProjectData;
+use okena_state::session_cleanup;
 use serde_json::{Value, json};
 
 use super::{Engine, now_secs};
@@ -46,20 +47,29 @@ impl Engine {
             }
             _ => Caller::Session,
         };
+        if tool == Tool::CloseSessions {
+            // Checked per session: a batch may hold some the caller owns and
+            // some it does not.
+            return self
+                .close_sessions(caller, caller_session.as_deref(), args)
+                .await;
+        }
         if let Err(refusal) = permit(caller, tool) {
-            // Any session may message and answer the sessions it started.
-            let own = caller == Caller::Session
-                && tool.for_own_sessions()
+            // A parent may steer and clean up the sessions it started, and
+            // the ones they started, whatever the orchestrator's mode.
+            let own = tool.for_own_sessions()
                 && caller_session.as_deref().is_some_and(|me| {
-                    self.target(args, Some(me))
-                        .is_ok_and(|target| self.started_under(&target.id, me))
+                    args.get("session")
+                        .and_then(Value::as_str)
+                        .and_then(|spec| self.find_session(spec).ok())
+                        .is_some_and(|target| target.id != me && self.started_under(&target.id, me))
                 });
             if !own {
                 return Err(refusal);
             }
         }
         match tool {
-            Tool::ListSessions => self.list_sessions(args).await,
+            Tool::ListSessions => self.list_sessions(args, caller_session.as_deref()).await,
             Tool::ReadSession => self.read_session(args).await,
             Tool::MessageSession => {
                 let target = self.target(args, caller_session.as_deref())?;
@@ -97,16 +107,47 @@ impl Engine {
                 Ok(json!({ "answered": true, "session": target.id, "name": target.name }))
             }
             Tool::StopSession => {
-                let target = self.target(args, caller_session.as_deref())?;
                 let close = args.get("close").and_then(Value::as_bool).unwrap_or(false);
-                self.action(json!({
-                    "action": if close { "agent_close" } else { "agent_stop" },
-                    "project_id": target.id,
-                }))
-                .await?;
+                if close {
+                    // The same close as okena_close_sessions, worktrees and
+                    // all, so a closed one is not an error either.
+                    let spec = required(args, "session")?;
+                    let target = self.find_session(&spec)?;
+                    if caller_session.as_deref() == Some(target.id.as_str()) {
+                        return Err("that is your own session".into());
+                    }
+                    let remove = args
+                        .get("remove_worktrees")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let ids = [target.id.as_str()];
+                    return Ok(self.close_one(&target, &ids, remove).await);
+                }
+                let target = self.target(args, caller_session.as_deref())?;
+                self.action(json!({ "action": "agent_stop", "project_id": target.id }))
+                    .await?;
                 Ok(
-                    json!({ "stopped": true, "closed": close, "session": target.id, "name": target.name }),
+                    json!({ "stopped": true, "closed": false, "session": target.id, "name": target.name }),
                 )
+            }
+            Tool::CloseSessions => unreachable!("answered above"),
+            Tool::SettleSession => {
+                let target = self.target(args, caller_session.as_deref())?;
+                let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+                let out = self
+                    .action(json!({
+                        "action": "agent_settle",
+                        "project_id": target.id,
+                        "settle": settle,
+                    }))
+                    .await?
+                    .unwrap_or_default();
+                Ok(json!({
+                    "settled": settle,
+                    "changed": out["changed"].as_bool().unwrap_or(false),
+                    "session": target.id,
+                    "name": target.name,
+                }))
             }
             Tool::StartSession => self.start_session(args, caller_session.as_deref()).await,
             Tool::LoopSession => {
@@ -440,11 +481,13 @@ impl Engine {
         ))
     }
 
-    async fn list_sessions(&self, args: &Value) -> Result<Value, String> {
-        let closed = args
-            .get("include_closed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+    async fn list_sessions(&self, args: &Value, caller: Option<&str>) -> Result<Value, String> {
+        let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let (closed, mine, finished_only) =
+            (flag("include_closed"), flag("mine"), flag("finished"));
+        if mine && caller.is_none() {
+            return Err("`mine` needs a session to be yours; this call has none".into());
+        }
         let sessions: Vec<ProjectData> = self
             .workspace
             .lock()
@@ -452,6 +495,11 @@ impl Engine {
             .iter()
             .filter(|p| p.is_any_agent_session() && (closed || p.closed_at.is_none()))
             .cloned()
+            .collect();
+        let sessions: Vec<ProjectData> = sessions
+            .into_iter()
+            .filter(|p| !mine || caller.is_some_and(|me| self.started_under(&p.id, me)))
+            .filter(|p| !finished_only || self.finished(p).is_some())
             .collect();
         let branches = branches(&sessions).await;
         let list: Vec<Value> = sessions
@@ -503,6 +551,233 @@ impl Engine {
         Ok(out)
     }
 
+    /// Whether `p` has nothing left to do (`session_cleanup::finished`).
+    fn finished(&self, p: &ProjectData) -> Option<session_cleanup::Finished> {
+        let agent = p.agent.as_ref();
+        session_cleanup::finished(
+            agent.and_then(|a| a.state),
+            self.activity_of(p),
+            agent
+                .map(|a| {
+                    a.tracked_prs
+                        .iter()
+                        .map(|pr| pr.state.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
+    /// `okena_close_sessions`: close the sessions named, or the caller's
+    /// finished ones, each on its own: one refused or failing does not stop
+    /// the rest, and one already closed is not an error.
+    async fn close_sessions(
+        &self,
+        caller: Caller,
+        me: Option<&str>,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let remove = args
+            .get("remove_worktrees")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let named: Vec<String> = args
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let which = args.get("which").and_then(Value::as_str).map(str::trim);
+        // Anyone may close what it started; the orchestrator in `act` also
+        // what it did not.
+        let may_close_any = matches!(caller, Caller::Orchestrator(mode) if mode >= Mode::Act);
+
+        let mut results: Vec<Value> = Vec::new();
+        let mut targets: Vec<ProjectData> = Vec::new();
+        match (named.is_empty(), which) {
+            (false, None) => {
+                for spec in &named {
+                    match self.find_session(spec) {
+                        Ok(t) => targets.push(t),
+                        Err(e) => {
+                            results.push(json!({ "session": spec, "result": "failed", "error": e }))
+                        }
+                    }
+                }
+            }
+            (true, Some("finished")) => {
+                let me = me.ok_or("`which` needs a session of your own; this call has none")?;
+                let open: Vec<ProjectData> = self
+                    .workspace
+                    .lock()
+                    .projects()
+                    .iter()
+                    .filter(|p| p.is_any_agent_session() && p.closed_at.is_none())
+                    .cloned()
+                    .collect();
+                targets = open
+                    .into_iter()
+                    .filter(|p| self.started_under(&p.id, me) && self.finished(p).is_some())
+                    .collect();
+            }
+            (true, Some(other)) => {
+                return Err(format!("`which` is `finished`; `{other}` is not known"));
+            }
+            _ => {
+                return Err(
+                    "pass `sessions` (ids or names) or `which: \"finished\"`, not both".into(),
+                );
+            }
+        }
+
+        let mut allowed: Vec<ProjectData> = Vec::new();
+        for t in targets {
+            let refusal = if me == Some(t.id.as_str()) {
+                Some("that is your own session".to_string())
+            } else if may_close_any || me.is_some_and(|me| self.started_under(&t.id, me)) {
+                None
+            } else {
+                Some(
+                    "not a session you started (or one they started); only those, or the \
+                     orchestrator in `act`, may close it"
+                        .to_string(),
+                )
+            };
+            match refusal {
+                Some(error) => results.push(json!({
+                    "session": t.id, "name": t.name, "result": "refused", "error": error,
+                })),
+                None => allowed.push(t),
+            }
+        }
+        let closing: Vec<&str> = allowed.iter().map(|t| t.id.as_str()).collect();
+        for t in &allowed {
+            results.push(self.close_one(t, &closing, remove).await);
+        }
+        let count = |r: &str| results.iter().filter(|v| v["result"] == r).count();
+        Ok(json!({
+            "closed": count("closed"),
+            "already_closed": count("already_closed"),
+            "refused": count("refused"),
+            "failed": count("failed"),
+            "sessions": results,
+        }))
+    }
+
+    /// Close the sessions the person chose (`AgentCloseSessions`): no
+    /// ownership check, a person may close any session.
+    pub async fn close_chosen(
+        &self,
+        project_ids: &[String],
+        remove_worktrees: bool,
+    ) -> Result<Value, String> {
+        let targets: Vec<ProjectData> = {
+            let ws = self.workspace.lock();
+            project_ids
+                .iter()
+                .filter_map(|id| ws.project(id).cloned())
+                .collect()
+        };
+        let closing: Vec<&str> = targets.iter().map(|t| t.id.as_str()).collect();
+        let mut results = Vec::new();
+        for t in &targets {
+            results.push(self.close_one(t, &closing, remove_worktrees).await);
+        }
+        Ok(json!({ "sessions": results }))
+    }
+
+    /// Close one session and, with `remove_worktrees`, the checkouts only it
+    /// (and others in `closing`) worked in, each only when removing it loses
+    /// nothing (`session_cleanup::safe_to_remove`). Never an `Err`: the
+    /// outcome is in `result`.
+    async fn close_one(&self, t: &ProjectData, closing: &[&str], remove_worktrees: bool) -> Value {
+        let mut out = json!({ "session": t.id, "name": t.name });
+        if t.closed_at.is_some() {
+            out["result"] = "already_closed".into();
+        } else if let Err(e) = self
+            .action(json!({ "action": "agent_close", "project_id": t.id }))
+            .await
+        {
+            out["result"] = "failed".into();
+            out["error"] = e.into();
+            return out;
+        } else {
+            out["result"] = "closed".into();
+        }
+        if !remove_worktrees {
+            return out;
+        }
+        let checkouts: Vec<(String, String, String)> = {
+            let ws = self.workspace.lock();
+            session_cleanup::removable_checkouts(ws.projects(), t, closing)
+                .into_iter()
+                .map(|w| {
+                    let root = w
+                        .worktree_info
+                        .as_ref()
+                        .map(|i| i.worktree_path.clone())
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| w.path.clone());
+                    (w.id.clone(), w.name.clone(), root)
+                })
+                .collect()
+        };
+        let merged: Vec<String> = t
+            .agent
+            .as_ref()
+            .map(|a| {
+                a.tracked_prs
+                    .iter()
+                    .filter(|pr| pr.state == okena_core::api::PrState::Merged)
+                    .filter_map(|pr| pr.branch.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (mut removed, mut kept) = (Vec::new(), Vec::new());
+        for (id, name, root) in checkouts {
+            let check = {
+                let (root, merged) = (root.clone(), merged.clone());
+                tokio::task::spawn_blocking(move || {
+                    let path = std::path::Path::new(&root);
+                    if !path.exists() {
+                        return Ok(());
+                    }
+                    let branch = okena_git::get_current_branch(path);
+                    let pr_merged = branch.is_some_and(|b| merged.contains(&b));
+                    session_cleanup::safe_to_remove(
+                        okena_git::has_uncommitted_changes(path),
+                        okena_git::count_unpushed_commits(path),
+                        pr_merged,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("could not check it: {e}")))
+            };
+            if let Err(reason) = check {
+                kept.push(json!({ "worktree": name, "path": root, "reason": reason }));
+                continue;
+            }
+            match self
+                .action(json!({
+                    "action": "remove_worktree_project",
+                    "project_id": id,
+                    "force": false,
+                }))
+                .await
+            {
+                Ok(_) => removed.push(json!({ "worktree": name, "path": root })),
+                Err(e) => kept.push(json!({ "worktree": name, "path": root, "reason": e })),
+            }
+        }
+        out["worktrees_removed"] = removed.into();
+        out["worktrees_kept"] = kept.into();
+        out
+    }
+
     /// One session, as `okena_list_sessions` shows it.
     fn describe(&self, p: &ProjectData, branch: Option<String>) -> Value {
         let agent = p.agent.as_ref();
@@ -549,6 +824,8 @@ impl Engine {
                 "detail": l.detail,
             })),
             "closed": p.closed_at.is_some(),
+            // Nothing left to do: a parent may close it (okena_close_sessions).
+            "finished": self.finished(p).filter(|_| p.closed_at.is_none()).map(|f| f.reason()),
             "started_by": p.started_by,
             "orchestrator": self.is_orchestrator(&p.id),
             // The OpenSpec change it works on, as okena or the agent said.
@@ -925,16 +1202,175 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("sessions you started"), "{e}");
         let e = engine
-            .orchestrator_tool(&c, "t-child", "okena_message_session", &json!({ "session": "lead", "text": "hi" }))
+            .orchestrator_tool(
+                &c,
+                "t-child",
+                "okena_message_session",
+                &json!({ "session": "lead", "text": "hi" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.contains("sessions you started"), "{e}");
+        // A parent stops what it started, whatever the orchestrator's mode,
+        // but starts nothing of its own.
+        engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_stop_session",
+                &json!({ "session": "child" }),
+            )
+            .await
+            .unwrap();
+        let e = engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_stop_session",
+                &json!({ "session": "worker" }),
+            )
             .await
             .unwrap_err();
         assert!(e.contains("sessions you started"), "{e}");
         let e = engine
-            .orchestrator_tool(&c, "t-lead", "okena_stop_session", &json!({ "session": "child" }))
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_start_session",
+                &json!({ "project": "repo", "goal": "x" }),
+            )
             .await
             .unwrap_err();
         assert!(e.contains("only for this machine's orchestrator"), "{e}");
-        assert_eq!(sent.lock().len(), 2);
+        assert_eq!(sent.lock().len(), 3);
+    }
+
+    /// A lead with three children — one finished, one still working, one
+    /// closed already — beside the fixture's unrelated `worker`.
+    fn engine_with_children() -> (Engine, BridgeReceiver) {
+        let (engine, rx) = engine();
+        {
+            let mut ws = engine.workspace.lock();
+            let mut lead = project("lead", "/work/repo", Some("t-lead"), true);
+            lead.started_by = None;
+            let mut done = project("done", "/work/repo", Some("t-done"), true);
+            done.started_by = Some("lead".into());
+            done.agent = Some(serde_json::from_value(json!({ "state": "done" })).unwrap());
+            let mut busy = project("busy", "/work/repo", Some("t-busy"), true);
+            busy.started_by = Some("lead".into());
+            let mut old = project("old", "/work/repo", Some("t-old"), true);
+            old.started_by = Some("lead".into());
+            old.closed_at = Some(1);
+            let mut data = ws.data().clone();
+            data.projects.extend([lead, done, busy, old]);
+            data.project_order = data.projects.iter().map(|p| p.id.clone()).collect();
+            *ws = Workspace::new(data);
+        }
+        (engine, rx)
+    }
+
+    #[tokio::test]
+    async fn a_parent_lists_and_closes_its_finished_children_and_nothing_else() {
+        let (mut engine, rx) = engine_with_children();
+        let sent = answer_all(rx);
+        let c = config(Mode::Observe);
+
+        let mine = engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_list_sessions",
+                &json!({ "mine": true }),
+            )
+            .await
+            .unwrap();
+        let names: Vec<&str> = mine["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["done", "busy"]);
+        assert_eq!(mine["sessions"][0]["finished"], "its agent reported done");
+        assert_eq!(mine["sessions"][1]["finished"], Value::Null);
+
+        let out = engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_close_sessions",
+                &json!({ "which": "finished" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["closed"], 1, "{out}");
+        assert_eq!(out["sessions"][0]["name"], "done");
+        assert!(matches!(
+            sent.lock().as_slice(),
+            [ActionRequest::AgentClose { project_id }] if project_id == "done"
+        ));
+
+        // Named: one closed already, one not its own, one unknown. Each is
+        // answered on its own and nothing is sent for them.
+        let out = engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_close_sessions",
+                &json!({ "sessions": ["old", "worker", "nobody"] }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (&out["already_closed"], &out["refused"], &out["failed"]),
+            (&json!(1), &json!(1), &json!(1)),
+            "{out}"
+        );
+        assert_eq!(sent.lock().len(), 1);
+
+        // Closing a closed one through okena_stop_session is no error either.
+        let out = engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_stop_session",
+                &json!({ "session": "old", "close": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["result"], "already_closed");
+    }
+
+    #[tokio::test]
+    async fn a_parent_settles_a_child_and_the_orchestrator_in_act_closes_anyones() {
+        let (mut engine, rx) = engine_with_children();
+        let sent = answer_all(rx);
+        engine
+            .orchestrator_tool(
+                &config(Mode::Observe),
+                "t-lead",
+                "okena_settle_session",
+                &json!({ "session": "busy" }),
+            )
+            .await
+            .unwrap();
+        let out = engine
+            .orchestrator_tool(
+                &config(Mode::Act),
+                "t-orch",
+                "okena_close_sessions",
+                &json!({ "sessions": ["worker"] }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["closed"], 1, "{out}");
+        assert!(matches!(
+            sent.lock().as_slice(),
+            [
+                ActionRequest::AgentSettle { project_id: a, settle: true, .. },
+                ActionRequest::AgentClose { project_id: b },
+            ] if a == "busy" && b == "worker"
+        ));
     }
 
     #[tokio::test]

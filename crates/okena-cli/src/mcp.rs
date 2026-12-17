@@ -975,14 +975,26 @@ fn session_tool_definitions() -> Value {
             "description":
                 "List the agent sessions on this machine: id, name, project, branch, \
                  task, what the agent is doing (`activity`), what it last reported \
-                 (`state`, `status`, `question`), its pull requests and its loop. \
-                 Open sessions only unless `include_closed`. Any session may call it.",
+                 (`state`, `status`, `question`), its pull requests, its loop, who \
+                 started it and whether it is `finished` (why, or null). Open sessions \
+                 only unless `include_closed`. A parent passes `mine` to see only the \
+                 sessions it started (and the ones they started). Any session may call it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "include_closed": {
                         "type": "boolean",
                         "description": "Also list closed sessions."
+                    },
+                    "mine": {
+                        "type": "boolean",
+                        "description": "Only the sessions you started, and the ones they started."
+                    },
+                    "finished": {
+                        "type": "boolean",
+                        "description":
+                            "Only finished ones: the agent reported done, or all its pull \
+                             requests are merged or closed while it is not working."
                     }
                 },
                 "additionalProperties": false
@@ -1097,13 +1109,71 @@ fn session_tool_definitions() -> Value {
             "name": "okena_stop_session",
             "description":
                 "Stop a session's agent, keeping its pane so it can be resumed; with \
-                 `close` also move it to the Agents history. Orchestrator only; needs \
-                 autonomy `act`.",
+                 `close` close it as okena_close_sessions does. For the sessions you \
+                 started (and the ones they started); the orchestrator, with autonomy \
+                 `act`, for any session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session": { "type": "string", "description": SESSION_ARG },
-                    "close": { "type": "boolean", "description": "Close it as well." }
+                    "close": { "type": "boolean", "description": "Close it as well." },
+                    "remove_worktrees": {
+                        "type": "boolean",
+                        "description": "With `close`: as in okena_close_sessions (default true)."
+                    }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_close_sessions",
+            "description":
+                "Close sessions you started (and the ones they started): stop each agent \
+                 and move it to the Agents history. Name them in `sessions`, or pass \
+                 `which: \"finished\"` for all of yours that okena_list_sessions marks \
+                 finished. Each worktree only the closed sessions worked in is removed \
+                 too, unless it has uncommitted or unpushed work; those are kept and \
+                 listed with the reason. Each session is answered on its own (`closed`, \
+                 `already_closed`, `refused`, `failed`), so it is safe to repeat. Close \
+                 what is finished once you have taken what you need from it; the \
+                 orchestrator, with autonomy `act`, may close any session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessions": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Sessions to close, each as okena_read_session takes one."
+                    },
+                    "which": {
+                        "type": "string",
+                        "enum": ["finished"],
+                        "description": "Instead of `sessions`: every finished session of yours."
+                    },
+                    "remove_worktrees": {
+                        "type": "boolean",
+                        "description":
+                            "Remove their worktrees when that loses nothing (default true); \
+                             false keeps every checkout."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_settle_session",
+            "description":
+                "Take a session out of the person's \"Needs you\" without answering it: \
+                 you have seen what it reports and are handling it. It shows as waiting \
+                 until it works again or asks something new. `settle: false` takes it \
+                 back. For the sessions you started (and the ones they started); the \
+                 orchestrator, with autonomy `nudge`, for any session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": SESSION_ARG },
+                    "settle": { "type": "boolean", "description": "Default true." }
                 },
                 "required": ["session"],
                 "additionalProperties": false
@@ -1141,7 +1211,8 @@ fn session_tool_definitions() -> Value {
                 "Loop a session: okena wakes its agent whenever its pull request has \
                  something new for it (CI failed, review threads, conflicts) until the \
                  PR is `reviewed` (approved, green, no open threads) or `merged`. \
-                 `off` stops the loop. Orchestrator only; needs autonomy `act`.",
+                 `off` stops the loop. For the sessions you started (and the ones they \
+                 started); the orchestrator, with autonomy `act`, for any session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1234,6 +1305,8 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         | "okena_notify"
         | "okena_answer_question"
         | "okena_stop_session"
+        | "okena_close_sessions"
+        | "okena_settle_session"
         | "okena_start_session"
         | "okena_loop_session" => orchestrator_tool(name, &args),
         other => {
@@ -3215,6 +3288,7 @@ mod tests {
             names,
             [
                 "okena_answer_question",
+                "okena_close_sessions",
                 "okena_comment_task",
                 "okena_context_read",
                 "okena_context_search",
@@ -3238,6 +3312,7 @@ mod tests {
                 "okena_report_status",
                 "okena_set_task_state",
                 "okena_set_title",
+                "okena_settle_session",
                 "okena_start_session",
                 "okena_start_work",
                 "okena_stop_session",
