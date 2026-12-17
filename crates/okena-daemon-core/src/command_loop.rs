@@ -4560,6 +4560,29 @@ pub async fn daemon_command_loop(
                         CommandResult::Ok(None)
                     }
 
+                    // ── Settling an agent: out of "Needs you" until it does
+                    // something new (`agent_activity::Settled`).
+                    ActionRequest::AgentSettle {
+                        project_id,
+                        terminal_id,
+                        settle,
+                    } => {
+                        let mut cx =
+                            DaemonWorkspaceCx::new(&workspace_tick, &hook_runner, &hook_monitor);
+                        match agent_activity.settle(
+                            &workspace,
+                            &project_id,
+                            terminal_id.as_deref(),
+                            settle,
+                            &mut cx,
+                        ) {
+                            Ok(changed) => {
+                                CommandResult::Ok(Some(serde_json::json!({ "changed": changed })))
+                            }
+                            Err(e) => CommandResult::Err(e),
+                        }
+                    }
+
                     // ── Agent usage reports ──────────────────────────────────────
                     // Claude's status line: where its transcript is, which the
                     // usage poll reads the tokens from, and the cost it has
@@ -5990,7 +6013,7 @@ pub async fn daemon_command_loop(
                     &services_by_project,
                     hidden_project_ids,
                     &size_map,
-                    &agent_activity.activities(),
+                    &agent_activity.shown_activities(),
                     &agent_statuses,
                     windows,
                     hooks,

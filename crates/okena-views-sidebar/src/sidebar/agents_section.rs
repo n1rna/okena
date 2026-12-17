@@ -1969,6 +1969,42 @@ impl Sidebar {
                     ),
             );
         }
+        // Out of "Needs you" without answering it, until the agent does
+        // something new: only for one asking something.
+        let asks = {
+            let workspace = self.workspace.read(cx);
+            workspace
+                .project(&id)
+                .and_then(|p| Some((p, p.agent_role()?)))
+                .is_some_and(|(p, role)| {
+                    self.live_session_row(p, role, workspace, None)
+                        .card
+                        .wants_attention()
+                })
+        };
+        if asks {
+            let for_settle = id.clone();
+            panel = panel.child(
+                okena_ui::menu::menu_item("agent-menu-settle", "icons/check.svg", "Settle", &t)
+                    .debug_selector(|| "agent-menu-settle".to_string())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.agent_menu = None;
+                            this.dispatch_action_for_project(
+                                &for_settle,
+                                ActionRequest::AgentSettle {
+                                    project_id: for_settle.clone(),
+                                    terminal_id: None,
+                                    settle: true,
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
         // Another agent on the same work, grouped with this one.
         let start_label = {
             let workspace = self.workspace.read(cx);

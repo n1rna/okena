@@ -51,6 +51,38 @@ pub enum AgentActivity {
     Unknown,
 }
 
+/// You have seen what an agent asks and want it out of "Needs you"
+/// (`ActionRequest::AgentSettle`). Kept per agent terminal in
+/// `AgentSessionState::settled`.
+///
+/// It lasts while the agent goes on doing what it was settled at and asks
+/// nothing new: the daemon shows it as waiting meanwhile. Working again, any
+/// other activity, or a new hook event, bell or report after `at` ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settled {
+    /// What it was doing when settled.
+    pub activity: AgentActivity,
+    /// Unix millis it was settled at.
+    pub at: u64,
+}
+
+impl Settled {
+    /// Whether it still holds for an agent now doing `activity`, whose
+    /// latest native event, attention signal and report were at `signals`.
+    pub fn holds(&self, activity: AgentActivity, signals: &[Option<u64>]) -> bool {
+        activity == self.activity && signals.iter().flatten().all(|at| *at <= self.at)
+    }
+
+    /// What clients are shown for an agent settled while doing `activity`.
+    pub const fn shown(activity: AgentActivity) -> AgentActivity {
+        if activity.wants_attention() {
+            AgentActivity::Waiting
+        } else {
+            activity
+        }
+    }
+}
+
 impl AgentActivity {
     /// Whether you should look at it.
     pub const fn wants_attention(self) -> bool {
@@ -198,6 +230,44 @@ fn settled(report: Option<Report>, input_at: Option<u64>) -> AgentActivity {
         // "Working" reported by an agent that has stopped says nothing about
         // why it stopped.
         Some(AgentState::Working) | None => AgentActivity::Waiting,
+    }
+}
+
+#[cfg(test)]
+mod settled_tests {
+    use super::*;
+
+    const S: Settled = Settled {
+        activity: AgentActivity::NeedsInput,
+        at: 1_000,
+    };
+
+    #[test]
+    fn a_settle_holds_while_the_agent_asks_the_same_thing() {
+        assert!(S.holds(AgentActivity::NeedsInput, &[Some(900), None, Some(1_000)]));
+    }
+
+    #[test]
+    fn working_again_ends_it() {
+        assert!(!S.holds(AgentActivity::Working, &[Some(900)]));
+    }
+
+    #[test]
+    fn a_new_ask_after_the_settle_ends_it() {
+        assert!(!S.holds(AgentActivity::NeedsInput, &[Some(1_001)]));
+        assert!(!S.holds(AgentActivity::NeedsInput, &[None, Some(2_000)]));
+    }
+
+    #[test]
+    fn a_settled_agent_shows_as_waiting() {
+        assert_eq!(
+            Settled::shown(AgentActivity::ReadyForReview),
+            AgentActivity::Waiting
+        );
+        assert_eq!(
+            Settled::shown(AgentActivity::Working),
+            AgentActivity::Working
+        );
     }
 }
 

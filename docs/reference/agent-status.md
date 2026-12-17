@@ -161,6 +161,25 @@ The ordering, the cutoff, the hold and the tier are pure functions in
 emphasis above. The view reads only what the desktop mirrors from the daemon
 (each session's resolved activity and stamp) and writes nothing the daemon owns.
 
+### Settling an agent
+
+**Settle** (`AgentSettle`) takes an agent out of "Needs you" without
+answering it: you have seen what it asks, or will come back to it. It is
+in the agent's right-click menu in the sidebar, the session menu on the web,
+and the agent screen on the phone, for an agent asking something.
+
+The daemon keeps the settle on the session (`AgentSessionState::settled`, by
+terminal, with the activity and the time) and shows the agent as waiting, so
+it moves to **Recent** in every client at once. It ends by itself when the
+agent does something new: any other activity (it works again), or a hook
+event, bell or report after the settle, such as a second permission prompt
+(`agent_activity::Settled::holds`). `settle: false` takes it back.
+
+Only what clients are shown changes (`AgentActivityTracker::shown_activities`).
+Automations, loops and the orchestrator still read the agent's real activity,
+so a settled permission prompt is never taken for an idle agent to send text
+to.
+
 ### Agent groups
 
 Several agents on one piece of work read as one entry, each keeping its own

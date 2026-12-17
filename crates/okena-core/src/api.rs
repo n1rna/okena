@@ -2993,6 +2993,18 @@ pub enum ActionRequest {
     AgentClose {
         project_id: String,
     },
+    /// Take an agent out of "Needs you" without answering it: you have seen
+    /// what it asks (`agent_activity::Settled`). It shows as waiting until it
+    /// works again or asks something new. `settle: false` takes the settle
+    /// back. `terminal_id` names a pane agent; omitted, the session's own.
+    /// An agent that asks nothing is left as it is.
+    AgentSettle {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_id: Option<String>,
+        #[serde(default = "default_true")]
+        settle: bool,
+    },
     /// Bring a closed agent session back to the Agents list and start its
     /// agent again.
     ///
@@ -5288,6 +5300,18 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(close, ActionRequest::AgentClose { .. }));
+        let settle: ActionRequest = serde_json::from_value(serde_json::json!({
+            "action": "agent_settle", "project_id": "s1",
+        }))
+        .unwrap();
+        assert!(matches!(
+            settle,
+            ActionRequest::AgentSettle {
+                terminal_id: None,
+                settle: true,
+                ..
+            }
+        ));
     }
 
     #[test]

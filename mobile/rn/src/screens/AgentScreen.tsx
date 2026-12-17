@@ -176,6 +176,22 @@ const AgentView: React.FC<{
             </Text>
           </View>
         </View>
+        {row.tier === 'needs_you' && !gone && native ? (
+          <Pressable
+            hitSlop={8}
+            style={styles.settle}
+            onPress={() => {
+              native
+                .settleAgent(connId, row.sessionId, row.pane ? terminalId : undefined)
+                .catch((e: unknown) => console.warn('settle failed', e));
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Settle"
+            accessibilityHint="Out of Needs you until the agent does something new"
+          >
+            <Text style={styles.settleText}>Settle</Text>
+          </Pressable>
+        ) : null}
         {claude || dialogs > 0 ? (
           <View style={styles.switch} accessibilityRole="tablist">
             {(['chat', 'terminal'] as const).map((v) => (
@@ -279,6 +295,18 @@ const AgentView: React.FC<{
 };
 
 const styles = StyleSheet.create({
+  settle: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    marginRight: 6,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: OkenaColors.textTertiary,
+  },
+  settleText: {
+    color: OkenaColors.textSecondary,
+    fontSize: 13,
+  },
   root: { flex: 1, backgroundColor: OkenaColors.background },
   flex: { flex: 1 },
   appBar: {

@@ -46,9 +46,9 @@ use std::collections::HashMap;
 use crate::client::manager::ConnectionManager;
 
 pub use types::{
-    LinkedMachineInfo, PairedServer,
-    CellData, ConnectionStatus, CursorShape, CursorState, FolderInfo, FullscreenInfo, ProjectInfo,
-    SavedToken, ScrollInfo, SelectionBounds, ServiceInfo, SpaceInfo, TerminalActivity, TrafficInfo,
+    CellData, ConnectionStatus, CursorShape, CursorState, FolderInfo, FullscreenInfo,
+    LinkedMachineInfo, PairedServer, ProjectInfo, SavedToken, ScrollInfo, SelectionBounds,
+    ServiceInfo, SpaceInfo, TerminalActivity, TrafficInfo,
 };
 pub use usage::{
     ExtraUsageInfo, PoolAccountInfo, PoolAmountInfo, PoolInfo, PoolNonstopInfo, PoolPaceInfo,
@@ -754,6 +754,26 @@ async fn send_mobile_action(conn_id: &str, action: ActionRequest) -> Result<(), 
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn activate_space(conn_id: String, space_id: String) -> Result<(), MobileFfiError> {
     send_mobile_action(&conn_id, ActionRequest::SpaceActivate { space_id }).await
+}
+
+/// Take an agent out of "Needs you" until it does something new
+/// (`ActionRequest::AgentSettle`). `terminal_id` names a pane agent; `None`
+/// settles the session's own.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn settle_agent(
+    conn_id: String,
+    project_id: String,
+    terminal_id: Option<String>,
+) -> Result<(), MobileFfiError> {
+    send_mobile_action(
+        &conn_id,
+        ActionRequest::AgentSettle {
+            project_id,
+            terminal_id,
+            settle: true,
+        },
+    )
+    .await
 }
 
 /// Create a new terminal in the given project.

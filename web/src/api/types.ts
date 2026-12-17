@@ -670,6 +670,8 @@ export type ActionRequest =
   | { action: "agent_restart"; project_id: string }
   | { action: "agent_start"; project_id: string }
   | { action: "agent_stop"; project_id: string }
+  /** Out of "Needs you" until it does something new; `settle: false` takes it back. */
+  | { action: "agent_settle"; project_id: string; terminal_id?: string; settle?: boolean }
   | { action: "agent_close"; project_id: string }
   | { action: "agent_reopen"; project_id: string; fresh?: boolean }
   | { action: "agent_move_to_space"; project_id: string; space: string }

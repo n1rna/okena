@@ -11,6 +11,7 @@
 
 mod adopt;
 mod agent;
+mod agent_options;
 mod briefs;
 mod context;
 mod doc_refine;
@@ -24,7 +25,6 @@ mod library;
 mod project;
 mod project_links;
 mod project_scan;
-mod agent_options;
 // Public so the Agents view can tell whether a session was handed okena's
 // MCP config, rather than guessing from the agent's name.
 pub mod agent_mcp;
@@ -43,8 +43,8 @@ mod tab;
 mod tasks;
 mod terminal;
 mod terminal_batch;
-mod testing;
 pub mod test_env_detect;
+mod testing;
 
 use crate::workspace::focus::FocusManager;
 use crate::workspace::hooks;
@@ -129,9 +129,7 @@ pub fn execute_task_provider_action(action: &ActionRequest) -> Option<ActionResu
             api_key,
             organization_url,
         } => tasks::connect_api_key(provider.clone(), api_key.clone(), organization_url.clone()),
-        ActionRequest::TasksList { provider, scope } => {
-            tasks::list(provider.clone(), scope)
-        }
+        ActionRequest::TasksList { provider, scope } => tasks::list(provider.clone(), scope),
         ActionRequest::TaskContainers { provider, scope } => {
             tasks::containers(provider.clone(), scope)
         }
@@ -1510,6 +1508,9 @@ pub fn execute_action(
         | ActionRequest::AgentHandoverReceive { .. } => {
             ActionResult::Err("a handover is handled by the daemon".to_string())
         }
+        ActionRequest::AgentSettle { .. } => {
+            ActionResult::Err("settling an agent is handled by the daemon".to_string())
+        }
         ActionRequest::MachineJoin { .. }
         | ActionRequest::MachineJoinStatus { .. }
         | ActionRequest::MachineList
@@ -1798,7 +1799,12 @@ impl ProjectTerminalLaunch {
 
     /// Launch inputs for a pane, or with `agent` for an agent session's agent
     /// pane, which alone resolves against the session's agent launch.
-    fn for_pane(ws: &Workspace, project: &ProjectData, settings: &AppSettings, agent: bool) -> Self {
+    fn for_pane(
+        ws: &Workspace,
+        project: &ProjectData,
+        settings: &AppSettings,
+        agent: bool,
+    ) -> Self {
         let parent_hooks = project
             .worktree_info
             .as_ref()
@@ -2088,7 +2094,9 @@ pub fn spawn_agent_terminal(
     settings: &AppSettings,
     cx: &mut impl WorkspaceCx,
 ) -> ActionResult {
-    spawn_terminals(ws, project_id, backend, terminals, settings, None, None, true, cx)
+    spawn_terminals(
+        ws, project_id, backend, terminals, settings, None, None, true, cx,
+    )
 }
 
 struct StartPageSelection {
@@ -3276,7 +3284,10 @@ mod started_by_tests {
     #[test]
     fn a_session_nests_under_another_and_stands_alone_again() {
         let mut ws = workspace();
-        assert!(matches!(nest(&mut ws, "a", Some("lead")), ActionResult::Ok(_)));
+        assert!(matches!(
+            nest(&mut ws, "a", Some("lead")),
+            ActionResult::Ok(_)
+        ));
         assert!(matches!(nest(&mut ws, "b", Some("a")), ActionResult::Ok(_)));
         assert_eq!(starter(&ws, "a"), Some("lead"));
         assert_eq!(starter(&ws, "b"), Some("a"));
@@ -3289,17 +3300,32 @@ mod started_by_tests {
         let mut ws = workspace();
         nest(&mut ws, "a", Some("lead"));
         nest(&mut ws, "b", Some("a"));
-        assert!(matches!(nest(&mut ws, "a", Some("a")), ActionResult::Err(_)));
-        assert!(matches!(nest(&mut ws, "lead", Some("b")), ActionResult::Err(_)));
+        assert!(matches!(
+            nest(&mut ws, "a", Some("a")),
+            ActionResult::Err(_)
+        ));
+        assert!(matches!(
+            nest(&mut ws, "lead", Some("b")),
+            ActionResult::Err(_)
+        ));
         assert_eq!(starter(&ws, "lead"), None);
     }
 
     #[test]
     fn only_sessions_nest() {
         let mut ws = workspace();
-        assert!(matches!(nest(&mut ws, "a", Some("repo")), ActionResult::Err(_)));
-        assert!(matches!(nest(&mut ws, "repo", Some("a")), ActionResult::Err(_)));
-        assert!(matches!(nest(&mut ws, "a", Some("gone")), ActionResult::Err(_)));
+        assert!(matches!(
+            nest(&mut ws, "a", Some("repo")),
+            ActionResult::Err(_)
+        ));
+        assert!(matches!(
+            nest(&mut ws, "repo", Some("a")),
+            ActionResult::Err(_)
+        ));
+        assert!(matches!(
+            nest(&mut ws, "a", Some("gone")),
+            ActionResult::Err(_)
+        ));
     }
 }
 
@@ -3435,7 +3461,11 @@ mod agent_close_tests {
     fn closing_stops_the_agent_and_keeps_the_record_and_its_worktrees() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap();
-        let mut d = Daemon::new(workspace(path, "claude", &["--session-id", "abc", "Work on QBL-1"]));
+        let mut d = Daemon::new(workspace(
+            path,
+            "claude",
+            &["--session-id", "abc", "Work on QBL-1"],
+        ));
         let before = d.session().clone();
 
         ok(d.close());
@@ -3476,14 +3506,21 @@ mod agent_close_tests {
     fn reopening_resumes_the_same_conversation_and_clears_the_mark() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap();
-        let mut d = Daemon::new(workspace(path, "claude", &["--session-id", "abc", "Work on QBL-1"]));
+        let mut d = Daemon::new(workspace(
+            path,
+            "claude",
+            &["--session-id", "abc", "Work on QBL-1"],
+        ));
         ok(d.close());
 
         ok(d.reopen(false));
 
         assert!(!d.session().is_closed());
         let layout = d.session().layout.as_ref().expect("a pane to run in");
-        assert!(layout.agent_terminal_path().is_some(), "in its own agent pane");
+        assert!(
+            layout.agent_terminal_path().is_some(),
+            "in its own agent pane"
+        );
         match d.last_spawned() {
             Some(ShellType::Custom { path, args }) => {
                 assert_eq!(path, "claude");
@@ -3508,7 +3545,10 @@ mod agent_close_tests {
         ok(d.reopen(true));
         assert!(!d.session().is_closed());
         let layout = d.session().layout.as_ref().expect("a pane to run in");
-        assert!(layout.agent_terminal_path().is_some(), "in its own agent pane");
+        assert!(
+            layout.agent_terminal_path().is_some(),
+            "in its own agent pane"
+        );
         match d.last_spawned() {
             Some(ShellType::Custom { path, args }) => {
                 assert_eq!(path, "codex");

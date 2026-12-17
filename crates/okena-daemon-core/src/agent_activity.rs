@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use okena_core::agent_activity::{
-    AgentActivity, AgentHookEvent, AgentSignals, Report, report_is_stale, resolve,
+    AgentActivity, AgentHookEvent, AgentSignals, Report, Settled, report_is_stale, resolve,
 };
 use okena_hooks::{HookMonitor, HookRunner};
 use okena_terminal::TerminalsRegistry;
@@ -54,6 +54,10 @@ pub struct AgentActivityTracker {
     received: Mutex<HashMap<String, Received>>,
     /// Terminal id → activity, for terminals running an agent.
     published: Mutex<HashMap<String, AgentActivity>>,
+    /// The same, as clients are shown it: a settled agent reads as waiting
+    /// (`AgentSessionState::settled`). Automations read `published`, so they
+    /// never take a settled permission prompt for an idle agent.
+    shown: Mutex<HashMap<String, AgentActivity>>,
     /// Wakes the poll when a hook event arrives, so it shows without waiting
     /// for the next tick.
     wake: Notify,
@@ -89,6 +93,70 @@ impl AgentActivityTracker {
         self.published.lock().clone()
     }
 
+    /// Terminal id → activity as clients show it: settled agents waiting.
+    pub fn shown_activities(&self) -> HashMap<String, AgentActivity> {
+        self.shown.lock().clone()
+    }
+
+    /// Settle the agent in `terminal_id` of `project_id` (the session's own
+    /// agent when `None`), or take its settle back. Returns whether anything
+    /// changed: an agent asking nothing is not settled.
+    pub fn settle(
+        &self,
+        workspace: &Mutex<Workspace>,
+        project_id: &str,
+        terminal_id: Option<&str>,
+        settle: bool,
+        cx: &mut impl WorkspaceCx,
+    ) -> Result<bool, String> {
+        let mut ws = workspace.lock();
+        let project = ws
+            .data
+            .projects
+            .iter_mut()
+            .find(|p| p.id == project_id)
+            .ok_or_else(|| format!("no project {project_id}"))?;
+        let terminal = match terminal_id {
+            Some(t) => t.to_string(),
+            None => project
+                .layout
+                .as_ref()
+                .and_then(|l| l.agent_terminal_id())
+                .ok_or_else(|| format!("{} runs no agent", project.name))?,
+        };
+        let changed = if settle {
+            let activity = self.published.lock().get(&terminal).copied();
+            match activity {
+                Some(activity) if activity.wants_attention() => {
+                    project
+                        .agent
+                        .get_or_insert_with(Default::default)
+                        .settled
+                        .insert(
+                            terminal,
+                            Settled {
+                                activity,
+                                at: unix_millis(),
+                            },
+                        );
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            project
+                .agent
+                .as_mut()
+                .is_some_and(|a| a.settled.remove(&terminal).is_some())
+        };
+        if changed {
+            ws.notify_data(cx);
+            drop(ws);
+            self.wake.notify_one();
+        }
+        Ok(changed)
+    }
+
     /// Replace the probed foreground processes of session panes.
     pub fn set_foregrounds(&self, foreground: HashMap<String, String>) {
         *self.foreground.lock() = foreground;
@@ -119,6 +187,9 @@ impl AgentActivityTracker {
 
         let foreground = self.foreground.lock().clone();
         let mut next = HashMap::new();
+        let mut next_shown = HashMap::new();
+        // Settles that no longer hold, or whose pane is gone: (project, terminal).
+        let mut unsettled: Vec<(String, String)> = Vec::new();
         // Sessions whose own report was answered, and panes whose pane
         // agent's report was: (project, terminal).
         let mut answered: Vec<String> = Vec::new();
@@ -134,6 +205,13 @@ impl AgentActivityTracker {
                 let agent = project.agent.as_ref();
                 let session = project.is_any_agent_session();
                 let layout_terminals = layout.collect_terminal_ids();
+                if let Some(a) = agent {
+                    for terminal_id in a.settled.keys() {
+                        if !layout_terminals.contains(terminal_id) {
+                            unsettled.push((project.id.clone(), terminal_id.clone()));
+                        }
+                    }
+                }
                 if let Some(a) = agent {
                     for terminal_id in a.panes.keys() {
                         if !layout_terminals.contains(terminal_id) {
@@ -208,7 +286,29 @@ impl AgentActivityTracker {
                         input_at: terminal.last_input_at(),
                         output_at: Some(now.saturating_sub(output_ago)),
                     };
-                    next.insert(terminal_id.clone(), resolve(true, &signals, report, now));
+                    let activity = resolve(true, &signals, report, now);
+                    next.insert(terminal_id.clone(), activity);
+                    let settled = agent.and_then(|a| a.settled.get(terminal_id));
+                    let shown = match settled {
+                        Some(s)
+                            if s.holds(
+                                activity,
+                                &[
+                                    r.native.map(|(_, at)| at),
+                                    r.attention_at,
+                                    report.and_then(|r| r.reported_at),
+                                ],
+                            ) =>
+                        {
+                            Settled::shown(activity)
+                        }
+                        Some(_) => {
+                            unsettled.push((project.id.clone(), terminal_id.clone()));
+                            activity
+                        }
+                        None => activity,
+                    };
+                    next_shown.insert(terminal_id.clone(), shown);
 
                     if lead {
                         let asks_something = agent.is_some_and(|a| {
@@ -230,8 +330,23 @@ impl AgentActivityTracker {
             }
         }
 
-        if !answered.is_empty() || !answered_panes.is_empty() || !gone_panes.is_empty() {
+        if !answered.is_empty()
+            || !answered_panes.is_empty()
+            || !gone_panes.is_empty()
+            || !unsettled.is_empty()
+        {
             let mut ws = workspace.lock();
+            for (project_id, terminal_id) in &unsettled {
+                if let Some(agent) = ws
+                    .data
+                    .projects
+                    .iter_mut()
+                    .find(|p| &p.id == project_id)
+                    .and_then(|p| p.agent.as_mut())
+                {
+                    agent.settled.remove(terminal_id);
+                }
+            }
             for project_id in &answered {
                 if let Some(agent) = ws
                     .data
@@ -273,9 +388,12 @@ impl AgentActivityTracker {
             ws.notify_data(cx);
         }
 
+        let mut shown = self.shown.lock();
+        let shown_changed = *shown != next_shown;
+        *shown = next_shown;
         let mut published = self.published.lock();
         if *published == next {
-            false
+            shown_changed
         } else {
             *published = next;
             true
@@ -468,6 +586,82 @@ mod tests {
     /// Enough that two stamps taken either side of it differ.
     fn tick() {
         std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    fn shown(f: &Fixture) -> Option<AgentActivity> {
+        f.tracker.shown_activities().get("t1").copied()
+    }
+
+    fn settle(f: &Fixture, settle: bool) -> bool {
+        let mut cx = DaemonWorkspaceCx::new(&f.tick, &None, &None);
+        f.tracker
+            .settle(&f.workspace, "s1", Some("t1"), settle, &mut cx)
+            .expect("settle")
+    }
+
+    #[test]
+    fn a_settled_agent_shows_as_waiting_until_it_works_again() {
+        let f = Fixture::new(session("claude"));
+        f.tracker
+            .record_hook_event("t1", AgentHookEvent::NeedsInput);
+        assert_eq!(f.refresh(), Some(AgentActivity::NeedsInput));
+        tick();
+
+        assert!(settle(&f, true));
+        // Automations still see the prompt; clients see a quiet agent.
+        assert_eq!(f.refresh(), Some(AgentActivity::NeedsInput));
+        assert_eq!(shown(&f), Some(AgentActivity::Waiting));
+        assert_eq!(f.refresh(), Some(AgentActivity::NeedsInput));
+        assert_eq!(shown(&f), Some(AgentActivity::Waiting), "it lasts");
+
+        tick();
+        f.tracker
+            .record_hook_event("t1", AgentHookEvent::TurnStarted);
+        assert_eq!(f.refresh(), Some(AgentActivity::Working));
+        assert_eq!(shown(&f), Some(AgentActivity::Working));
+        assert!(
+            f.agent().is_some_and(|a| a.settled.is_empty()),
+            "the settle is gone"
+        );
+    }
+
+    #[test]
+    fn a_new_question_after_the_settle_needs_you_again() {
+        let f = Fixture::new(session("claude"));
+        f.tracker
+            .record_hook_event("t1", AgentHookEvent::NeedsInput);
+        f.refresh();
+        tick();
+        assert!(settle(&f, true));
+        f.refresh();
+        tick();
+
+        // A second permission prompt, with no turn in between.
+        f.tracker
+            .record_hook_event("t1", AgentHookEvent::NeedsInput);
+        assert_eq!(f.refresh(), Some(AgentActivity::NeedsInput));
+        assert_eq!(shown(&f), Some(AgentActivity::NeedsInput));
+    }
+
+    #[test]
+    fn an_agent_asking_nothing_is_not_settled_and_a_settle_can_be_taken_back() {
+        let f = Fixture::new(session("claude"));
+        f.tracker
+            .record_hook_event("t1", AgentHookEvent::TurnStarted);
+        f.refresh();
+        assert!(!settle(&f, true));
+        assert!(f.agent().is_none_or(|a| a.settled.is_empty()));
+
+        f.tracker
+            .record_hook_event("t1", AgentHookEvent::NeedsInput);
+        f.refresh();
+        tick();
+        assert!(settle(&f, true));
+        f.refresh();
+        assert_eq!(shown(&f), Some(AgentActivity::Waiting));
+        assert!(settle(&f, false));
+        f.refresh();
+        assert_eq!(shown(&f), Some(AgentActivity::NeedsInput));
     }
 
     #[test]

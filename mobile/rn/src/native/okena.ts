@@ -724,6 +724,12 @@ export interface OkenaNative {
    */
   activateSpace(connId: ConnId, spaceId: SpaceId): Promise<void>;
 
+  /**
+   * Take an agent out of "Needs you" until it works again or asks something
+   * new. `terminalId` names a pane agent; omitted, the session's own.
+   */
+  settleAgent(connId: ConnId, sessionId: ProjectId, terminalId?: TerminalId): Promise<void>;
+
   /** The server's project ordering. */
   getProjectOrder(connId: ConnId): ProjectId[];
 
@@ -1220,6 +1226,13 @@ export function getOkenaNative(): OkenaNative {
       canReconnectNow: () => typeof gen.reconnectNow === 'function',
       getCertFingerprint: (connId: ConnId) =>
         pinsReadable ? gen.getCertFingerprint(connId) : undefined,
+      // Bindings generated before settling existed.
+      settleAgent: async (connId: ConnId, sessionId: ProjectId, terminalId?: TerminalId) => {
+        if (typeof gen.settleAgent !== 'function') {
+          throw new Error('this build cannot settle an agent');
+        }
+        await gen.settleAgent(connId, sessionId, terminalId);
+      },
       takeLinkedMachines: (connId: ConnId): LinkedMachine[] =>
         typeof gen.takeLinkedMachines === 'function'
           ? (gen.takeLinkedMachines(connId) as LinkedMachine[])

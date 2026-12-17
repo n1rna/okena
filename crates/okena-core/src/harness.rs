@@ -307,6 +307,11 @@ pub struct AgentSuggestion {
 /// Agent-reported state for a session project.
 #[derive(Clone, Debug, PartialEq, Eq, Ser, De, Default)]
 pub struct AgentSessionState {
+    /// Agents you settled, by terminal id: kept out of "Needs you" until
+    /// they do something new (`crate::agent_activity::Settled`). The daemon
+    /// drops an entry once it no longer holds.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub settled: std::collections::BTreeMap<String, crate::agent_activity::Settled>,
     /// Free-text status the agent last reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,

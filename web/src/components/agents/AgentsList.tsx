@@ -9,6 +9,7 @@ import {
   buildAgentsModel,
   linkedTasks,
   rowWantsAttention,
+  sessionActivity,
   sessionGoal,
   sessionTitle,
   subtreeSummary,
@@ -240,6 +241,13 @@ function sessionMenuItems(
     items.push({
       label: `Move to ${space.name}`,
       onSelect: () => void run({ action: "agent_move_to_space", project_id: id, space: space.id }, "Moving the session"),
+    });
+  }
+  if (running && wantsAttention(sessionActivity(project, null))) {
+    items.push({
+      label: "Settle",
+      separated: true,
+      onSelect: () => void run({ action: "agent_settle", project_id: id }, "Settling the agent"),
     });
   }
   items.push(
