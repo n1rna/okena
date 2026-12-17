@@ -80,6 +80,28 @@ pub struct AgentChat {
     _input_changed: Subscription,
 }
 
+/// Chat (`true`) or terminal, as picked per agent session (by project id).
+/// Kept here, not on the column: a column is dropped while its session is
+/// out of view, and coming back to the session must find the same view.
+#[derive(Default)]
+struct ViewChoices(HashMap<String, bool>);
+
+impl Global for ViewChoices {}
+
+/// What was picked for the session `project_id`; `None` follows the
+/// `agent_chat_by_default` setting.
+pub fn view_choice(project_id: &str, cx: &App) -> Option<bool> {
+    cx.try_global::<ViewChoices>()
+        .and_then(|choices| choices.0.get(project_id).copied())
+}
+
+/// Pick chat (`true`) or terminal for the session `project_id`.
+pub fn set_view_choice(project_id: &str, chat: bool, cx: &mut App) {
+    cx.default_global::<ViewChoices>()
+        .0
+        .insert(project_id.to_string(), chat);
+}
+
 impl AgentChat {
     /// A chat on the agent running in `terminal_id`, which may carry the
     /// client's connection prefix.
@@ -520,9 +542,8 @@ impl Render for AgentChat {
             Some(error.clone())
         } else if empty && self.session.as_ref().is_some_and(|s| !s.has_transcript) {
             Some(
-                "The daemon can't find this session's conversation yet. It learns where \
-                 Claude saves it from the session's status line, so it appears after \
-                 Claude's next turn."
+                "No conversation yet: Claude hasn't saved a message for this session. \
+                 It shows here as soon as it does."
                     .to_string(),
             )
         } else if empty && self.transcript.loaded {

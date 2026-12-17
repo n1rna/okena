@@ -120,6 +120,23 @@ pub fn has_child_processes(_pid: u32) -> bool {
     false
 }
 
+/// Direct children of `pid`; empty when it has none, is gone, or the
+/// platform cannot list them.
+#[cfg(target_os = "linux")]
+pub fn child_pids(pid: u32) -> Vec<u32> {
+    linux_children(pid).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+pub fn child_pids(pid: u32) -> Vec<u32> {
+    crate::macos_proc::child_pids(pid)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn child_pids(_pid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
 /// Whether `pid` is known to run no child process. Unlike
 /// `!has_child_processes`, false when the check fails or is unsupported.
 #[cfg(target_os = "linux")]

@@ -38,6 +38,7 @@ pub mod handover;
 pub mod machines;
 mod ai_proxy;
 pub mod claude_remote;
+mod claude_pane_session;
 pub mod command_loop;
 mod context;
 pub mod daemon;

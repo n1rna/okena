@@ -6136,6 +6136,19 @@ pub async fn daemon_command_loop(
                                     )
                                 })
                         });
+                        // Neither (after a restart, until Claude acts): the
+                        // file Claude keeps for its process names the session,
+                        // else the one last saved for the pane, so a chat can
+                        // always show its conversation.
+                        let lookup = session.is_none().then(|| {
+                            let saved = workspace.lock().data().projects.iter().find_map(|p| {
+                                p.agent_sessions.get(&terminal_id).cloned()
+                            });
+                            let dirs = crate::claude_pane_session::config_dirs(
+                                okena_workspace::claude_env::resolve_claude_dir(&settings.lock()),
+                            );
+                            (saved, dirs)
+                        });
                         let info = ClaudeTerminalInfo {
                             session,
                             lifecycle: terminal.agent_status().map(|status| status.lifecycle),
@@ -6146,16 +6159,39 @@ pub async fn daemon_command_loop(
                                 .and(screen.as_deref())
                                 .and_then(ApiClaudeStartupDialog::describe),
                         };
-                        if !probe_foreground {
+                        if !probe_foreground && lookup.is_none() {
                             serialize_terminal_info(info)
                         } else {
                             let backend = backend.clone();
                             // The foreground probe forks tmux or scans /proc.
                             spawn_blocking_command_with(reply, &runtime, move || {
-                                let shell_pid = backend.get_foreground_shell_pid(&terminal_id);
+                                let mut shell_pid = None;
+                                let mut root = || {
+                                    *shell_pid.get_or_insert_with(|| {
+                                        backend.get_foreground_shell_pid(&terminal_id)
+                                    })
+                                };
+                                let session = match lookup {
+                                    Some((saved, dirs)) => {
+                                        crate::claude_pane_session::cached_pane_session(
+                                            &terminal_id,
+                                            &mut root,
+                                            &dirs,
+                                        )
+                                        .or(saved)
+                                    }
+                                    None => info.session.clone(),
+                                };
+                                let (foreground_command, shell_idle) = if probe_foreground {
+                                    let pid = root();
+                                    (pid.and_then(pane_foreground), pid.is_some_and(shell_is_idle))
+                                } else {
+                                    (None, false)
+                                };
                                 serialize_terminal_info(ClaudeTerminalInfo {
-                                    foreground_command: shell_pid.and_then(pane_foreground),
-                                    shell_idle: shell_pid.is_some_and(shell_is_idle),
+                                    session,
+                                    foreground_command,
+                                    shell_idle,
                                     ..info
                                 })
                             });
@@ -8770,6 +8806,15 @@ mod tests {
         {
             let mut ws = h.workspace.lock();
             let mut read = session("s1", "t1", "custom_session");
+            // What the pane last ran, saved before a restart.
+            read.agent_sessions.insert(
+                "t1".into(),
+                okena_core::agent_session::AgentSession {
+                    agent: "claude-code".into(),
+                    session_id: "99999999-2222-3333-4444-555555555555".into(),
+                    transcript_path: Some("/x/saved.jsonl".into()),
+                },
+            );
             read.agent_usage = Some(okena_core::agent_usage::AgentUsage {
                 tokens: 45_000,
                 output_only: false,
@@ -8832,6 +8877,30 @@ mod tests {
                 // Not an agent session, and a terminal nobody has.
                 assert_eq!(usage_after("t2", Some(9.0)).await["repo"], None);
                 usage_after("gone", Some(9.0)).await;
+
+                // Nothing in memory names t1's session (the status line's
+                // transcript above is no session's) and no claude runs: the
+                // session saved for the pane is shown.
+                let saved = match request(
+                    &bridge_tx,
+                    RemoteCommand::ClaudeTerminalInfo {
+                        terminal_id: "t1".into(),
+                        probe_foreground: false,
+                        read_screen: false,
+                    },
+                    "ClaudeTerminalInfo",
+                )
+                .await
+                {
+                    CommandResult::Ok(Some(v)) => v,
+                    other => panic!("expected Ok(Some), got {other:?}"),
+                };
+                let saved: okena_core::claude_remote::ClaudeTerminalInfo =
+                    serde_json::from_value(saved).expect("info");
+                assert_eq!(
+                    saved.session.map(|s| s.session_id).as_deref(),
+                    Some("99999999-2222-3333-4444-555555555555")
+                );
 
                 // A pane whose Claude reported no session of its own is read
                 // by the transcript its status line named.

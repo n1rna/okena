@@ -202,9 +202,6 @@ pub struct ProjectColumn {
     /// The chat view of a session whose agent is Claude, built on first use
     /// and rebuilt when the agent's terminal changes.
     chat: Option<Entity<crate::views::agent_chat::AgentChat>>,
-    /// Chat (`true`) or terminal, as picked in this column's switch. `None`
-    /// follows the `agent_chat_by_default` setting.
-    chat_choice: Option<bool>,
 }
 
 /// Width of the floating info panel.
@@ -429,7 +426,6 @@ impl ProjectColumn {
             info_full: false,
             info_showing: false,
             chat: None,
-            chat_choice: None,
         }
     }
 
@@ -472,7 +468,7 @@ impl ProjectColumn {
 
     /// Whether this column shows its chat: the user's pick, else the setting.
     fn chat_on(&self, cx: &App) -> bool {
-        self.chat_choice
+        crate::views::agent_chat::view_choice(&self.project_id, cx)
             .unwrap_or_else(|| crate::settings::settings(cx).agent_chat_by_default)
     }
 
@@ -1712,14 +1708,14 @@ impl ProjectColumn {
                 .child(
                     side("chat-switch-chat", "icons/agent-claude.svg", "Chat", chat_on, "The conversation, readable")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.chat_choice = Some(true);
+                            crate::views::agent_chat::set_view_choice(&this.project_id, true, cx);
                             cx.notify();
                         })),
                 )
                 .child(
                     side("chat-switch-terminal", "icons/terminal.svg", "Terminal", !chat_on, "The agent's terminal")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.chat_choice = Some(false);
+                            crate::views::agent_chat::set_view_choice(&this.project_id, false, cx);
                             cx.notify();
                         })),
                 )

@@ -34,7 +34,9 @@ channel attached; `claude_sessions` in `GET /v1/state`) or has an open dialog
 - **Desktop**: an agent session whose agent pane runs `claude` gets a
   **Chat | Terminal** switch in its column's header. It opens on the terminal,
   or on the chat with Settings → General → **Open Claude Agents in Chat View**
-  (`agent_chat_by_default`); the switch overrides that per column. Prompts
+  (`agent_chat_by_default`); the switch overrides that per session, and the
+  pick stays while the app runs, also when the session goes out of view and
+  comes back. Prompts
   show as bubbles, Claude's text as Markdown with a Copy button on each reply
   and each code block, and consecutive tool calls fold into one line ("Read 3
   files, ran 1 command") that opens to each call and its result's first line.
@@ -49,8 +51,10 @@ channel attached; `claude_sessions` in `GET /v1/state`) or has an open dialog
   `/config`, …) say to switch to the terminal. It polls `…/transcript` and
   `GET /v1/claude/terminals/{id}` every 1.2 s
   (`okena-app/src/views/agent_chat/`). It needs no setting: the transcript is
-  found as below, and a prompt is typed into the pane whenever `claude` is in
-  front, with or without hooks.
+  found as in [Finding a pane's conversation](#finding-a-panes-conversation),
+  and a prompt is typed into the pane whenever `claude` is in front, with or
+  without hooks. It works the same for a session on another machine: the
+  chat asks that machine's daemon.
 - **CLI**: `okena claude start | ls | show | find | subagents | log | prompt |
   answer | interrupt` uses the same endpoints, for people and for agents driving other
   sessions. `log` prints a cursor (`<session_id>:<offset>`) to pass back with
@@ -58,6 +62,27 @@ channel attached; `claude_sessions` in `GET /v1/state`) or has an open dialog
   in `--json`) to pass to `--before` for the page before it. `start` runs
   `claude` in a pane, see
   [Starting a session](#starting-a-session). See `okena skill show`.
+
+## Finding a pane's conversation
+
+The daemon names a pane's session and transcript from the first of:
+
+1. Okena's hooks, once they have reported.
+2. The session the bundled plugin reported in the pane's agent status.
+3. The transcript Okena's status line last reported.
+4. The file Claude keeps for each running process,
+   `<config dir>/sessions/<pid>.json` (`sessionId`, `cwd`), for a `claude` at
+   most three levels below the pane's root process. The config dir is the one
+   Okena gives its panes, then `~/.claude`. The transcript is
+   `<config dir>/projects/<cwd, every character but a letter or digit made
+   ->/<sessionId>.jsonl`, else that file name in any project folder. Looked up
+   on the blocking pool, reused for 3 s per pane
+   (`okena-daemon-core/src/claude_pane_session.rs`).
+5. The session last saved for the pane (`ProjectData::agent_sessions`), so a
+   `claude` that exited still shows its conversation.
+
+The first three are held in memory and arrive only when Claude next acts, so
+after a daemon restart an idle agent is found by the fourth.
 
 ## How a session is connected
 
