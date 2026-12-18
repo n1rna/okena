@@ -20,3 +20,4 @@ unwieldy; numbers stay folder-local.
 - 02 — [WindowView column/scroll extraction](02-window-view-column-extraction.md) — refactor; needs dependency threading + a new scroll anchor.
 - 03 — [Daemon/client parity follow-ups](03-daemon-parity-follow-ups.md) — presentation restore open; scrollback replay partly done (opt-out, alternate screen left).
 - 04 — [Native terminal view follow-ups](04-native-terminal-view-follow-ups.md) — resize ownership with two clients, emoji clusters, underline styles; none blocks rollout.
+- 05 — [Fleet view, later phases](05-fleet-view-later-phases.md) — act from cards, your own topics, parked work, saved layout, web/mobile.
