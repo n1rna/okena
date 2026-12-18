@@ -24,8 +24,9 @@ pub(crate) enum MainView {
 
 impl MainView {
     /// Every view, in the order the nav lists them.
-    pub(crate) const ORDER: [MainView; 5] = [
+    pub(crate) const ORDER: [MainView; 6] = [
         MainView::Harness(HarnessSection::Home),
+        MainView::Harness(HarnessSection::Fleet),
         MainView::Agents,
         MainView::Projects,
         MainView::Harness(HarnessSection::Tasks),
@@ -168,7 +169,9 @@ mod tests {
         }
         let home = MainView::Harness(HarnessSection::Home);
         let library = MainView::Harness(HarnessSection::Library);
-        assert_eq!(MainView::step(Some(home), 1), MainView::Agents);
+        let fleet = MainView::Harness(HarnessSection::Fleet);
+        assert_eq!(MainView::step(Some(home), 1), fleet);
+        assert_eq!(MainView::step(Some(fleet), 1), MainView::Agents);
         assert_eq!(MainView::step(Some(MainView::Agents), 1), MainView::Projects);
         assert_eq!(MainView::step(Some(library), 1), home);
         assert_eq!(MainView::step(Some(home), -1), library);

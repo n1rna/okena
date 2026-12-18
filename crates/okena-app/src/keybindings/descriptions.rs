@@ -11,7 +11,7 @@ use super::{
     NewProject, NewWindow, NextSpace, OpenSettingsFile, Paste, PreviousSpace, Quit, ResetZoom,
     RestartDaemon, ReviewChanges, SaveDocument, ScrollDown, ScrollUp, Search, SearchNext,
     SearchPrev, SendEscape, NextAgent, NextView, NextWaitingAgent, ToggleActiveAgents, PreviousAgent, PreviousView,
-    ShowAgentsOverview, ShowHome, ShowLibrary, ShowProjectsOverview, CloseAgentSession, DeleteAgentSession, OpenAgentStudio, RestartAgentSession,
+    ShowAgentsOverview, ShowFleet, ShowHome, ShowLibrary, ShowProjectsOverview, CloseAgentSession, DeleteAgentSession, OpenAgentStudio, RestartAgentSession,
     StartAgentSessionFresh, StopAgentSession, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
     ShowLogConsole, ShowPairingDialog, ShowProfileManager, ShowProjectSwitcher, ShowQuickSwitcher,
@@ -878,6 +878,15 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
             description: "Open Home: everything going on, across every machine",
             category: "Views",
             factory: || Box::new(ShowHome),
+        },
+    );
+    map.insert(
+        "ShowFleet",
+        ActionDescription {
+            name: "Show Fleet",
+            description: "Open the Fleet: every piece of work in this space, with its agents",
+            category: "Views",
+            factory: || Box::new(ShowFleet),
         },
     );
     map.insert(

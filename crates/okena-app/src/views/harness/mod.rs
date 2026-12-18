@@ -496,6 +496,7 @@ impl HarnessPane {
         };
         match section {
             HarnessSection::Home => pane.show_home(cx),
+            HarnessSection::Fleet => {}
             HarnessSection::Tasks => {
                 pane.refresh_auth(cx);
                 // So the dialog can default to the daemon's configured agent.

@@ -478,6 +478,7 @@ impl KeybindingConfig {
         // step through views the way cmd-shift-brackets step through spaces.
         for (action, mac, other) in [
             ("ShowHome", "cmd-k cmd-h", "ctrl-k ctrl-h"),
+            ("ShowFleet", "cmd-k cmd-f", "ctrl-k ctrl-f"),
             ("ShowAgentsOverview", "cmd-k cmd-g", "ctrl-k ctrl-g"),
             ("ShowProjectsOverview", "cmd-k cmd-p", "ctrl-k ctrl-p"),
             ("ShowLibrary", "cmd-k cmd-l", "ctrl-k ctrl-l"),

@@ -22,6 +22,7 @@ use super::{Sidebar, SidebarList};
 fn section_action(section: HarnessSection) -> &'static str {
     match section {
         HarnessSection::Home => "okena::ShowHome",
+        HarnessSection::Fleet => "okena::ShowFleet",
         HarnessSection::Tasks => "okena::ShowHarness",
         HarnessSection::Library => "okena::ShowLibrary",
     }
@@ -101,11 +102,13 @@ impl Sidebar {
         })
         .collect();
 
-        // Home leads the list, above the overviews: it is where you look
-        // first, at everything at once.
+        // Home and Fleet lead the list, above the overviews: they are where
+        // you look first, at everything at once.
         let (home, rest): (Vec<_>, Vec<_>) = harness_nav_entries()
             .into_iter()
-            .partition(|(section, _)| *section == HarnessSection::Home);
+            .partition(|(section, _)| {
+                matches!(section, HarnessSection::Home | HarnessSection::Fleet)
+            });
         let nav_entry = |(section, id): (HarnessSection, SharedString), cx: &mut Context<Self>| {
             let broker = self.request_broker.clone();
             let is_active = active == Some(section);

@@ -21,7 +21,8 @@ impl HarnessPane {
     /// nothing loaded for one to narrow.
     fn island_input(&self) -> Option<&Entity<SimpleInputState>> {
         match self.section {
-            HarnessSection::Home => None,
+            // The fleet has its own filter, on its canvas's toolbar.
+            HarnessSection::Home | HarnessSection::Fleet => None,
             HarnessSection::Tasks => (!self.tasks.tasks.is_empty()).then_some(&self.tasks.search),
             // With no origins there is an empty state where the sidebar would
             // be, and nothing to search.

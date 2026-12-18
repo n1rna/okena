@@ -1405,6 +1405,12 @@ impl Render for WindowView {
                     cx,
                 );
             }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::ShowFleet, _window, cx| {
+                this.show_main_view(
+                    MainView::Harness(okena_core::harness::HarnessSection::Fleet),
+                    cx,
+                );
+            }))
             .on_action(cx.listener(|this, _: &crate::keybindings::ShowLibrary, _window, cx| {
                 this.show_main_view(
                     MainView::Harness(okena_core::harness::HarnessSection::Library),
