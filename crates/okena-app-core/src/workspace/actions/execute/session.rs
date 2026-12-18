@@ -1058,6 +1058,7 @@ mod tests {
                 },
                 ..Default::default()
             },
+            name_source: Default::default(),
             connection_id: None,
             service_terminals: HashMap::new(),
             agent_sessions: HashMap::new(),

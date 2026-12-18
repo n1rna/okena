@@ -493,6 +493,7 @@ mod gpui_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 
@@ -736,6 +737,7 @@ mod jump_gpui_tests {
             is_creating: false,
             is_closing: false,
             creating_progress: None,
+            name_source: Default::default(),
         }
     }
 

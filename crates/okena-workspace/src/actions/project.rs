@@ -60,6 +60,7 @@ fn new_project_row(
         is_closing: false,
         creating_progress: None,
         verification_runs: Vec::new(),
+        name_source: Default::default(),
     }
 }
 
@@ -916,6 +917,8 @@ impl Workspace {
     ) {
         self.with_project(project_id, cx, |project| {
             project.name = new_name;
+            // Chosen: no longer named after its agent's title.
+            project.name_source = okena_state::NameSource::Chosen;
             if let Some(wt) = project.worktree_info.as_mut() {
                 wt.custom_name = true;
             }
@@ -1768,6 +1771,7 @@ mod worktree_rename_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 
@@ -1916,6 +1920,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 
@@ -2282,6 +2287,7 @@ mod gpui_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 

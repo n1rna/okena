@@ -1535,6 +1535,7 @@ pub fn default_workspace() -> WorkspaceData {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }],
         project_order: vec![project_id],
         service_panel_heights: HashMap::new(),
@@ -2097,6 +2098,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 

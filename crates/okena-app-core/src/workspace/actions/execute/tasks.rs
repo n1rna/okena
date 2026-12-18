@@ -3761,6 +3761,11 @@ pub(super) fn start_custom_session(
     // first snapshot the client sees.
     if let Some(p) = ws.data.projects.iter_mut().find(|p| p.id == session_id) {
         p.custom_session = Some(label.clone());
+        // A name typed at the start is chosen: its agent's title does not
+        // replace it.
+        if !name.trim().is_empty() {
+            p.name_source = okena_workspace::state::NameSource::Chosen;
+        }
         // Both markers: it is a free-form session (so it gets no worktrees and
         // does not read as work in progress) that is nonetheless about a task,
         // so the task can list it and the agent's own MCP calls resolve it.

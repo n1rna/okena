@@ -45,7 +45,14 @@ shown verbatim.
   own session with the `okena_set_title` MCP tool (a `rename_project` of
   its session); okena's MCP server tells every agent to do so once it knows
   the work, unless the session was started for a task, and the free-form
-  and spec-build briefs ask for it first (`naming` partial). A card's badge is its ticket key when it has one (its kind
+  and spec-build briefs ask for it first (`naming` partial). Until a
+  free-form session (no task, no special purpose) is named that way or by
+  the user, the daemon names it after its agent's terminal title, the one
+  Claude Code sets from the conversation, without its status glyph
+  (`ProjectData::name_from_agent_title`, applied in `agent_activity.rs`),
+  and keeps following it. `ProjectData::name_source` records where the name
+  came from (`start`, `title`, `chosen`); a rename makes it `chosen`, and so
+  does a name typed when the session is started. A card's badge is its ticket key when it has one (its kind
   otherwise); more tickets add `+N`, and hovering the badge lists them all.
   Cards working in several repos name their projects under the title.
   Agents on one piece of work are one [group](#agent-groups): the members

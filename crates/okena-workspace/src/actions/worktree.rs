@@ -767,6 +767,7 @@ impl Workspace {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
 
         let new_project_hooks = project.hooks.clone();
@@ -1026,6 +1027,7 @@ impl Workspace {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
 
         // Multi-window new-project visibility rule (PRD user story 14):
@@ -2873,6 +2875,7 @@ mod worktree_parent_tests {
             closed_at: None,
             agent_usage: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 

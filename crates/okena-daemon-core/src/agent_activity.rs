@@ -196,6 +196,8 @@ impl AgentActivityTracker {
         let mut answered_panes: Vec<(String, String)> = Vec::new();
         // Pane reports whose pane is gone: (project, terminal).
         let mut gone_panes: Vec<(String, String)> = Vec::new();
+        // Sessions to name after their agent's title: (project, name).
+        let mut retitled: Vec<(String, String)> = Vec::new();
         {
             let ws = workspace.lock();
             for project in ws.projects() {
@@ -310,6 +312,14 @@ impl AgentActivityTracker {
                     };
                     next_shown.insert(terminal_id.clone(), shown);
 
+                    if lead
+                        && session
+                        && let Some(name) = terminal
+                            .title()
+                            .and_then(|title| project.name_from_agent_title(&title))
+                    {
+                        retitled.push((project.id.clone(), name));
+                    }
                     if lead {
                         let asks_something = agent.is_some_and(|a| {
                             a.state.is_some() || a.question.is_some() || !a.suggestions.is_empty()
@@ -334,8 +344,18 @@ impl AgentActivityTracker {
             || !answered_panes.is_empty()
             || !gone_panes.is_empty()
             || !unsettled.is_empty()
+            || !retitled.is_empty()
         {
             let mut ws = workspace.lock();
+            for (project_id, name) in retitled {
+                // Not `rename_project`: that marks the name as chosen.
+                if let Some(p) = ws.data.projects.iter_mut().find(|p| p.id == project_id)
+                    && p.name_source != okena_workspace::state::NameSource::Chosen
+                {
+                    p.name = name;
+                    p.name_source = okena_workspace::state::NameSource::Title;
+                }
+            }
             for (project_id, terminal_id) in &unsettled {
                 if let Some(agent) = ws
                     .data

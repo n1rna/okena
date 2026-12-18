@@ -666,6 +666,11 @@ pub struct ProjectData {
     /// record of them, and the scope must survive a daemon restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_projects: Vec<String>,
+    /// Where the session's name came from. Until it is chosen (by the user,
+    /// or by its agent with `okena_set_title`) the daemon names a free-form
+    /// session after its agent's terminal title (`agent_title`).
+    #[serde(default, skip_serializing_if = "NameSource::is_start")]
+    pub name_source: NameSource,
     /// When an agent session was closed, in Unix millis; `None` while it is
     /// open.
     ///
@@ -783,6 +788,30 @@ impl ProjectData {
             .map_or(&self.id, |worktree| &worktree.parent_project_id)
     }
 
+    /// The name this session takes from its agent's terminal title `title`,
+    /// when it should take one: a free-form session nobody has named yet
+    /// (no task, no special purpose), and a title that names the work and
+    /// differs from the current name. See [`agent_title`].
+    pub fn name_from_agent_title(&self, title: &str) -> Option<String> {
+        use okena_core::harness::AgentPurpose;
+        let free_form = self.custom_session.is_some()
+            && self.task_ref.is_none()
+            && self.task_draft.is_none()
+            && matches!(self.agent_purpose, None | Some(AgentPurpose::Work));
+        // Still called what it started as, or by its agent's title. A name
+        // given since by any other means is kept, also one given before the
+        // source was recorded.
+        let unnamed = match self.name_source {
+            NameSource::Start => self.custom_session.as_deref() == Some(self.name.as_str()),
+            NameSource::Title => true,
+            NameSource::Chosen => false,
+        };
+        if !unnamed || !free_form || self.is_closed() {
+            return None;
+        }
+        agent_title(title, &self.directory_name(), AGENT_TITLE_MAX).filter(|name| name != &self.name)
+    }
+
     /// Get the display name for a terminal.
     /// Priority: user-set custom name > useful OSC title > directory-based fallback.
     /// Shell/runtime-generated titles are ignored in favor of the directory name.
@@ -825,6 +854,52 @@ pub fn is_bash_prompt_title(title: &str) -> bool {
         i += 1;
     }
     i > 1 && i < bytes.len() && bytes[i] == b':'
+}
+
+/// Where a project's name came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NameSource {
+    /// Given when it was created.
+    #[default]
+    Start,
+    /// Taken from its agent's terminal title.
+    Title,
+    /// Chosen by the user, or by its agent.
+    Chosen,
+}
+
+impl NameSource {
+    pub fn is_start(&self) -> bool {
+        *self == NameSource::Start
+    }
+}
+
+/// The longest name a session takes from its agent's title, as
+/// `okena_set_title` keeps.
+pub const AGENT_TITLE_MAX: usize = 60;
+
+/// The name an agent's terminal title gives its session, when it is one: the
+/// title an agent such as Claude Code sets from the conversation, without the
+/// status glyph in front ("✳ Fix login loop" → "Fix login loop"). `None` for a
+/// shell's title, the agent's own name, or `fallback` (the session's
+/// default name). At most `max` characters.
+pub fn agent_title(title: &str, fallback: &str, max: usize) -> Option<String> {
+    let text = title
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let generic = ["claude", "claude code", "codex", "opencode", "gemini", "copilot"];
+    if is_generated_terminal_title(&text)
+        || generic.contains(&text.to_lowercase().as_str())
+        || text.eq_ignore_ascii_case(fallback)
+        || text.contains('/')
+    {
+        return None;
+    }
+    let cut: String = text.chars().take(max).collect();
+    Some(cut.trim_end().to_string())
 }
 
 fn is_generated_terminal_title(title: &str) -> bool {
@@ -882,6 +957,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 
@@ -892,6 +968,51 @@ mod tests {
             "myproject"
         );
         assert_eq!(make_project("/").directory_name(), "Terminal");
+    }
+
+    #[test]
+    fn a_free_form_session_takes_its_agent_s_title_until_named() {
+        let mut p = make_project("/r/shop");
+        p.name = "shop".into();
+        p.custom_session = Some("shop".into());
+        assert_eq!(
+            p.name_from_agent_title("✳ Fix the checkout flow").as_deref(),
+            Some("Fix the checkout flow")
+        );
+        // Titles that do not name the work.
+        for title in ["✳ Claude Code", "claude", "shop", "user@host: ~/r", "~/r/shop", "", "⠂ "] {
+            assert_eq!(p.name_from_agent_title(title), None, "{title:?}");
+        }
+        // Renamed since it started, flagged or not: kept.
+        p.name = "Fix login loop".into();
+        assert_eq!(p.name_from_agent_title("✳ Something else"), None);
+        p.name = "shop".into();
+        p.name_source = NameSource::Chosen;
+        assert_eq!(p.name_from_agent_title("✳ Something else"), None);
+        // Named from a title: it follows the next one.
+        p.name = "Fix the checkout flow".into();
+        p.name_source = NameSource::Title;
+        assert_eq!(
+            p.name_from_agent_title("✳ Wire the review flow").as_deref(),
+            Some("Wire the review flow")
+        );
+        // A task's session keeps the task's name.
+        let mut task = make_project("/r/shop");
+        task.custom_session = Some(task.name.clone());
+        task.task_ref = Some(okena_core::tasks::TaskRef {
+            id: okena_core::tasks::TaskId::new("linear", "u1"),
+            display_key: "QBL-1".into(),
+            title: "t".into(),
+            url: "http://x".into(),
+            parent_id: None,
+            parent_key: None,
+        });
+        assert_eq!(task.name_from_agent_title("✳ Something else"), None);
+        // A long title is cut.
+        let mut long = make_project("/r/shop");
+        long.custom_session = Some(long.name.clone());
+        let name = long.name_from_agent_title(&"word ".repeat(30)).unwrap();
+        assert!(name.chars().count() <= AGENT_TITLE_MAX && !name.ends_with(' '));
     }
 
     #[test]
@@ -2667,6 +2788,7 @@ mod agent_session_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 

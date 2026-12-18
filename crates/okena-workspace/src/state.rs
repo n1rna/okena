@@ -30,7 +30,7 @@ pub use okena_state::session_cleanup;
 pub use okena_state::agent_tree;
 pub use okena_state::{
     AgentListView, AgentRole, AgentSortMode, CanvasPoint, CanvasViewport, DropZone, FocusedTerminalState,
-    FolderData, HookTerminalEntry, HookTerminalStatus, PendingWorktreeClose, ProjectData,
+    FolderData, HookTerminalEntry, HookTerminalStatus, NameSource, PendingWorktreeClose, ProjectData,
     ProjectLayoutMode, SidebarTreeState, WindowBounds, WindowId, WindowState, WorkspaceData,
     WorktreeMetadata, now_unix_seconds,
 };
@@ -4126,6 +4126,7 @@ mod workspace_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 
@@ -5354,6 +5355,7 @@ mod gpui_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 

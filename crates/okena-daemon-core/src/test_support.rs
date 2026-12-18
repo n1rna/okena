@@ -169,5 +169,6 @@ pub(crate) fn plain_project(id: &str, path: &str) -> ProjectData {
         is_creating: false,
         is_closing: false,
         creating_progress: None,
+        name_source: Default::default(),
     }
 }

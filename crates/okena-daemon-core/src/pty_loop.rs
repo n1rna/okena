@@ -1236,6 +1236,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
         let child = ProjectData {
             worktree_ports: Vec::new(),
@@ -1297,6 +1298,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
         let mut workspace = Workspace::new(WorkspaceData {
             version: 1,
@@ -1371,6 +1373,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         }
     }
 

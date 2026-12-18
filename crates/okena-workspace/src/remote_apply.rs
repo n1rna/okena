@@ -420,6 +420,7 @@ pub fn apply_remote_snapshot(
                             &api_project.verification_runs,
                             conn_id,
                         ),
+                        name_source: Default::default(),
                     });
                 }
                 // Update the transient remote snapshot regardless of create/update path.

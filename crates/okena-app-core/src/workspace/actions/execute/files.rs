@@ -962,6 +962,7 @@ mod entry_mutation_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
         Workspace::new(WorkspaceData {
             version: 1,

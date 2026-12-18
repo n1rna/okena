@@ -34,6 +34,6 @@ pub use window_state::{
     SidebarTreeState, WindowBounds, WindowState,
 };
 pub use workspace_data::{
-    AgentRole, FolderData, HookTerminalEntry, HookTerminalStatus, ProjectData, WorkspaceData,
+    AgentRole, FolderData, HookTerminalEntry, HookTerminalStatus, NameSource, ProjectData, WorkspaceData,
     WorktreeMetadata, is_bash_prompt_title, now_unix_seconds,
 };

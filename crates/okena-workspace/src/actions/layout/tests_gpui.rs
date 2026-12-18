@@ -59,6 +59,7 @@ fn make_project(id: &str) -> ProjectData {
         is_closing: false,
         creating_progress: None,
         verification_runs: Vec::new(),
+        name_source: Default::default(),
     }
 }
 
@@ -592,6 +593,7 @@ fn make_project_with_layout(id: &str, layout: LayoutNode) -> ProjectData {
         is_closing: false,
         creating_progress: None,
         verification_runs: Vec::new(),
+        name_source: Default::default(),
     }
 }
 

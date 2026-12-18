@@ -9920,6 +9920,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
         WorkspaceData {
             version: 1,
@@ -10712,6 +10713,7 @@ mod tests {
                 },
                 ..Default::default()
             },
+            name_source: Default::default(),
             connection_id: None,
             service_terminals: Default::default(),
             agent_sessions: Default::default(),
@@ -11445,6 +11447,7 @@ mod tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
         WorkspaceData {
             version: 1,
@@ -11752,6 +11755,7 @@ mod tests {
                 is_closing: false,
                 creating_progress: None,
                 verification_runs: Vec::new(),
+                name_source: Default::default(),
             }
         };
         let parent = mk("p1", None, vec!["wt1".to_string()]);
@@ -13998,6 +14002,7 @@ worktree_setup:
                 },
                 ..Default::default()
             },
+            name_source: Default::default(),
             connection_id: None,
             service_terminals: Default::default(),
             agent_sessions: Default::default(),

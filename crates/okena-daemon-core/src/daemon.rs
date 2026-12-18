@@ -1157,6 +1157,7 @@ mod shutdown_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
         project
             .terminal_names
@@ -1267,6 +1268,7 @@ mod shutdown_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         };
         project.hook_terminals.insert(
             "persistent-hook".to_string(),
@@ -1375,6 +1377,7 @@ mod shutdown_tests {
             is_closing: false,
             creating_progress: None,
             verification_runs: Vec::new(),
+            name_source: Default::default(),
         });
         data.project_order.push("p1".to_string());
         let workspace = Arc::new(Mutex::new(Workspace::new(data)));

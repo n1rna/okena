@@ -172,6 +172,7 @@ fn project(session: bool, default_shell: Option<ShellType>, layout: LayoutNode) 
         creating_progress: None,
         verification_runs: Vec::new(),
         agent_sessions: Default::default(),
+        name_source: Default::default(),
     }
 }
 
