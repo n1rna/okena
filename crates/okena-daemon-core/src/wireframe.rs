@@ -656,6 +656,35 @@ pub(crate) fn change_gate(ws: &Workspace, change: &str, spec_wants: bool) -> wf:
 
 // ─── The command loop's arm ─────────────────────────────────────────────────
 
+/// What the `wireframe-*` partials are rendered over: the projects (for
+/// their knowledge roots) and the settings, copied when the action starts.
+///
+/// Rendering must not take the workspace lock: callers render while they
+/// hold it (`open_message`, `review_messages`, `create_vars` take the
+/// workspace), and a parking_lot mutex is not re-entrant, so a second
+/// `lock()` on the same thread hangs it for good, and with it every other
+/// task that needs the workspace, the command loop included.
+struct PromptInputs {
+    projects: Vec<okena_workspace::state::ProjectData>,
+    settings: okena_workspace::settings::AppSettings,
+}
+
+impl PromptInputs {
+    /// Render `template` (a partial) over this machine's knowledge roots.
+    fn render(&self, template: &str, vars: &BTreeMap<&str, String>) -> String {
+        let out = okena_app_core::workspace::actions::execute::automation_prompts::text(
+            &self.projects,
+            &self.settings,
+            template,
+            vars,
+        );
+        if !out.unknown.is_empty() {
+            log::warn!("[wireframe] prompt names unknown {:?}", out.unknown);
+        }
+        out.text
+    }
+}
+
 /// What the handler needs from the command loop.
 pub(crate) struct Ctx {
     pub workspace: std::sync::Arc<parking_lot::Mutex<Workspace>>,
@@ -682,17 +711,12 @@ impl Ctx {
         f(&mut ws, &mut cx)
     }
 
-    /// Render `template` (a partial) over this machine's knowledge roots.
-    fn render(&self, template: &str, vars: &BTreeMap<&str, String>) -> String {
-        let projects = self.workspace.lock().data.projects.clone();
-        let settings = self.settings.lock().clone();
-        let out = okena_app_core::workspace::actions::execute::automation_prompts::text(
-            &projects, &settings, template, vars,
-        );
-        if !out.unknown.is_empty() {
-            log::warn!("[wireframe] prompt names unknown {:?}", out.unknown);
+    /// What this action's prompts are rendered over, read once.
+    fn prompt_inputs(&self) -> PromptInputs {
+        PromptInputs {
+            projects: self.workspace.lock().data.projects.clone(),
+            settings: self.settings.lock().clone(),
         }
-        out.text
     }
 
     fn brief(&self, vars: &BTreeMap<&str, String>) -> String {
@@ -781,7 +805,8 @@ pub(crate) async fn handle(
 
 async fn run(action: okena_core::api::ActionRequest, ctx: &Ctx) -> Result<Value, String> {
     use okena_core::api::ActionRequest as A;
-    let render = |t: &str, v: &BTreeMap<&str, String>| ctx.render(t, v);
+    let inputs = ctx.prompt_inputs();
+    let render = |t: &str, v: &BTreeMap<&str, String>| inputs.render(t, v);
     match action {
         A::WireframeRegister {
             project_id,
@@ -1156,6 +1181,33 @@ mod tests {
         data.projects = vec![session("s1", None), session("s2", Some("s1"))];
         data.project_order = vec!["s1".into(), "s2".into()];
         Workspace::new(data)
+    }
+
+    #[test]
+    fn prompts_render_while_the_workspace_is_locked() {
+        // `WireframeOpen` renders its message holding the workspace: a render
+        // that took the lock again hung the daemon for good.
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let ctx = Ctx {
+            workspace: std::sync::Arc::new(parking_lot::Mutex::new(workspace())),
+            settings: std::sync::Arc::new(parking_lot::Mutex::new(Default::default())),
+            workspace_tick: tokio::sync::watch::channel(0).0,
+            hook_runner: None,
+            hook_monitor: None,
+            bridge: None,
+            runtime: runtime.handle().clone(),
+        };
+        let inputs = ctx.prompt_inputs();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut held = ctx.workspace.lock();
+            let (_, record) = register(&mut held, "s2", update(true), 2, &mut TestCx).unwrap();
+            let _ = done.send(wait_message("s1", &record, "s2", &|t, v| inputs.render(t, v)));
+        });
+        let message = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("rendering waited on the workspace lock");
+        assert!(message.text.contains("Login"), "{}", message.text);
     }
 
     fn update(submit: bool) -> WireframeUpdate {
