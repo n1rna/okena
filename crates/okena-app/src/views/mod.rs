@@ -19,6 +19,7 @@ pub mod chrome;
 pub mod components;
 pub mod extension_agents;
 pub mod extensions_page;
+pub mod fleet;
 pub mod harness;
 pub(crate) mod host_route;
 pub mod known_tasks;

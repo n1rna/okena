@@ -161,20 +161,12 @@ impl HarnessPane {
             .into_any_element()
     }
 
-    /// The Fleet view, until its canvas lands: the toolbar and what the view
-    /// will show.
+    /// The Fleet view: the toolbar every view wears, over its canvas.
     fn render_fleet_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
         v_flex()
             .size_full()
             .child(self.render_toolbar(Vec::new(), cx))
-            .child(
-                div()
-                    .p(px(24.0))
-                    .text_size(ui_text_md(cx))
-                    .text_color(rgb(t.text_muted))
-                    .child(HarnessSection::Fleet.blurb()),
-            )
+            .child(div().flex_1().min_h_0().children(self.fleet.clone()))
             .into_any_element()
     }
 

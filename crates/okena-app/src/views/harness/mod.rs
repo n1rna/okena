@@ -339,6 +339,8 @@ pub struct HarnessPane {
     /// The window's own focus, which the island hands the keyboard back to
     /// when it gives it up — so the window's shortcuts keep working.
     pub(crate) window_focus: FocusHandle,
+    /// The Fleet's canvas, made for a Fleet pane only.
+    pub(crate) fleet: Option<Entity<crate::views::fleet::FleetView>>,
 }
 
 /// Everything a harness pane needs from its window.
@@ -493,10 +495,31 @@ impl HarnessPane {
             island_open: true,
             island_menu_open: false,
             window_focus: ctx.window_focus,
+            fleet: None,
         };
         match section {
             HarnessSection::Home => pane.show_home(cx),
-            HarnessSection::Fleet => {}
+            HarnessSection::Fleet => {
+                let (client, workspace, focus_manager, broker, window_id, terminals) = (
+                    pane.client.clone(),
+                    pane.workspace.clone(),
+                    pane.focus_manager.clone(),
+                    pane.request_broker.clone(),
+                    pane.window_id,
+                    pane.terminals.clone(),
+                );
+                pane.fleet = Some(cx.new(|cx| {
+                    crate::views::fleet::FleetView::new(
+                        client,
+                        workspace,
+                        focus_manager,
+                        broker,
+                        window_id,
+                        terminals,
+                        cx,
+                    )
+                }));
+            }
             HarnessSection::Tasks => {
                 pane.refresh_auth(cx);
                 // So the dialog can default to the daemon's configured agent.

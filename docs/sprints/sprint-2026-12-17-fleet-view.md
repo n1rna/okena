@@ -287,3 +287,19 @@ Made on the demo, 2026-12-17:
   `MainView::ORDER` gains Fleet. Difference from the plan: the stub body
   lives in `views/harness/sections.rs` (`render_fleet_view`). The canvas
   entity in `views/fleet/` is WU3's.
+- 2026-12-18 — WU3 done: `views/fleet/{mod,collect,render}.rs`, hosted by
+  the Fleet harness pane. 7 tests: the mapping from activity to topic, the
+  space filter, the relations, the tickets' projects, the runs and their
+  machines, the asks per machine, and drawing in a window plus opening a
+  topic's studio. Differences from the plan:
+  - Ready for review is `NeedsYou(Review)`, as in the studio, not Waiting.
+    Waiting is an open or draft PR, or a running loop.
+  - The filter and the keyboard move to WU4, with the rest of the
+    navigation.
+  - The rail opens a session's **Terminal** and **Studio**. **Answer** is
+    WU4.
+  - A topic is opened by clicking its card. The project studio is read from
+    the run's machine.
+  - Not looked at on screen: the app binary needs the Metal toolchain, which
+    is missing on the machine this ran on. The tests draw it in a GPUI test
+    window instead.
