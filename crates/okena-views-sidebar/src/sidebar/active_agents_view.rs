@@ -500,17 +500,19 @@ impl Sidebar {
                     .size(px(9.0))
                     .text_color(rgb(t.warning)),
             )
+            .child(super::look::section_label("Needs you", cx).text_color(rgb(t.warning)))
+            .child(div().flex_1())
             .child(
                 div()
-                    .text_size(ui_text_ms(cx))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(t.warning))
-                    .child("Needs you"),
-            )
-            .child(
-                div()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_muted))
+                    .min_w(px(16.0))
+                    .px(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(t.warning))
+                    .text_size(okena_ui::tokens::ui_text(10.5, cx))
+                    .font_family("monospace")
+                    .text_color(rgb(t.bg_primary))
+                    .flex()
+                    .justify_center()
                     .child(lines.len().to_string()),
             )
             .on_click(cx.listener(|this, _, _window, cx| {
@@ -560,20 +562,17 @@ impl Sidebar {
         h_flex()
             .debug_selector(move || format!("active-agents-tier-{label}"))
             .w_full()
-            .px(px(2.0))
-            .pt(px(2.0))
+            .px(px(4.0))
+            .pt(px(8.0))
+            .pb(px(2.0))
             .gap(px(6.0))
             .items_center()
-            .child(
-                div()
-                    .text_size(ui_text_ms(cx))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(color))
-                    .child(label),
-            )
+            .child(super::look::section_label(label, cx).text_color(rgb(color)))
+            .child(div().flex_1())
             .children(count.map(|count| {
                 div()
-                    .text_size(ui_text_ms(cx))
+                    .text_size(okena_ui::tokens::ui_text(10.5, cx))
+                    .font_family("monospace")
                     .text_color(rgb(t.text_muted))
                     .child(count.to_string())
             }))

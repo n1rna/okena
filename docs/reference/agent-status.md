@@ -75,9 +75,11 @@ shown verbatim.
   - Add or take one out with **Add to Agents view** / **Remove from Agents
     view** in its right-click menu, with a column's hide button while the
     overview shows, or with the **Agents in view** bar above the overview. The
-    bar opens a list with a search box, grouped Needs you / Working / Recent,
-    with each agent's sub-agents indented under it, plus **Add all that need
-    you** and **Clear**.
+    bar opens a list laid out like the sidebar's Active view: the agents that
+    need you on top, then each agent with its sub-agents under it, by
+    recency, the ones on one curator topic in a box together. okena's own
+    agents are left out. It has a search box, **Add all that need you** and
+    **Clear**.
   - Arrange the columns by dragging one's header onto another's: it goes
     before that column when moved left, after it when moved right
     (`WindowState::agents_view_order`, per window). One added later goes last.

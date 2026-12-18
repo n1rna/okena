@@ -9,10 +9,12 @@
 
 mod active_agents_view;
 mod agents_section;
+pub use agents_section::is_system as is_system_agent;
 mod bulk;
 mod cursor;
 mod harness_nav;
 mod list_header;
+pub mod look;
 mod project_agents;
 mod renames;
 mod render;

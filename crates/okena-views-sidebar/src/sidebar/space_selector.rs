@@ -174,7 +174,10 @@ impl Sidebar {
             .items_center()
             .gap(px(4.0))
             .px(px(12.0))
-            .py(px(6.0))
+            // As tall as the pane header beside it, so their bottom borders
+            // make one line across the window.
+            .h(okena_ui::tokens::HEADER_HEIGHT)
+            .flex_shrink_0()
             .child(
                 canvas(
                     move |bounds, _window, app| {

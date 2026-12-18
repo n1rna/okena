@@ -1982,7 +1982,7 @@ impl ProjectColumn {
             div()
                 .id("project-header")
                 .group("project-header")
-                .h(px(34.0))
+                .h(okena_ui::tokens::HEADER_HEIGHT)
                 .px(px(12.0))
                 .flex()
                 .items_center()

@@ -68,7 +68,7 @@ fn order_of_owner(project_order: &[String], id: &str) -> Vec<String> {
 
 /// Whether `p` is one of okena's own agents (`AgentPurpose::is_system`), or
 /// was started by one: listed in the System row, not with your agents.
-pub(super) fn is_system(
+pub fn is_system(
     workspace: &okena_workspace::state::Workspace,
     p: &okena_workspace::state::ProjectData,
 ) -> bool {
@@ -244,13 +244,7 @@ impl Sidebar {
     /// Colour for a card state: running, waiting and attention states each have
     /// their own signal colour, while finished/stopped sessions recede.
     pub(super) fn card_color(state: CardState, t: &okena_ui::theme::ThemeColors) -> u32 {
-        match state {
-            CardState::NeedsInput | CardState::ReadyForReview | CardState::Unknown => t.warning,
-            CardState::Blocked => t.error,
-            CardState::Working => t.success,
-            CardState::Waiting => t.term_blue,
-            CardState::Done | CardState::Stopped => t.text_muted,
-        }
+        super::look::state_color(state, t)
     }
 
     /// A live session as its row in the Agents list shows it: identity,
@@ -400,27 +394,14 @@ impl Sidebar {
             .and_then(|p| p.connection_id.clone())
             .filter(|c| c != local_id);
         let t = theme(cx);
-        let (icon, label, color, tip) = match connection {
-            None => (
-                "icons/laptop.svg",
-                None,
-                t.text_muted,
-                "Runs on this machine".to_string(),
-            ),
-            Some(conn) => {
-                let name = connections
-                    .iter()
-                    .find(|c| c.config.id == conn)
-                    .map(|c| c.config.name.clone())
-                    .unwrap_or(conn);
-                (
-                    "icons/server.svg",
-                    Some(name.clone()),
-                    t.term_cyan,
-                    format!("Runs on {name}"),
-                )
-            }
-        };
+        // On this machine: nothing to say on a two-line row.
+        let conn = connection?;
+        let name = connections
+            .iter()
+            .find(|c| c.config.id == conn)
+            .map(|c| c.config.name.clone())
+            .unwrap_or(conn);
+        let (icon, color, tip) = ("icons/server.svg", t.term_cyan, format!("Runs on {name}"));
         Some(
             h_flex()
                 .id(SharedString::from(format!("agent-machine-{id}")))
@@ -429,14 +410,9 @@ impl Sidebar {
                 .items_center()
                 .gap(px(3.0))
                 .text_color(rgb(color))
+                // The icon alone: the row's first line is for the name. The
+                // machine's name is on hover.
                 .child(svg().path(icon).flex_shrink_0().size(px(12.0)).text_color(rgb(color)))
-                .children(label.map(|name| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(ui_text_ms(cx))
-                        .child(name)
-                }))
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
@@ -444,12 +420,13 @@ impl Sidebar {
         )
     }
 
-    /// One agent as a card: kind, name and state, then what it last said.
+    /// One agent as a two-line row: a mark for what it is doing, its name, a
+    /// server icon when it runs on another machine, and how long ago it was
+    /// active; then its ticket or kind, its OpenSpec change, its state and
+    /// what it last said. Repositories, memory and tokens are on hover.
     ///
-    /// The agent's own status line is the body because it is the most useful
-    /// thing to read about an agent at a glance — more than the task key,
-    /// which the name usually already is. An agent that wants you gets an
-    /// accent edge and a filled pill, so a list of ten reads as "these two".
+    /// An agent that wants you gets a coloured mark, state and a faint wash,
+    /// so a list of ten reads as "these two".
     /// The card's badge: its ticket's key when it works on one, its kind
     /// otherwise. More tickets add a "+N" whose tooltip lists them all; the
     /// key alone shows the ticket's title on hover.
@@ -460,23 +437,21 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
+        // Plain monospaced text in the kind's colour, like a run's number:
+        // the row's second line is read, not scanned for pills.
         let chip = |text: String| {
             div()
                 .flex_shrink_0()
-                .px(px(5.0))
-                .rounded(px(3.0))
-                .bg(okena_ui::theme::with_alpha(kind_color, 0.15))
                 .text_size(ui_text_ms(cx))
+                .font_family("monospace")
                 .text_color(rgb(kind_color))
                 .child(text)
         };
         if row.orchestrator {
             return div()
                 .flex_shrink_0()
-                .px(px(5.0))
-                .rounded(px(3.0))
-                .bg(okena_ui::theme::with_alpha(t.term_magenta, 0.15))
                 .text_size(ui_text_ms(cx))
+                .font_family("monospace")
                 .text_color(rgb(t.term_magenta))
                 .child("orchestrator")
                 .into_any_element();
@@ -589,17 +564,12 @@ impl Sidebar {
             })
             .when_some(dim, |d, dim| d.opacity(dim))
             .when(!focused, |d| d.hover(move |s| s.bg(hover_fill).opacity(1.0)))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(6.0))
-                    .rounded_full()
-                    .bg(okena_ui::theme::with_alpha(state_color, emphasis.bar_alpha)),
-            )
+            .child(super::look::state_indicator(&id, row.card, state_color))
             .children(key.map(|key| {
                 div()
                     .flex_shrink_0()
                     .text_size(ui_text_ms(cx))
+                    .font_family("monospace")
                     .text_color(rgb(t.text_muted))
                     .child(key)
             }))
@@ -823,213 +793,179 @@ impl Sidebar {
         // status edge; a working one a clear bar and a light wash; an idle
         // one is dimmed until pointed at. See `CardEmphasis`.
         let emphasis = CardEmphasis::of_state(row.card);
-        let status_bar = okena_ui::theme::with_alpha(state_color, emphasis.bar_alpha);
-        // A pinned card is one you chose to keep in view, so it stands a step
-        // above the rest: a primary-tinted edge and wash, short of the
-        // selected card's.
+        // A pinned card is one you chose to keep in view; its pin says so.
         let pinned = row.pinned && !nested;
-        let border = if focused {
-            okena_ui::theme::with_alpha(t.button_primary_bg, 0.7)
-        } else if let Some(edge) = emphasis.edge_alpha {
-            okena_ui::theme::with_alpha(state_color, edge)
-        } else if pinned {
-            okena_ui::theme::with_alpha(t.button_primary_bg, 0.35)
-        } else {
-            okena_ui::theme::with_alpha(t.border, if nested { 0.5 } else { 0.7 })
-        };
+        // Two lines, like a run in a list of runs: what it is doing as a
+        // mark, its name and how long ago; then its ticket, its state and
+        // what it last said. Everything else is on hover, so a list of ten
+        // fits on a screen. The open one sits on a primary wash; one that
+        // wants you on a faint wash of its state's colour; an idle one is
+        // dimmed until pointed at.
         let fill = if focused {
-            okena_ui::theme::with_alpha(t.button_primary_bg, 0.06)
-        } else if emphasis.tint_alpha > 0.0 {
-            okena_ui::theme::with_alpha(state_color, emphasis.tint_alpha)
-        } else if pinned {
-            okena_ui::theme::with_alpha(t.button_primary_bg, 0.035)
+            okena_ui::theme::with_alpha(t.button_primary_bg, 0.12)
+        } else if attention {
+            okena_ui::theme::with_alpha(state_color, 0.08)
         } else {
-            okena_ui::theme::with_alpha(t.bg_secondary, 1.0)
+            okena_ui::theme::with_alpha(t.bg_secondary, 0.0)
         };
-        // The selected card is never dimmed: it is the one you are on.
+        let border = if focused {
+            okena_ui::theme::with_alpha(t.button_primary_bg, 0.45)
+        } else {
+            okena_ui::theme::with_alpha(t.border, 0.0)
+        };
         let dim = (!focused && emphasis.opacity < 1.0).then_some(emphasis.opacity);
         let last_active = row.last_active.clone();
-        // Unselected cards answer the pointer with the list's usual hover
-        // fill and a firmer edge; the selected one does not change.
         let hover_fill = okena_ui::theme::with_alpha(t.bg_hover, 1.0);
-        let hover_border = okena_ui::theme::with_alpha(t.border_active, 0.8);
-        v_flex()
+        // Everything the two lines leave out, for the pointer.
+        let tip: SharedString = {
+            let mut lines = vec![title.clone()];
+            if let Some(text) = &body {
+                lines.push(text.clone());
+            }
+            let mut facts: Vec<String> = Vec::new();
+            if let Some(change) = &row.spec {
+                facts.push(format!("spec {change}"));
+            }
+            if let Some(names) = &project {
+                facts.push(names.clone());
+            }
+            if let Some(memory) = &memory {
+                facts.push(memory.clone());
+            }
+            if let Some(tokens) = &row.tokens {
+                facts.push(format!("{tokens} tokens"));
+            }
+            if !facts.is_empty() {
+                lines.push(facts.join(" · "));
+            }
+            lines.join("\n").into()
+        };
+        let dot = || {
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(t.text_muted))
+                .child("·")
+        };
+        h_flex()
             .id(SharedString::from(format!("agent-session-{id}")))
             .relative()
             .cursor_pointer()
             .w_full()
             .min_w_0()
-            .gap(px(3.0))
-            .pl(px(11.0))
-            .pr(px(8.0))
+            .items_start()
+            .gap(px(8.0))
+            .px(px(8.0))
             .py(px(6.0))
             .rounded(px(7.0))
             .border_1()
             .border_color(border)
             .bg(fill)
-            // An idle agent steps back; pointing at it brings it forward.
             .when_some(dim, |d, dim| d.opacity(dim))
-            .when(!focused, |d| {
-                d.hover(move |s| s.bg(hover_fill).border_color(hover_border).opacity(1.0))
-            })
+            .when(!focused, |d| d.hover(move |s| s.bg(hover_fill).opacity(1.0)))
             .child(
                 div()
-                    .absolute()
-                    .left(px(3.0))
-                    .top(px(7.0))
-                    .bottom(px(7.0))
-                    .w(px(3.0))
-                    .rounded(px(2.0))
-                    .bg(status_bar),
+                    .pt(px(2.0))
+                    .child(super::look::state_indicator(&id, row.card, state_color)),
             )
-            // Line 1: title gets the full row so sessions stay readable even in
-            // a narrow sidebar.
             .child(
-                h_flex()
-                    .w_full()
+                v_flex()
+                    .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(if renaming {
-                        // Renamed in place, like a project row: a session's
-                        // name is the user's, and the list is where it is read.
-                        sidebar_rename_input(
-                            ElementId::Name(format!("agent-rename-{id}").into()),
-                            &self.project_rename,
-                            &t,
-                            cx,
-                        )
-                        .map(IntoElement::into_any_element)
-                        .unwrap_or_else(|| div().flex_1().into_any_element())
-                    } else {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(okena_ui::tokens::ui_text(13.0, cx))
-                            .when(emphasis.bold_title, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .text_color(rgb(t.text_primary))
-                            .child(title)
-                            .into_any_element()
-                    })
-                    // The pin is the group's, so only its top-level card
-                    // says so.
-                    .when(pinned, |d| {
-                        d.child(
-                            svg()
-                                .path("icons/bookmark.svg")
-                                .flex_shrink_0()
-                                .size(px(11.0))
-                                .text_color(rgb(t.button_primary_bg)),
-                        )
-                    }),
-            )
-            // Line 2: ticket/role badge, state label, and quiet memory/token
-            // stats tucked beneath the title.
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(self.render_agent_badge(row, kind_color, cx))
-                    .children(row.spec.as_ref().map(|change| {
-                        let t = theme(cx);
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(120.0))
-                            .truncate()
-                            .px(px(5.0))
-                            .rounded(px(3.0))
-                            .bg(okena_ui::theme::with_alpha(t.term_cyan, 0.15))
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(t.term_cyan))
-                            .child(format!("spec {change}"))
-                    }))
+                    .gap(px(1.0))
+                    // Line 1: the name, and how long ago.
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(px(5.0))
-                            .rounded(px(3.0))
-                            .when(attention, |d| {
-                                d.bg(okena_ui::theme::with_alpha(state_color, 0.2))
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(if renaming {
+                                sidebar_rename_input(
+                                    ElementId::Name(format!("agent-rename-{id}").into()),
+                                    &self.project_rename,
+                                    &t,
+                                    cx,
+                                )
+                                .map(IntoElement::into_any_element)
+                                .unwrap_or_else(|| div().flex_1().into_any_element())
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(okena_ui::tokens::ui_text(13.0, cx))
+                                    .when(emphasis.bold_title || attention, |d| {
+                                        d.font_weight(FontWeight::MEDIUM)
+                                    })
+                                    .text_color(rgb(t.text_primary))
+                                    .child(title.clone())
+                                    .into_any_element()
                             })
-                            .text_size(ui_text_ms(cx))
-                            // Secondary to the bar and the card's emphasis:
-                            // coloured only when it is asking for you.
-                            .text_color(rgb(if attention { state_color } else { t.text_muted }))
-                            .child(row.card.label()),
-                    )
-                    .child(div().flex_1())
-                    .children(last_active.map(|ago| {
-                        div()
-                            .flex_shrink_0()
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(t.text_muted))
-                            .child(ago)
-                    }))
-                    .children(memory.map(|memory| {
-                        div()
-                            .flex_shrink_0()
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(t.text_muted))
-                            .child(memory)
-                    }))
-                    // Beside the memory, in the same quiet type: tokens only,
-                    // the cost is the Info tab's.
-                    .children(row.tokens.clone().map(|tokens| {
-                        div()
-                            .flex_shrink_0()
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(t.text_muted))
-                            .child(tokens)
-                    })),
-            )
-            .children(body.map(|text| {
-                // Two lines: enough to say what it is doing, short enough that
-                // a long report does not turn the list into a transcript.
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .line_clamp(2)
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_secondary))
-                    .child(text)
-                    .into_any_element()
-            }))
-            // Where it runs, at the foot: the machine, and the project when
-            // the heading above does not already say it. Off the title line,
-            // which is for what the agent is and how it is doing.
-            .when(project.is_some() || machine.is_some(), |d| {
-                d.child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(8.0))
-                        .items_center()
-                        .children(machine)
-                        .children(project.map(|names| {
-                            h_flex()
-                                .min_w_0()
-                                .gap(px(4.0))
-                                .items_center()
-                                .child(
+                            .when(pinned, |d| {
+                                d.child(
                                     svg()
-                                        .path("icons/folder.svg")
+                                        .path("icons/bookmark.svg")
                                         .flex_shrink_0()
-                                        .size(px(10.0))
-                                        .text_color(rgb(t.text_muted)),
+                                        .size(px(11.0))
+                                        .text_color(rgb(t.button_primary_bg)),
                                 )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(ui_text_ms(cx))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(names),
-                                )
-                        })),
-                )
+                            })
+                            .children(machine)
+                            .children(last_active.map(|ago| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(okena_ui::tokens::ui_text(10.5, cx))
+                                    .font_family("monospace")
+                                    .text_color(rgb(t.text_muted))
+                                    .child(ago)
+                            })),
+                    )
+                    // Line 2: ticket or kind, change, state, and what it said.
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(5.0))
+                            .text_size(ui_text_ms(cx))
+                            .child(self.render_agent_badge(row, kind_color, cx))
+                            .children(row.spec.as_ref().map(|change| {
+                                div()
+                                    .flex_shrink_1()
+                                    .min_w(px(30.0))
+                                    .max_w(px(110.0))
+                                    .truncate()
+                                    .font_family("monospace")
+                                    .text_color(rgb(t.term_cyan))
+                                    .child(change.clone())
+                            }))
+                            .child(dot())
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .when(attention, |d| d.font_weight(FontWeight::MEDIUM))
+                                    .text_color(rgb(if attention { state_color } else { t.text_muted }))
+                                    .child(row.card.label()),
+                            )
+                            .children(body.clone().map(|text| {
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(5.0))
+                                    .child(dot())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(rgb(t.text_secondary))
+                                            .child(text),
+                                    )
+                            })),
+                    ),
+            )
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .debug_selector(|| format!("agent-card-{}", row.info.id))
             // Picked up to be placed among the pinned agents, or back out of
@@ -1452,12 +1388,7 @@ impl Sidebar {
                     .size(px(9.0))
                     .text_color(rgb(t.text_muted)),
             )
-            .child(
-                div()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_muted))
-                    .child("System"),
-            )
+            .child(super::look::section_label("System", cx))
             .child(
                 div()
                     .min_w_0()
@@ -2029,8 +1960,9 @@ impl Sidebar {
                             .debug_selector(|| format!("agent-project-{fold_id}"))
                             .w_full()
                             .min_w_0()
-                            .px(px(2.0))
-                            .pt(px(2.0))
+                            .px(px(4.0))
+                            .pt(px(8.0))
+                            .pb(px(2.0))
                             .gap(px(5.0))
                             .items_center()
                             .cursor_pointer()
@@ -2044,17 +1976,13 @@ impl Sidebar {
                                         "icons/chevron-down.svg"
                                     })
                                     .flex_shrink_0()
-                                    .size(px(10.0))
+                                    .size(px(9.0))
                                     .text_color(rgb(t.text_muted)),
                             )
                             .child(
-                                div()
+                                super::look::section_label(&bucket.name, cx)
                                     .min_w_0()
-                                    .truncate()
-                                    .text_size(ui_text_ms(cx))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(bucket.name.clone()),
+                                    .truncate(),
                             )
                             .children(machine)
                             .child(div().flex_1())

@@ -14,7 +14,6 @@ use gpui::*;
 use gpui_component::h_flex;
 use gpui_component::tooltip::Tooltip;
 use okena_ui::theme::theme;
-use okena_ui::tokens::ui_text_ms;
 
 use super::{Sidebar, SidebarHeaderMenu, SidebarList};
 
@@ -104,21 +103,33 @@ impl Sidebar {
     ) -> AnyElement {
         let t = theme(cx);
         let selected = self.list == mode;
+        // A label like the section headings below it, uppercase and
+        // monospaced: the chosen one bright with an accent underline, the
+        // other muted.
         div()
             .id(ElementId::Name(label.into()))
+            .debug_selector(move || format!("list-tab-{label}"))
             .cursor_pointer()
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(px(4.0))
-            .when(!selected, |d| d.hover(|s| s.bg(rgb(t.bg_hover))))
-            .text_size(ui_text_ms(cx))
-            .font_weight(FontWeight::SEMIBOLD)
+            .h(px(26.0))
+            .px(px(4.0))
+            .flex()
+            .items_center()
+            .border_b_2()
+            .border_color(if selected {
+                okena_ui::theme::with_alpha(t.button_primary_bg, 1.0)
+            } else {
+                okena_ui::theme::with_alpha(t.border, 0.0)
+            })
+            .when(!selected, |d| d.hover(|s| s.text_color(rgb(t.text_secondary))))
+            .text_size(okena_ui::tokens::ui_text(11.5, cx))
+            .font_family("monospace")
+            .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
             .text_color(rgb(if selected {
                 t.text_primary
             } else {
                 t.text_muted
             }))
-            .child(label)
+            .child(label.to_uppercase())
             .on_click(cx.listener(move |this, _, _window, cx| {
                 if this.list == mode {
                     return;
@@ -205,14 +216,14 @@ impl Sidebar {
         div()
             .child(
                 h_flex()
-                    .h(px(32.0))
+                    .h(px(34.0))
                     .w_full()
                     .items_center()
-                    .gap(px(4.0))
-                    .pl(px(12.0))
+                    .gap(px(8.0))
+                    .pl(px(10.0))
                     .pr(px(8.0))
-                    .child(self.list_tab("AGENTS", SidebarList::Agents, cx))
-                    .child(self.list_tab("PROJECTS", SidebarList::Projects, cx))
+                    .child(self.list_tab("Agents", SidebarList::Agents, cx))
+                    .child(self.list_tab("Projects", SidebarList::Projects, cx))
                     .child(div().flex_1().min_w_0())
                     .children(shows_history_button(self.list).then(|| {
                         let showing = self.show_closed_agents;
