@@ -66,6 +66,23 @@ fn order_of_owner(project_order: &[String], id: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `p` is one of okena's own agents (`AgentPurpose::is_system`), or
+/// was started by one: listed in the System row, not with your agents.
+pub(super) fn is_system(
+    workspace: &okena_workspace::state::Workspace,
+    p: &okena_workspace::state::ProjectData,
+) -> bool {
+    let own = |p: &okena_workspace::state::ProjectData| {
+        p.purpose().is_some_and(|purpose| purpose.is_system())
+    };
+    own(p)
+        || p
+            .started_by
+            .as_deref()
+            .and_then(|id| workspace.project(id))
+            .is_some_and(own)
+}
+
 /// A session row: the project, its kind, and what it is working on.
 pub(super) struct SessionRow {
     pub(super) info: SidebarProjectInfo,
@@ -521,9 +538,13 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn render_agent_line(
+    /// A session as one line: its state dot, ticket, title and state. A
+    /// click opens it. `selector` names it for tests: `agent-card` under its
+    /// group, `needs-you` in the Active view's strip.
+    pub(super) fn render_agent_line(
         &self,
         row: &SessionRow,
+        selector: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
@@ -554,7 +575,7 @@ impl Sidebar {
 
         h_flex()
             .id(SharedString::from(format!("agent-session-{id}")))
-            .debug_selector(|| format!("agent-card-{}", row.info.id))
+            .debug_selector(|| format!("{selector}-{}", row.info.id))
             .cursor_pointer()
             .w_full()
             .min_w_0()
@@ -646,7 +667,12 @@ impl Sidebar {
     /// A pane agent as a line under its session's card: the same state dot
     /// and tiers as a sub-agent's line, the pane's name, and its state. A
     /// click focuses its pane.
-    fn render_pane_agent_line(&self, pane: &PaneRow, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_pane_agent_line(
+        &self,
+        pane: &PaneRow,
+        selector: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let state_color = Self::card_color(pane.card, &t);
         let attention = pane.card.wants_attention();
@@ -667,7 +693,7 @@ impl Sidebar {
             )))
             .debug_selector({
                 let id = pane.terminal_id.clone();
-                move || format!("agent-pane-{id}")
+                move || format!("{selector}-{id}")
             })
             .cursor_pointer()
             .w_full()
@@ -1089,7 +1115,7 @@ impl Sidebar {
         for pane in &root.panes {
             let tier = AgentTier::of(agent_groups::shown_to_you(pane.card, parent_takes));
             children.push((
-                self.render_pane_agent_line(pane, cx),
+                self.render_pane_agent_line(pane, "agent-pane", cx),
                 agent_groups::Member {
                     tier,
                     with_parent: false,
@@ -1120,7 +1146,7 @@ impl Sidebar {
         }
         let nested = root.depth > 0;
         let card = if nested {
-            self.render_agent_line(root, cx)
+            self.render_agent_line(root, "agent-card", cx)
         } else {
             self.render_agent_card(root, false, group_repo, cx)
         };
@@ -1346,8 +1372,9 @@ impl Sidebar {
     ) -> Vec<OrderedAgent> {
         let live: Vec<&okena_workspace::state::ProjectData> = workspace
             .projects_in_active_space()
-            // Closed sessions are the history's, behind the header's button.
-            .filter(|p| p.agent_role().is_some() && !p.is_closed())
+            // Closed sessions are the history's, behind the header's button;
+            // okena's own agents are the System row's.
+            .filter(|p| p.agent_role().is_some() && !p.is_closed() && !is_system(workspace, p))
             .collect();
         let sort_mode = workspace
             .data()
@@ -1355,6 +1382,122 @@ impl Sidebar {
             .map(|w| w.agent_sort_mode)
             .unwrap_or_default();
         agent_order::order_live(&live, &workspace.data().project_order, sort_mode)
+    }
+
+    /// The live system agents of the space showing (`AgentPurpose::is_system`,
+    /// and what they started), most recently active first: listed apart, in
+    /// the System row at the foot of the Agents list.
+    pub(super) fn live_system_agents(&self, cx: &App) -> Vec<SessionRow> {
+        let workspace = self.workspace.read(cx);
+        let focused_id = self.focus_manager.read(cx).focused_project_id().cloned();
+        let mut system: Vec<&okena_workspace::state::ProjectData> = workspace
+            .projects_in_active_space()
+            .filter(|p| p.agent_role().is_some() && !p.is_closed() && is_system(workspace, p))
+            .collect();
+        system.sort_by(|a, b| {
+            b.last_activity_at
+                .cmp(&a.last_activity_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        system
+            .into_iter()
+            .filter_map(|p| {
+                let role = p.agent_role()?;
+                Some(self.live_session_row(p, role, workspace, focused_id.as_deref()))
+            })
+            .collect()
+    }
+
+    /// The System row: how many of okena's own agents run, folded to one line
+    /// by default, each agent a line when open. Says when one needs you.
+    /// Nothing when none runs.
+    pub(super) fn render_system_agents(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rows = self.live_system_agents(cx);
+        if rows.is_empty() {
+            return None;
+        }
+        let t = theme(cx);
+        let open = self.system_agents_open;
+        let asking = rows.iter().filter(|row| row.wants_attention()).count();
+        let working = rows
+            .iter()
+            .filter(|row| matches!(row.card, CardState::Working))
+            .count();
+        let mut summary = vec![rows.len().to_string()];
+        if asking > 0 {
+            summary.push(format!("{asking} need{} you", if asking == 1 { "s" } else { "" }));
+        }
+        if working > 0 {
+            summary.push(format!("{working} working"));
+        }
+        let header = h_flex()
+            .id("system-agents")
+            .debug_selector(|| "system-agents".to_string())
+            .w_full()
+            .px(px(4.0))
+            .py(px(2.0))
+            .gap(px(5.0))
+            .items_center()
+            .cursor_pointer()
+            .rounded(px(3.0))
+            .hover(|s| s.bg(rgb(t.bg_hover)))
+            .child(
+                svg()
+                    .path(if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    })
+                    .flex_shrink_0()
+                    .size(px(9.0))
+                    .text_color(rgb(t.text_muted)),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child("System"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(if asking > 0 { t.warning } else { t.text_muted }))
+                    .child(summary.join(" · ")),
+            )
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new(
+                    "Agents okena runs for itself: the fleet curator, test environment detection",
+                )
+                .build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.system_agents_open = !this.system_agents_open;
+                cx.notify();
+            }));
+        let lines = open.then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(1.0))
+                .children(
+                    rows.iter()
+                        .map(|row| self.render_agent_line(row, "system-agent", cx)),
+                )
+        });
+        Some(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .pt(px(4.0))
+                .gap(px(1.0))
+                .border_t_1()
+                .border_color(rgb(t.border))
+                .child(header)
+                .children(lines)
+                .into_any_element(),
+        )
     }
 
     /// The agent to move to from `current` by `delta` steps through `order`,
@@ -1619,6 +1762,7 @@ impl Sidebar {
         let mut running_orchestrators: Vec<String> = Vec::new();
         let mut buckets: Vec<ProjectBucket> = Vec::new();
         let mut first_pinned: Option<String> = None;
+        let mut open: Option<AnyElement> = None;
         let active = t.border_active;
         let mut i = 0;
         while i < sessions.len() {
@@ -1638,6 +1782,16 @@ impl Sidebar {
                 repo.as_ref().map(|(id, _)| id.as_str()),
                 cx,
             );
+            // The group of the session open in the main area goes on top,
+            // out of its project, wherever it would sit. A machine's
+            // orchestrator keeps its own place, which is already on top.
+            if !root.orchestrator
+                && sessions[i..i + used.max(1)].iter().any(|row| row.focused)
+            {
+                open = Some(group);
+                i += used.max(1);
+                continue;
+            }
             let attention = sessions[i..i + used.max(1)]
                 .iter()
                 .any(SessionRow::wants_attention);
@@ -1732,6 +1886,14 @@ impl Sidebar {
             .px(px(8.0))
             .pb(px(4.0))
             .child(v_flex().w_full().gap(px(6.0)).children(top))
+            .children(open.map(|group| {
+                v_flex()
+                    .w_full()
+                    .gap(px(6.0))
+                    .pt(px(4.0))
+                    .child(self.render_agents_heading("Open", None, t.text_secondary, cx))
+                    .child(group)
+            }))
             .child(head)
             .children(empty)
             .child(
@@ -1739,6 +1901,10 @@ impl Sidebar {
                     .w_full()
                     .gap(px(6.0))
                     .children(self.render_project_buckets(buckets, cx)),
+            )
+            .children(
+                self.render_system_agents(cx)
+                    .map(|row| div().w_full().pt(px(8.0)).child(row)),
             )
             .into_any_element()
     }

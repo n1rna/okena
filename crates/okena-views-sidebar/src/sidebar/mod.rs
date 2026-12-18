@@ -31,6 +31,7 @@ mod project_agents_test;
 #[cfg(test)]
 mod window_test;
 
+pub use active_agents_view::GlobalFleetMap;
 pub use harness_nav::{harness_nav_entries, nav_shortcut_actions};
 
 use gpui::*;
@@ -333,6 +334,12 @@ pub struct Sidebar {
     /// Whether the Active view also shows agents quiet for longer than the
     /// idle cutoff. A passing look, so not persisted.
     pub(crate) active_agents_show_all: bool,
+    /// Whether the Active view's "Needs you" strip is folded to its header.
+    /// A passing choice, so not persisted.
+    pub(crate) needs_you_folded: bool,
+    /// Whether the System row at the foot of the Agents list is open.
+    /// Folded by default; a passing look, so not persisted.
+    pub(crate) system_agents_open: bool,
     /// Groups whose "Finished" section is open, by top session id. Shut by
     /// default and a passing look, so not persisted.
     pub(super) finished_open: std::collections::HashSet<String>,
@@ -467,6 +474,8 @@ impl Sidebar {
             overflow_button_bounds: Bounds::default(),
             active_agents_order: Vec::new(),
             active_agents_show_all: false,
+            needs_you_folded: false,
+            system_agents_open: false,
             finished_open: Default::default(),
         }
     }

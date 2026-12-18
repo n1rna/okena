@@ -503,6 +503,17 @@ pub enum AgentPurpose {
 }
 
 impl AgentPurpose {
+    /// Whether okena started this session for itself, as background
+    /// upkeep, not as work someone asked for: the fleet curator, the
+    /// detection of a repository's test environment. Clients list these apart
+    /// from the agents you work with. Add a new kind of okena's own agent here.
+    pub fn is_system(&self) -> bool {
+        matches!(
+            self,
+            AgentPurpose::FleetCurator | AgentPurpose::TestEnvDetect { .. }
+        )
+    }
+
     /// The Library origin this session works in, by Library key, when it is a
     /// session on one. A key recorded before keys carried a type is given the
     /// type its variant names.
@@ -530,6 +541,19 @@ impl AgentPurpose {
 #[cfg(test)]
 mod purpose_tests {
     use super::AgentPurpose;
+
+    #[test]
+    fn only_okenas_own_upkeep_is_a_system_agent() {
+        assert!(AgentPurpose::FleetCurator.is_system());
+        assert!(AgentPurpose::TestEnvDetect { repo: "r".into() }.is_system());
+        for purpose in [
+            AgentPurpose::Work,
+            AgentPurpose::Orchestrator,
+            AgentPurpose::Automation { job: "j".into() },
+        ] {
+            assert!(!purpose.is_system(), "{purpose:?}");
+        }
+    }
 
     #[test]
     fn a_purpose_round_trips_with_its_target() {

@@ -135,6 +135,19 @@ pub fn as_entry(root: &str, members: &[ActiveAgent]) -> Option<ActiveAgent> {
     })
 }
 
+/// A group as one entry of the Active view's recency order
+/// (`active_agents::arrange_by_recency`): like [`as_entry`], but working
+/// when any member works, which puts it with the work going on now. A
+/// member that needs you does not move the group: the view lists those
+/// members apart.
+pub fn as_recent_entry(root: &str, members: &[ActiveAgent]) -> Option<ActiveAgent> {
+    let mut entry = as_entry(root, members)?;
+    if members.iter().any(|m| m.activity == AgentActivity::Working) {
+        entry.activity = AgentActivity::Working;
+    }
+    Some(entry)
+}
+
 /// Whether a group's top session can take its members' reports: its agent
 /// runs. A group whose parent is stopped has nobody to hand them to, so they
 /// come to you as before.

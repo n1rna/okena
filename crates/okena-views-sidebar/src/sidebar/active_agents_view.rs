@@ -1,11 +1,14 @@
 //! The Agents tab's **Active** view: every live agent session of the space
-//! showing, in one flat list, the ones that need you on top.
+//! showing, in one flat list, the working ones first, then the most recently
+//! active. The agents that need you are listed apart, one line each, in a
+//! foldable "Needs you" strip on top.
 //!
 //! The alternative to grouping agents under their project. The unit listed is
 //! the agent *group* — a session with the sessions grouped under it and the
-//! agents opened in its panes (`okena_state::agent_groups`) — placed by the
-//! member that asks most of you, drawn as the top session's card with the
-//! others as lines. Ordering and the idle cutoff are
+//! agents opened in its panes (`okena_state::agent_groups`) — placed by its
+//! most recent member (working counts as now), drawn as the top session's
+//! card with the others as lines. A member that needs you does not move its
+//! group: it is in the strip. Ordering and the idle cutoff are
 //! `okena_state::active_agents`, pure and unit-tested; this file gathers the
 //! inputs from what the desktop already mirrors from the daemon (each
 //! session's resolved activity and `last_activity_at`) and draws the answer
@@ -30,6 +33,26 @@ use std::collections::HashMap;
 
 use super::agents_section::SessionRow;
 use super::{Sidebar, SidebarList};
+
+/// The fleet curator's latest map, when it is on and has published one: the
+/// Active view draws the groups it puts on one topic together. Kept by the
+/// app (it reads the local daemon's `fleet_map_get`); `None` leaves the list
+/// as it is without one.
+#[derive(Default)]
+pub struct GlobalFleetMap(pub Option<std::sync::Arc<okena_core::fleet_map::FleetMap>>);
+
+impl Global for GlobalFleetMap {}
+
+/// An agent in the Active view's "Needs you" strip.
+pub(super) struct NeedsYouLine {
+    /// The group it is in, by its top session.
+    group: String,
+    /// Its session.
+    session: String,
+    /// The pane's terminal, for an agent in a pane of the session's window.
+    pane: Option<String>,
+    last_activity_at: Option<u64>,
+}
 
 impl Sidebar {
     /// How this window's Agents list is laid out.
@@ -103,7 +126,12 @@ impl Sidebar {
         &self,
         now: u64,
         cx: &App,
-    ) -> (HashMap<String, Vec<SessionRow>>, active_agents::ActiveList) {
+    ) -> (
+        HashMap<String, Vec<SessionRow>>,
+        active_agents::ActiveList,
+        Option<String>,
+        Vec<NeedsYouLine>,
+    ) {
         let workspace = self.workspace.read(cx);
         let focused_id = self.focus_manager.read(cx).focused_project_id().cloned();
         let projects = &workspace.data().projects;
@@ -139,6 +167,9 @@ impl Sidebar {
             .collect();
         let mut by_group: HashMap<String, Vec<SessionRow>> = HashMap::new();
         let mut entries: Vec<ActiveAgent> = Vec::new();
+        let mut needs_you: Vec<NeedsYouLine> = Vec::new();
+        // The group of the session open in the main area.
+        let mut open: Option<String> = None;
         let mut rows = rows.into_iter();
         for group in agent_groups::groups_of(&depths) {
             let members: Vec<SessionRow> = rows.by_ref().take(1 + group.members.len()).collect();
@@ -173,50 +204,115 @@ impl Sidebar {
                     }))
                 })
                 .collect();
-            if let Some(entry) = agent_groups::as_entry(&group.root, &agents) {
+            for (i, row) in members.iter().enumerate() {
+                let for_you = |a| {
+                    if i == 0 {
+                        a
+                    } else {
+                        agent_groups::shown_to_you(a, parent_takes)
+                    }
+                };
+                let last = workspace
+                    .project(&row.info.id)
+                    .and_then(|p| p.last_activity_at);
+                let line = |pane: Option<String>| NeedsYouLine {
+                    group: group.root.clone(),
+                    session: row.info.id.clone(),
+                    pane,
+                    last_activity_at: last,
+                };
+                if AgentTier::of(for_you(row.card)) == AgentTier::NeedsYou {
+                    needs_you.push(line(None));
+                }
+                for pane in &row.panes {
+                    if AgentTier::of(for_you(pane.card)) == AgentTier::NeedsYou {
+                        needs_you.push(line(Some(pane.terminal_id.clone())));
+                    }
+                }
+            }
+            if let Some(entry) = agent_groups::as_recent_entry(&group.root, &agents) {
                 entries.push(entry);
+            }
+            if members.iter().any(|row| row.focused) {
+                open = Some(group.root.clone());
             }
             by_group.insert(group.root, members);
         }
-        let list = active_agents::arrange(
+        let list = active_agents::arrange_by_recency(
             entries,
             now,
             DEFAULT_IDLE_CUTOFF_MS,
             self.active_agents_show_all,
+            open.as_deref(),
         );
-        (by_group, list)
+        // Most recent first, like the list.
+        needs_you.sort_by(|a, b| {
+            b.last_activity_at
+                .cmp(&a.last_activity_at)
+                .then_with(|| a.session.cmp(&b.session))
+                .then_with(|| a.pane.cmp(&b.pane))
+        });
+        (by_group, list, open, needs_you)
     }
 
-    /// The Active view: section headers ("Needs you", "Working", "Recent"),
-    /// one card per agent, and a footer saying how many quiet agents it left
-    /// out, with the switch to show them.
+    /// The Active view: the "Needs you" strip, the agent open in the main
+    /// area, then one card per group, working first, then most recent; and a
+    /// footer saying how many quiet agents it left out, with the switch to
+    /// show them.
     pub(super) fn render_active_agents_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let now = okena_ui::ago::now_millis();
-        let (mut rows, list) = self.collect_active_agents(now, cx);
-        let order = active_agents::hold_order(
+        let (mut rows, list, open, needs_you) = self.collect_active_agents(now, cx);
+        let held = active_agents::hold_order(
             &self.active_agents_order,
             &list.rows,
             self.activity_pointer_inside,
         );
-        self.active_agents_order = order.clone();
-
+        self.active_agents_order = held.clone();
+        // The open agent first, wherever it would sit.
         let t = theme(cx);
         let mut children: Vec<AnyElement> = Vec::new();
-        let mut current: Option<AgentTier> = None;
-        for (tier, id) in &order {
-            let Some(group) = rows.remove(id) else { continue };
-            if group.is_empty() {
-                continue;
-            }
-            if current != Some(*tier) {
-                current = Some(*tier);
-                let count = order.iter().filter(|(t, _)| t == tier).count();
-                children.push(self.render_active_tier_header(*tier, count, cx));
-            }
-            children.push(self.render_agent_group(&group, None, cx).0);
-        }
+        children.extend(self.render_needs_you_strip(&needs_you, &rows, cx));
+        let mut headed = !children.is_empty();
 
-        let empty = order.is_empty().then(|| {
+        // The groups the curator put on one topic, together in its box.
+        let map = cx.try_global::<GlobalFleetMap>().and_then(|g| g.0.clone());
+        let topic_of_session: HashMap<&str, &okena_core::fleet_map::MapTopic> = map
+            .iter()
+            .flat_map(|map| map.topics.iter())
+            .flat_map(|topic| topic.sessions.iter().map(move |s| (s.as_str(), topic)))
+            .collect();
+        let blocks = active_agents::gather_topics(&held, |group| {
+            // A group is on its top session's topic, else on a member's.
+            rows.get(group)?
+                .iter()
+                .find_map(|row| topic_of_session.get(row.info.id.as_str()))
+                .map(|topic| topic.id.clone())
+        });
+        // The open agent first, with its whole topic, wherever it would sit.
+        let (first, rest) = active_agents::open_block_first(blocks, open.as_deref());
+        if let Some(block) = first
+            && let Some(drawn) = self.render_active_block(block, &mut rows, map.as_deref(), cx)
+        {
+            children.push(self.render_agents_heading("Open", None, t.text_secondary, cx));
+            children.push(drawn);
+            headed = true;
+        }
+        let cards: Vec<AnyElement> = rest
+            .into_iter()
+            .filter_map(|block| self.render_active_block(block, &mut rows, map.as_deref(), cx))
+            .collect();
+        // A heading only where something above needs telling apart.
+        if headed && !cards.is_empty() {
+            children.push(self.render_agents_heading(
+                "Recent",
+                Some(cards.len()),
+                t.text_secondary,
+                cx,
+            ));
+        }
+        children.extend(cards);
+
+        let empty = held.is_empty().then(|| {
             div()
                 .px(px(4.0))
                 .py(px(10.0))
@@ -239,25 +335,230 @@ impl Sidebar {
             .children(children)
             .children(empty)
             .children(self.render_active_footer(list.hidden, cx))
+            .children(self.render_system_agents(cx))
             .into_any_element()
     }
 
-    /// A compact section header: the tier's name, coloured as its cards are
-    /// when it is the one that needs you, and how many are in it.
-    fn render_active_tier_header(
+    /// One stretch of the Active view: a group's card, or a topic's box with
+    /// its groups' cards. `None` when none of its groups is still there.
+    fn render_active_block(
         &self,
-        tier: AgentTier,
-        count: usize,
+        block: active_agents::ActiveBlock,
+        rows: &mut HashMap<String, Vec<SessionRow>>,
+        map: Option<&okena_core::fleet_map::FleetMap>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match block {
+            active_agents::ActiveBlock::Single((_, id)) => {
+                let group = rows.remove(&id).filter(|group| !group.is_empty())?;
+                Some(self.render_agent_group(&group, None, cx).0)
+            }
+            active_agents::ActiveBlock::Topic { topic, rows: members } => {
+                let groups: Vec<AnyElement> = members
+                    .iter()
+                    .filter_map(|(_, id)| rows.remove(id))
+                    .filter(|group| !group.is_empty())
+                    .map(|group| self.render_agent_group(&group, None, cx).0)
+                    .collect();
+                if groups.is_empty() {
+                    return None;
+                }
+                match map.and_then(|map| map.topics.iter().find(|t| t.id == topic)) {
+                    Some(topic) => Some(self.render_topic(topic, groups, cx)),
+                    None => Some(v_flex().w_full().gap(px(6.0)).children(groups).into_any_element()),
+                }
+            }
+        }
+    }
+
+    /// A fleet curator's topic with its groups: a one-line heading (its
+    /// title, the curator's state, how many groups), its summary and next
+    /// step on hover, the cards under it along a guide.
+    fn render_topic(
+        &self,
+        topic: &okena_core::fleet_map::MapTopic,
+        groups: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use okena_core::fleet_map::TopicState;
+        let t = theme(cx);
+        let state_color = match topic.state {
+            TopicState::NeedsYou => t.warning,
+            TopicState::Blocked => t.error,
+            TopicState::InProgress => t.success,
+            TopicState::Waiting | TopicState::ToFinish | TopicState::Done => t.text_muted,
+        };
+        let tip: SharedString = match &topic.next {
+            Some(next) => format!("{}\n{}\nNext: {next}", topic.title, topic.summary),
+            None => format!("{}\n{}", topic.title, topic.summary),
+        }
+        .into();
+        let count = groups.len();
+        let id = topic.id.clone();
+        // A framed box, tinted like the sidebar's headers, so the agents in
+        // it read as one piece of work.
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(rgb(t.border))
+            .bg(okena_ui::theme::with_alpha(t.bg_header, 0.6))
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("agent-topic-{id}")))
+                    .debug_selector(move || format!("agent-topic-{id}"))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .border_b_1()
+                    .border_color(rgb(t.border))
+                    .child(
+                        svg()
+                            .path("icons/folder.svg")
+                            .flex_shrink_0()
+                            .size(px(12.0))
+                            .text_color(rgb(state_color)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(okena_ui::tokens::ui_text(12.5, cx))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_primary))
+                            .child(topic.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_muted))
+                            .child(format!("{count} agents")),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .rounded(px(3.0))
+                            .bg(okena_ui::theme::with_alpha(state_color, 0.15))
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(state_color))
+                            .child(topic.state.label()),
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    }),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .p(px(6.0))
+                    .gap(px(6.0))
+                    .children(groups),
+            )
+            .into_any_element()
+    }
+
+    /// The agents that need you, one line each, most recent first, under a
+    /// header that folds them away. Nothing when none does.
+    fn render_needs_you_strip(
+        &self,
+        lines: &[NeedsYouLine],
+        rows: &HashMap<String, Vec<SessionRow>>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if lines.is_empty() {
+            return None;
+        }
+        let t = theme(cx);
+        let folded = self.needs_you_folded;
+        let header = h_flex()
+            .id("needs-you-strip")
+            .debug_selector(|| "needs-you-strip".to_string())
+            .w_full()
+            .px(px(2.0))
+            .pt(px(2.0))
+            .gap(px(6.0))
+            .items_center()
+            .cursor_pointer()
+            .rounded(px(3.0))
+            .hover(|s| s.bg(rgb(t.bg_hover)))
+            .child(
+                svg()
+                    .path(if folded {
+                        "icons/chevron-right.svg"
+                    } else {
+                        "icons/chevron-down.svg"
+                    })
+                    .flex_shrink_0()
+                    .size(px(9.0))
+                    .text_color(rgb(t.warning)),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.warning))
+                    .child("Needs you"),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(lines.len().to_string()),
+            )
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.needs_you_folded = !this.needs_you_folded;
+                cx.notify();
+            }));
+        let body = (!folded).then(|| {
+            let items: Vec<AnyElement> = lines
+                .iter()
+                .filter_map(|line| {
+                    let row = rows
+                        .get(&line.group)?
+                        .iter()
+                        .find(|row| row.info.id == line.session)?;
+                    Some(match &line.pane {
+                        None => self.render_agent_line(row, "needs-you", cx),
+                        Some(terminal) => {
+                            let pane = row.panes.iter().find(|p| &p.terminal_id == terminal)?;
+                            self.render_pane_agent_line(pane, "needs-you-pane", cx)
+                        }
+                    })
+                })
+                .collect();
+            v_flex().w_full().min_w_0().gap(px(1.0)).children(items)
+        });
+        Some(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(header)
+                .children(body)
+                .into_any_element(),
+        )
+    }
+
+    /// A compact section header in an agents list: `label` in `color`, and
+    /// how many are under it when that is worth saying.
+    pub(super) fn render_agents_heading(
+        &self,
+        label: &'static str,
+        count: Option<usize>,
+        color: u32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let color = match tier {
-            AgentTier::NeedsYou => t.warning,
-            AgentTier::Working => t.text_secondary,
-            AgentTier::Idle => t.text_muted,
-        };
         h_flex()
-            .debug_selector(move || format!("active-agents-tier-{}", tier.label()))
+            .debug_selector(move || format!("active-agents-tier-{label}"))
             .w_full()
             .px(px(2.0))
             .pt(px(2.0))
@@ -268,14 +569,14 @@ impl Sidebar {
                     .text_size(ui_text_ms(cx))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(color))
-                    .child(tier.label()),
+                    .child(label),
             )
-            .child(
+            .children(count.map(|count| {
                 div()
                     .text_size(ui_text_ms(cx))
                     .text_color(rgb(t.text_muted))
-                    .child(count.to_string()),
-            )
+                    .child(count.to_string())
+            }))
             .into_any_element()
     }
 

@@ -82,7 +82,9 @@ shown verbatim.
     (`WindowState::agents_view_order`, per window). One added later goes last.
   - A sub-agent has no column unless added. Its parent's column shows a strip
     under its header: how many sub-agents it has and how many need you or
-    work, and one chip per sub-agent, which opens it.
+    work, and one chip per sub-agent, which opens it. A sub-agent's column
+    shows the same strip with **Started by** and its parent's chip first,
+    which goes back to the parent (an orchestrator too).
   - A window saved before the set existed shows what it did then, minus
     sub-agents, until the first add or remove writes that down. A new window
     starts with none.
@@ -157,29 +159,65 @@ flips between them. The choice is per window, kept in the window's layout
 
 The Active view is one flat list of the live agent sessions of the space
 showing — local, remote and devbox sessions alike, since they are all mirrored
-into the same workspace — in three sections:
+into the same workspace — from top to bottom:
 
-1. **Needs you** — needs input (a permission prompt, a question), ready for
-   review, blocked, or a state this build does not know.
-2. **Working** — busy.
-3. **Recent** — waiting (a turn ended without saying why), done, or stopped.
+1. **Needs you** — a strip with one line per agent that needs you (needs
+   input, ready for review, blocked, or a state this build does not know),
+   sessions and pane agents alike, most recently active first. Members are
+   read through `agent_groups::shown_to_you`, so a review a running parent
+   takes is not yours. The header folds the lines away (until the sidebar
+   restarts). A click on a line opens that agent.
+2. **Open** — the group of the session open in the main area, whatever it
+   is doing, so the agent you are looking at stays on top. Never left out as
+   quiet. When it is on a curator topic (below), the whole topic comes with
+   it (`active_agents::open_block_first`).
+3. **Recent** — every group: the working ones first, then most recent
+   activity (`ProjectData::last_activity_at`) first, never-active last, then by
+   id so equal agents never swap (`active_agents::arrange_by_recency`). The
+   heading shows only under one of the sections above.
 
-Within a section, most recent activity (`ProjectData::last_activity_at`) first,
-never-active last, then by id so equal agents never swap. Idle agents last
-active more than a day ago are left out; a line at the foot counts them and
-**Show all** brings them back (until the sidebar restarts). An agent that needs
-you or is working is never left out, however old its last activity stamp.
+**Topics.** With the [fleet curator](fleet.md#the-fleet-curator) on and a map
+published, groups the curator put on one topic are drawn together, where the
+topic's first group sits in the order, in a framed box headed by the topic's
+title, how many groups it holds and the curator's state for it; its summary
+and next step on hover (`active_agents::gather_topics`). A group is on its top
+session's topic, else on a member's. A topic with one group listed gets no
+heading, and groups the map does not place stay where they are. The desktop
+reads the map from the local daemon (`fleet_map_get`) every 10 s
+(`GlobalFleetMap`); without one the list is as above.
 
-The unit listed is the [group](#agent-groups), placed by the member that asks
-most of you (`agent_groups::as_entry`, members read through
-`agent_groups::shown_to_you`): a group with one agent that needs you is under
-"Needs you", and one with a working member is never left out as
-quiet. It is drawn as in the grouped view — the top session's card, plus how
-long ago it was last active, the other members as lines, each with its own
-emphasis. Pins do not apply. A click focuses the session exactly
-as in the grouped view. While the pointer is over the list the order is held —
-rows keep their places and sections, new ones are appended, gone ones drop —
-and it re-sorts when the pointer leaves; the cards restyle live meanwhile.
+An agent that needs you is not moved up for it: it is in the strip, and its
+card stays where its activity puts it, so a review left for a day does not sit
+above the work going on now. Idle agents last active more than a day ago are
+left out; a line at the foot counts them and **Show all** brings them back
+(until the sidebar restarts). An agent that needs you or is working is never
+left out, however old its last activity stamp.
+
+The unit listed is the [group](#agent-groups), placed by its most recent
+member, and with the working when any member works
+(`agent_groups::as_recent_entry`); a member that needs you does not move it. It
+is drawn as in the grouped view — the top session's card, plus how long ago it
+was last active, the other members as lines, each with its own emphasis. Pins
+do not apply. A click focuses the session exactly as in the grouped view. While
+the pointer is over the list the order is held — rows keep their places, new
+ones are appended, gone ones drop — and it re-sorts when the pointer leaves;
+the cards restyle live meanwhile. The strip and the Open section are the
+exception: they follow at once.
+
+**System agents.** Sessions okena starts for itself — the [fleet
+curator](fleet.md#the-fleet-curator) and a repository's [test environment
+detection](test-environments.md) (`AgentPurpose::is_system`), and any session
+one of them started — are not listed with your agents in either view, and
+`NextAgent` skips them. They sit in a **System** row at the foot of the list,
+folded to one line that counts them and says how many need you or are
+working; a click opens it to one line per agent, most recently active first,
+each opening its session like any other. Open or folded is the sidebar's
+until it restarts. A new kind of okena's own agent joins by being added to
+`is_system`.
+
+The grouped view does the same: the open session's group leaves its project
+heading for an **Open** section at the top, under the orchestrators and above
+the pinned agents. An orchestrator keeps its own place, already on top.
 `NextAgent` steps in the Active order while it is on, through each group's
 members after its top session.
 

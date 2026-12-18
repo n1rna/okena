@@ -791,6 +791,12 @@ impl WindowView {
         // Seed path snapshot so the observer only fires on real changes.
         view.last_project_paths = view.snapshot_project_paths(cx);
 
+        // One reader of the curator's map for the whole app, which every
+        // window's sidebar draws its topics from.
+        if window_id == WindowId::Main {
+            view.read_fleet_map(cx);
+        }
+
         view
     }
 

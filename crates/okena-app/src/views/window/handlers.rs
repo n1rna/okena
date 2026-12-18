@@ -326,6 +326,57 @@ impl WindowView {
         cx.notify();
     }
 
+    /// Keep the fleet curator's map in `GlobalFleetMap`, for the sidebar's
+    /// Active view to draw topics: read from the local daemon now and every
+    /// `FLEET_MAP_EVERY`, for as long as this window lives. A curator that is
+    /// off, or a daemon that does not answer, leaves no map.
+    pub(super) fn read_fleet_map(&self, cx: &mut Context<Self>) {
+        const FLEET_MAP_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            #[serde(default)]
+            enabled: bool,
+            #[serde(default)]
+            map: Option<okena_core::fleet_map::FleetMap>,
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                let client = cx.update(|cx| {
+                    this.update(cx, |this, cx| this.local_daemon_action_client(cx).ok())
+                });
+                let Ok(client) = client else {
+                    // The window is gone.
+                    return;
+                };
+                if let Some(client) = client {
+                    let map = crate::blocking::unblock(move || {
+                        client
+                            .post_action(okena_core::api::ActionRequest::FleetMapGet)
+                            .ok()
+                            .flatten()
+                            .and_then(|v| serde_json::from_value::<Reply>(v).ok())
+                            .filter(|reply| reply.enabled)
+                            .and_then(|reply| reply.map)
+                    })
+                    .await;
+                    cx.update(|cx| {
+                        let current = cx
+                            .try_global::<okena_views_sidebar::GlobalFleetMap>()
+                            .and_then(|g| g.0.as_deref().cloned());
+                        if current != map {
+                            cx.set_global(okena_views_sidebar::GlobalFleetMap(
+                                map.map(std::sync::Arc::new),
+                            ));
+                            cx.refresh_windows();
+                        }
+                    });
+                }
+                cx.background_executor().timer(FLEET_MAP_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn local_daemon_action_client(
         &self,
         cx: &Context<Self>,

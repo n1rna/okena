@@ -20,7 +20,7 @@ pub mod sidebar;
 pub mod status_picker;
 pub mod worktree_list;
 
-pub use sidebar::Sidebar;
+pub use sidebar::{GlobalFleetMap, Sidebar};
 
 // Re-export settings types
 pub use sidebar::{DispatchActionFn, GetSettingsFn, SidebarSettings};

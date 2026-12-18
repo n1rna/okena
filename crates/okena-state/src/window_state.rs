@@ -76,7 +76,8 @@ pub enum AgentListView {
     /// Grouped under each agent's project. Default.
     #[default]
     ByProject,
-    /// One flat list, ordered by what needs you.
+    /// One flat list: what needs you in a strip on top, then the working,
+    /// then the most recently active.
     Active,
 }
 

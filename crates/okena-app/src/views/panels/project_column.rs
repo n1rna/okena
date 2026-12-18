@@ -1307,31 +1307,42 @@ impl ProjectColumn {
         )
     }
 
-    /// `info` is whether the column is showing its info, or `None` when it
-    /// cannot show any — the toggle only exists where it would do something.
-    /// The sub-agents a session started, as a strip under its header: one
-    /// chip each, with what it is doing; a click opens it. They have no
-    /// column of their own in the Agents overview unless added, since this
-    /// session drives them.
+    /// A session's family, as a strip under its header: the session that
+    /// started it, which a click goes back to, and the sub-agents it started,
+    /// one chip each with what it is doing, which a click opens. Sub-agents
+    /// have no column of their own in the Agents overview unless added, since
+    /// their parent drives them.
     fn render_children_strip(&self, project: &ProjectData, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !project.is_any_agent_session() {
             return None;
         }
         use okena_workspace::state::active_agents::AgentTier;
         let t = theme(cx);
-        let children: Vec<(String, String, AgentTier)> = {
+        // A relative's id, name and what it is doing.
+        type Relative = (String, String, AgentTier);
+        let (parent, children): (Option<Relative>, Vec<Relative>) = {
             let ws = self.workspace.read(cx);
-            ws.projects_in_active_space()
+            let tier_of = |p: &ProjectData| {
+                AgentTier::of(
+                    crate::views::window::session_activity(ws, &self.terminals, p)
+                        .unwrap_or(okena_core::agent_activity::AgentActivity::Stopped),
+                )
+            };
+            // The session that started this one, when it is still here.
+            let parent = project
+                .started_by
+                .as_deref()
+                .filter(|parent| *parent != project.id)
+                .and_then(|parent| ws.project(parent))
+                .map(|p| (p.id.clone(), p.name.clone(), tier_of(p)));
+            let children = ws.projects_in_active_space()
                 .filter(|p| p.started_by.as_deref() == Some(project.id.as_str()))
                 .filter(|p| p.id != project.id && p.is_any_agent_session() && !p.is_closed())
-                .map(|p| {
-                    let activity = crate::views::window::session_activity(ws, &self.terminals, p)
-                        .unwrap_or(okena_core::agent_activity::AgentActivity::Stopped);
-                    (p.id.clone(), p.name.clone(), AgentTier::of(activity))
-                })
-                .collect()
+                .map(|p| (p.id.clone(), p.name.clone(), tier_of(p)))
+                .collect();
+            (parent, children)
         };
-        if children.is_empty() {
+        if children.is_empty() && parent.is_none() {
             return None;
         }
         let count = |tier| children.iter().filter(|(_, _, t)| *t == tier).count();
@@ -1346,9 +1357,7 @@ impl ProjectColumn {
                 summary.push(format!("{n} {}", if n == 1 && tier == AgentTier::NeedsYou { "needs you" } else { label }));
             }
         }
-        let chips: Vec<AnyElement> = children
-            .into_iter()
-            .map(|(id, name, tier)| {
+        let chip = |(id, name, tier): Relative, up: bool| {
                 let dot = match tier {
                     AgentTier::NeedsYou => t.warning,
                     AgentTier::Working => t.term_blue,
@@ -1356,9 +1365,10 @@ impl ProjectColumn {
                 };
                 let (workspace, focus_manager, window_id) =
                     (self.workspace.clone(), self.focus_manager.clone(), self.window_id);
+                let selector = if up { format!("parent-agent-{id}") } else { format!("sub-agent-{id}") };
                 h_flex()
-                    .id(SharedString::from(format!("sub-agent-{id}")))
-                    .debug_selector(|| format!("sub-agent-{id}"))
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
                     .flex_shrink_0()
                     .max_w(px(180.0))
                     .gap(px(5.0))
@@ -1372,9 +1382,21 @@ impl ProjectColumn {
                     .hover(|s| s.bg(rgb(t.bg_hover)))
                     .text_size(ui_text_ms(cx))
                     .text_color(rgb(t.text_secondary))
+                    .when(up, |d| {
+                        d.child(
+                            svg()
+                                .path("icons/arrow-left.svg")
+                                .flex_shrink_0()
+                                .size(px(11.0))
+                                .text_color(rgb(t.text_muted)),
+                        )
+                    })
                     .child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(rgb(dot)))
                     .child(div().min_w_0().truncate().child(name.clone()))
-                    .tooltip(move |window, cx| Tooltip::new(format!("Open {name}")).build(window, cx))
+                    .tooltip(move |window, cx| {
+                        let what = if up { "Back to the agent that started this one" } else { "Open" };
+                        Tooltip::new(format!("{what}: {name}")).build(window, cx)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         crate::views::components::project_nav::focus_project(
@@ -1386,8 +1408,10 @@ impl ProjectColumn {
                         );
                     })
                     .into_any_element()
-            })
-            .collect();
+        };
+        let parent_chip = parent.map(|parent| chip(parent, true));
+        let has_children = !children.is_empty();
+        let chips: Vec<AnyElement> = children.into_iter().map(|c| chip(c, false)).collect();
         Some(
             h_flex()
                 .id("sub-agents-strip")
@@ -1401,18 +1425,38 @@ impl ProjectColumn {
                 .border_b_1()
                 .border_color(rgb(t.border))
                 .bg(rgb(t.bg_secondary))
-                .child(
-                    div()
+                .children(parent_chip.map(|chip| {
+                    h_flex()
                         .flex_shrink_0()
-                        .text_size(ui_text_ms(cx))
-                        .text_color(rgb(t.text_muted))
-                        .child(summary.join(" · ")),
-                )
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(ui_text_ms(cx))
+                                .text_color(rgb(t.text_muted))
+                                .child("Started by"),
+                        )
+                        .child(chip)
+                        .when(has_children, |d| {
+                            d.child(div().w(px(1.0)).h(px(14.0)).bg(rgb(t.border)))
+                        })
+                }))
+                .when(has_children, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_muted))
+                            .child(summary.join(" · ")),
+                    )
+                })
                 .children(chips)
                 .into_any_element(),
         )
     }
 
+    /// `info` is whether the column is showing its info, or `None` when it
+    /// cannot show any — the toggle only exists where it would do something.
     fn render_header(
         &self,
         project: &ProjectData,

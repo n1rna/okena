@@ -59,7 +59,9 @@ sorts; it does not act on other sessions.
 5. The daemon validates the map (unique slug ids, known areas, a session on
    one topic at most, length limits), drops sessions that are no longer in
    the snapshot, and keeps it in `automations_state.json`. The view reads it
-   with `fleet_map_get` every 3 s.
+   with `fleet_map_get` every 3 s, and the desktop every 10 s for the
+   sidebar's Active view, which draws the agents of one topic together
+   ([agent status](agent-status.md#the-active-view)).
 
 Only the curator's own terminal may call its two tools. The **Curator**
 button opens its session: watch it work, or tell it how you want the fleet

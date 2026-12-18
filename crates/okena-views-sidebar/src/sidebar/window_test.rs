@@ -737,11 +737,13 @@ fn the_active_view_lists_recent_first_and_hides_long_quiet_agents(cx: &mut TestA
     let older = center(vcx, "agent-card-older").y;
     assert!(recent < older, "most recently active first");
     assert!(vcx.debug_bounds("agent-card-stale").is_none(), "quiet for two days");
-    assert!(vcx.debug_bounds("active-agents-tier-Recent").is_some());
+    // Nothing needs you and nothing is open: no headings, just the agents.
+    assert!(vcx.debug_bounds("needs-you-strip").is_none());
+    assert!(vcx.debug_bounds("active-agents-tier-Recent").is_none());
 
     press(vcx, "active-agents-show-all");
     let stale = center(vcx, "agent-card-stale").y;
-    assert!(older < stale, "shown at the end of its tier");
+    assert!(older < stale, "shown last");
 }
 
 #[gpui::test]
@@ -764,4 +766,107 @@ fn the_grouped_view_is_still_the_default(cx: &mut TestAppContext) {
     let (_sidebar, _actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
     assert!(vcx.debug_bounds("active-agents-tier-Recent").is_none());
     assert!(vcx.debug_bounds("agent-project-project:").is_some());
+}
+
+#[gpui::test]
+fn the_open_agent_leads_the_active_view_whatever_it_is_doing(cx: &mut TestAppContext) {
+    let (_sidebar, _actions, vcx) = draw(cx, active_view_data(), SidebarList::Agents);
+    assert!(vcx.debug_bounds("active-agents-tier-Open").is_none(), "nothing open yet");
+    press(vcx, "agent-card-older");
+    let open = center(vcx, "active-agents-tier-Open").y;
+    let older = center(vcx, "agent-card-older").y;
+    let heading = center(vcx, "active-agents-tier-Recent").y;
+    let recent = center(vcx, "agent-card-recent").y;
+    assert!(
+        open < older && older < heading && heading < recent,
+        "the open agent above the rest"
+    );
+}
+
+#[gpui::test]
+fn the_open_agent_leads_the_grouped_view(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    let mut pinned = agent("web-pinned", true);
+    pinned.path = "/w".to_string();
+    data.projects.push(pinned);
+    data.project_order.push("web-pinned".to_string());
+    let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    press(vcx, "agent-card-web-job");
+    let open = center(vcx, "active-agents-tier-Open").y;
+    let job = center(vcx, "agent-card-web-job").y;
+    let api = center(vcx, "agent-project-project:api").y;
+    let pinned = center(vcx, "agent-card-web-pinned").y;
+    assert!(open < job && job < api && job < pinned, "above the projects and the pinned");
+}
+
+#[gpui::test]
+fn okenas_own_agents_sit_in_the_folded_system_row(cx: &mut TestAppContext) {
+    for view in [
+        okena_workspace::state::AgentListView::ByProject,
+        okena_workspace::state::AgentListView::Active,
+    ] {
+        let mut data = active_view_data();
+        data.main_window.agent_list_view = view;
+        let mut curator = agent("curator", false);
+        curator.agent_purpose = Some(okena_core::harness::AgentPurpose::FleetCurator);
+        data.projects.push(curator);
+        data.project_order.push("curator".to_string());
+        let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+        assert!(vcx.debug_bounds("agent-card-curator").is_none(), "{view:?}: not a card");
+        assert!(vcx.debug_bounds("system-agent-curator").is_none(), "{view:?}: folded");
+        let recent = center(vcx, "agent-card-recent").y;
+        let row = center(vcx, "system-agents").y;
+        assert!(recent < row, "{view:?}: at the foot");
+
+        press(vcx, "system-agents");
+        assert!(vcx.debug_bounds("system-agent-curator").is_some(), "{view:?}: opened");
+        assert!(vcx.debug_bounds("agent-card-curator").is_none());
+    }
+}
+
+#[gpui::test]
+fn agents_on_one_curator_topic_are_drawn_together(cx: &mut TestAppContext) {
+    use okena_core::fleet_map::{FleetMap, MapTopic, TopicState};
+    let mut data = active_view_data();
+    let now = okena_ui::ago::now_millis();
+    let hour = 60 * 60 * 1000;
+    for (id, ago) in [("middle", 3 * hour), ("sibling", 5 * hour)] {
+        let mut p = agent(id, false);
+        p.last_activity_at = Some(now - ago);
+        data.projects.push(p);
+        data.project_order.push(id.to_string());
+    }
+    let map = FleetMap {
+        topics: vec![MapTopic {
+            id: "spec-x".into(),
+            area: "a".into(),
+            title: "Spec X".into(),
+            summary: "Two agents on one change".into(),
+            state: TopicState::InProgress,
+            next: None,
+            sessions: vec!["older".into(), "sibling".into()],
+            links: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    cx.update(|cx| cx.set_global(super::GlobalFleetMap(Some(std::sync::Arc::new(map)))));
+    let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    let recent = center(vcx, "agent-card-recent").y;
+    let heading = center(vcx, "agent-topic-spec-x").y;
+    let older = center(vcx, "agent-card-older").y;
+    let sibling = center(vcx, "agent-card-sibling").y;
+    let middle = center(vcx, "agent-card-middle").y;
+    assert!(recent < heading, "the topic sits where its first agent does");
+    assert!(heading < older && older < sibling, "its agents under it, in order");
+    assert!(sibling < middle, "pulled together ahead of a more recent agent");
+
+    // Opening one of its agents brings the whole topic to the top.
+    press(vcx, "agent-card-sibling");
+    let open = center(vcx, "active-agents-tier-Open").y;
+    let heading = center(vcx, "agent-topic-spec-x").y;
+    let older = center(vcx, "agent-card-older").y;
+    let rest = center(vcx, "active-agents-tier-Recent").y;
+    let recent = center(vcx, "agent-card-recent").y;
+    assert!(open < heading && heading < older, "the topic under Open");
+    assert!(older < rest && rest < recent, "its other agent with it, not in the rest");
 }
