@@ -1,3 +1,5 @@
+mod agents_picker;
+pub(crate) use agents_picker::session_activity;
 mod extension_views;
 mod grid_layout;
 mod handlers;
@@ -210,6 +212,8 @@ pub struct WindowView {
     sidebar: Entity<Sidebar>,
     /// Sidebar state controller
     sidebar_ctrl: SidebarController,
+    /// The Agents overview's bar: which agents it shows.
+    agents_picker: Entity<agents_picker::AgentsPicker>,
     /// Stored project column entities (created once, not during render)
     project_columns: HashMap<String, Entity<ProjectColumn>>,
     /// Title bar entity
@@ -540,6 +544,15 @@ impl WindowView {
             .window(window_id)
             .and_then(|w| w.harness_section);
 
+        let agents_picker = cx.new(|cx| {
+            agents_picker::AgentsPicker::new(
+                workspace.clone(),
+                focus_manager.clone(),
+                terminals.clone(),
+                window_id,
+                cx,
+            )
+        });
         let mut view = Self {
             window_id,
             focus_manager,
@@ -548,6 +561,7 @@ impl WindowView {
             terminals,
             sidebar,
             sidebar_ctrl,
+            agents_picker,
             project_columns: HashMap::new(),
             title_bar,
             last_native_title: String::new(),

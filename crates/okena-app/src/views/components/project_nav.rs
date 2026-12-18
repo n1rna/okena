@@ -47,6 +47,20 @@ pub fn client_project_id(connection_id: &str, daemon_id: &str) -> String {
     }
 }
 
+/// Add a session someone started from this window to its Agents overview,
+/// by the id its daemon answered. Agents started any other way (by an agent,
+/// a run, an automation) are left out of the overview until added.
+pub fn add_started_to_view(
+    workspace: &Entity<Workspace>,
+    window_id: WindowId,
+    connection_id: &str,
+    daemon_id: &str,
+    cx: &mut App,
+) {
+    let id = client_project_id(connection_id, daemon_id);
+    workspace.update(cx, |ws, cx| ws.request_agent_in_view(window_id, &id, cx));
+}
+
 /// Focus a session a daemon just started, by the id that daemon answered.
 ///
 /// Two things stood between a start and landing in its session: the reply

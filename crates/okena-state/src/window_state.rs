@@ -310,6 +310,20 @@ pub struct WindowState {
     /// be able to contradict each other.
     #[serde(default)]
     pub agents_overview: bool,
+    /// The agent sessions this window's Agents overview shows. Opt-in: an
+    /// agent is in it only when the user added it, or started it from this
+    /// window, so agents an orchestrator, a run or an automation starts never
+    /// crowd the grid. `None` for a window saved before the set existed: it
+    /// shows what it used to, minus sub-agents, until
+    /// [`crate::workspace_data::WorkspaceData::seed_agents_in_view`] writes
+    /// that down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_in_view: Option<HashSet<String>>,
+    /// The order of the Agents overview's columns, as the user arranged them
+    /// by dragging. An agent in view but not listed here goes after the
+    /// listed ones, in creation order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents_view_order: Vec<String>,
     /// Opt-in: in the manual (`ProjectSortMode::Manual`) view, surface a
     /// "needs attention" section at the top of the sidebar that *duplicates*
     /// the projects with an unseen bell/notification, so they're reachable
@@ -394,6 +408,28 @@ where
         .and_then(okena_core::harness::HarnessSection::from_slug))
 }
 
+impl WindowState {
+    /// Whether this window's Agents overview shows the session `project`.
+    /// Before the window has a set of its own: what it showed then (not
+    /// hidden), minus sub-agents, which the overview no longer gives a column
+    /// unless asked.
+    /// Where the Agents overview puts the session `id`: its place in
+    /// `agents_view_order`, else after every listed one.
+    pub fn agent_view_rank(&self, id: &str) -> usize {
+        self.agents_view_order
+            .iter()
+            .position(|listed| listed == id)
+            .unwrap_or(usize::MAX)
+    }
+
+    pub fn shows_agent(&self, project: &crate::workspace_data::ProjectData) -> bool {
+        match &self.agents_in_view {
+            Some(ids) => ids.contains(&project.id),
+            None => !self.hidden_project_ids.contains(&project.id) && project.started_by.is_none(),
+        }
+    }
+}
+
 impl Default for WindowState {
     fn default() -> Self {
         // Fresh Uuid per default-construction so two extras minted at runtime
@@ -401,6 +437,8 @@ impl Default for WindowState {
         Self {
             id: Uuid::new_v4(),
             hidden_project_ids: HashSet::new(),
+            agents_in_view: None,
+            agents_view_order: Vec::new(),
             folder_filter: None,
             project_widths: HashMap::new(),
             info_panel_choice: HashMap::new(),
@@ -566,6 +604,8 @@ mod tests {
         let original = WindowState {
             id: Uuid::new_v4(),
             hidden_project_ids: hidden,
+            agents_in_view: Some(HashSet::from(["s1".to_string()])),
+            agents_view_order: vec!["s1".to_string()],
             folder_filter: Some("folder-7".to_string()),
             project_widths: widths,
             info_panel_choice: HashMap::new(),
@@ -607,6 +647,8 @@ mod tests {
 
         assert_eq!(reloaded.id, original.id);
         assert_eq!(reloaded.hidden_project_ids, original.hidden_project_ids);
+        assert_eq!(reloaded.agents_in_view, original.agents_in_view);
+        assert_eq!(reloaded.agents_view_order, original.agents_view_order);
         assert_eq!(reloaded.folder_filter, original.folder_filter);
         assert_eq!(reloaded.project_widths, original.project_widths);
         assert_eq!(reloaded.project_width_scale, original.project_width_scale);

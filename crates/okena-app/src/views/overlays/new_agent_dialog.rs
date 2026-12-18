@@ -263,6 +263,15 @@ impl NewAgentDialog {
                     this.starting = false;
                     match result {
                         Ok(value) => {
+                            if let Some(id) = value.get("project_id").and_then(|v| v.as_str()) {
+                                crate::views::components::project_nav::add_started_to_view(
+                                    &workspace,
+                                    window_id,
+                                    &connection_id,
+                                    id,
+                                    cx,
+                                );
+                            }
                             // Focus the new session, so starting one lands you
                             // in it rather than back where you were.
                             if let Some(id) = value

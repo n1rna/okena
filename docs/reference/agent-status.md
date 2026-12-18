@@ -58,12 +58,27 @@ shown verbatim.
   line, shut until clicked, whose **Close n** closes them all (worktrees
   removed when that loses nothing, as
   [`okena_close_sessions`](automations.md#orchestrator) does).
-  While the grid shows the Agents overview, every card and sub-agent line
-  has a tick box: ticked means the session has a column in the overview. A row
-  above the list counts them ("In overview: 4 of 9") and ticks All or None.
-  The boxes read and write the window's hidden set, the same one a column's
-  hide button writes, so the choice is per window and survives a restart. They
-  are gone while one session is focused or a harness view covers the grid.
+  The Agents overview shows only the agents added to it
+  (`WindowState::agents_in_view`, per window, kept in `window-layout.json`):
+  - An agent joins when you add it, or when you start it from that window
+    (the agent launcher, the new agent dialog, starting work in Tasks). An
+    agent started by another agent, a run or an automation never joins on its
+    own.
+  - Add or take one out with **Add to Agents view** / **Remove from Agents
+    view** in its right-click menu, with a column's hide button while the
+    overview shows, or with the **Agents in view** bar above the overview. The
+    bar opens a list with a search box, grouped Needs you / Working / Recent,
+    with each agent's sub-agents indented under it, plus **Add all that need
+    you** and **Clear**.
+  - Arrange the columns by dragging one's header onto another's: it goes
+    before that column when moved left, after it when moved right
+    (`WindowState::agents_view_order`, per window). One added later goes last.
+  - A sub-agent has no column unless added. Its parent's column shows a strip
+    under its header: how many sub-agents it has and how many need you or
+    work, and one chip per sub-agent, which opens it.
+  - A window saved before the set existed shows what it did then, minus
+    sub-agents, until the first add or remove writes that down. A new window
+    starts with none.
 - **Sidebar → Agents list, Active view** — see [The Active view](#the-active-view)
   below: the same cards in one flat list, the agents that need you first.
 - **Card emphasis** — wherever agent cards and agent rows show in the sidebar

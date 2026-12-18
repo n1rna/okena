@@ -65,6 +65,10 @@ pub struct RemoteSyncState {
     /// daemon snapshot has not reached this client yet, keyed by prefixed
     /// project id. Applied once on materialization, never persisted.
     requested_project_placement: HashMap<String, WindowId>,
+    /// Agent sessions this desktop started, keyed by prefixed project id, to
+    /// add to the starting window's Agents overview once they materialize.
+    /// Never persisted.
+    requested_agent_in_view: HashMap<String, WindowId>,
     /// Fullscreen pushes can arrive before their terminal's snapshot. The latest
     /// request per window waits here until that terminal materializes.
     requested_fullscreen: HashMap<WindowId, ApiFullscreen>,
@@ -312,6 +316,18 @@ impl RemoteSyncState {
         self.requested_project_visibility
             .remove(project_id)
             .unwrap_or_default()
+    }
+
+    /// Remember to add `project_id` to `window_id`'s agents in view once it
+    /// materializes.
+    pub fn queue_requested_agent_in_view(&mut self, project_id: &str, window_id: WindowId) {
+        self.requested_agent_in_view
+            .insert(project_id.to_string(), window_id);
+    }
+
+    /// Take the window waiting to show `project_id` in its Agents overview.
+    pub fn take_requested_agent_in_view(&mut self, project_id: &str) -> Option<WindowId> {
+        self.requested_agent_in_view.remove(project_id)
     }
 
     /// Remember an external placement until `project_id` materializes.

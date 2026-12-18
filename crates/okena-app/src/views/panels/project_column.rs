@@ -204,6 +204,13 @@ pub struct ProjectColumn {
     chat: Option<Entity<crate::views::agent_chat::AgentChat>>,
 }
 
+/// Drag payload for arranging an agent's column in the Agents overview.
+#[derive(Clone)]
+struct AgentTileDrag {
+    project_id: String,
+    name: String,
+}
+
 /// Width of the floating info panel.
 const INFO_PANEL_WIDTH: f32 = 380.0;
 /// Below this column width the panel covers the whole column instead of
@@ -1302,6 +1309,110 @@ impl ProjectColumn {
 
     /// `info` is whether the column is showing its info, or `None` when it
     /// cannot show any — the toggle only exists where it would do something.
+    /// The sub-agents a session started, as a strip under its header: one
+    /// chip each, with what it is doing; a click opens it. They have no
+    /// column of their own in the Agents overview unless added, since this
+    /// session drives them.
+    fn render_children_strip(&self, project: &ProjectData, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !project.is_any_agent_session() {
+            return None;
+        }
+        use okena_workspace::state::active_agents::AgentTier;
+        let t = theme(cx);
+        let children: Vec<(String, String, AgentTier)> = {
+            let ws = self.workspace.read(cx);
+            ws.projects_in_active_space()
+                .filter(|p| p.started_by.as_deref() == Some(project.id.as_str()))
+                .filter(|p| p.id != project.id && p.is_any_agent_session() && !p.is_closed())
+                .map(|p| {
+                    let activity = crate::views::window::session_activity(ws, &self.terminals, p)
+                        .unwrap_or(okena_core::agent_activity::AgentActivity::Stopped);
+                    (p.id.clone(), p.name.clone(), AgentTier::of(activity))
+                })
+                .collect()
+        };
+        if children.is_empty() {
+            return None;
+        }
+        let count = |tier| children.iter().filter(|(_, _, t)| *t == tier).count();
+        let mut summary = vec![format!(
+            "{} sub-agent{}",
+            children.len(),
+            if children.len() == 1 { "" } else { "s" }
+        )];
+        for (tier, label) in [(AgentTier::NeedsYou, "need you"), (AgentTier::Working, "working")] {
+            let n = count(tier);
+            if n > 0 {
+                summary.push(format!("{n} {}", if n == 1 && tier == AgentTier::NeedsYou { "needs you" } else { label }));
+            }
+        }
+        let chips: Vec<AnyElement> = children
+            .into_iter()
+            .map(|(id, name, tier)| {
+                let dot = match tier {
+                    AgentTier::NeedsYou => t.warning,
+                    AgentTier::Working => t.term_blue,
+                    AgentTier::Idle => t.text_muted,
+                };
+                let (workspace, focus_manager, window_id) =
+                    (self.workspace.clone(), self.focus_manager.clone(), self.window_id);
+                h_flex()
+                    .id(SharedString::from(format!("sub-agent-{id}")))
+                    .debug_selector(|| format!("sub-agent-{id}"))
+                    .flex_shrink_0()
+                    .max_w(px(180.0))
+                    .gap(px(5.0))
+                    .items_center()
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(rgb(if tier == AgentTier::NeedsYou { t.warning } else { t.border }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_secondary))
+                    .child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(rgb(dot)))
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .tooltip(move |window, cx| Tooltip::new(format!("Open {name}")).build(window, cx))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        crate::views::components::project_nav::focus_project(
+                            &workspace,
+                            &focus_manager,
+                            window_id,
+                            &id,
+                            cx,
+                        );
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            h_flex()
+                .id("sub-agents-strip")
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .items_center()
+                .overflow_x_scroll()
+                .border_b_1()
+                .border_color(rgb(t.border))
+                .bg(rgb(t.bg_secondary))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_muted))
+                        .child(summary.join(" · ")),
+                )
+                .children(chips)
+                .into_any_element(),
+        )
+    }
+
     fn render_header(
         &self,
         project: &ProjectData,
@@ -1860,7 +1971,19 @@ impl ProjectColumn {
                 .into_any_element()
         };
 
+        // In the Agents overview an agent's column is arranged by dragging its
+        // header onto another agent's.
+        let arranged = project.is_any_agent_session()
+            && self.focus_manager.read(cx).focused_project_id().is_none()
+            && self
+                .workspace
+                .read(cx)
+                .data()
+                .window(self.window_id)
+                .is_some_and(|w| w.agents_overview);
+        let drop_highlight = t.border_active;
         v_flex()
+            .id("project-header-frame")
             // Colored accent bar
             .child(
                 div()
@@ -1870,6 +1993,28 @@ impl ProjectColumn {
                     .bg(rgb(folder_color)),
             )
             .child(header_body)
+            .when(arranged, |d| {
+                let dragged = AgentTileDrag {
+                    project_id: project.id.clone(),
+                    name: project.name.clone(),
+                };
+                let target = project.id.clone();
+                d.cursor_grab()
+                    .on_drag(dragged, |drag, _, _, cx| {
+                        cx.new(|_| okena_views_sidebar::drag::AgentDragView {
+                            name: drag.name.clone(),
+                        })
+                    })
+                    .drag_over::<AgentTileDrag>(move |style, _, _, _| {
+                        style.bg(rgb(drop_highlight))
+                    })
+                    .on_drop(cx.listener(move |this, drag: &AgentTileDrag, _, cx| {
+                        let window_id = this.window_id;
+                        this.workspace.update(cx, |ws, cx| {
+                            ws.move_agent_in_view(window_id, &drag.project_id, &target, cx);
+                        });
+                    }))
+            })
     }
 
     /// The terminal's status icon and name, as its own title bar shows them.
@@ -2343,6 +2488,7 @@ impl Render for ProjectColumn {
                         .size_full(),
                     )
                     .child(self.render_header(&project, info_state, cx))
+                    .children(self.render_children_strip(&project, cx))
                     .child(content)
                     // Hook panel (delegated to HookPanel entity)
                     .child(self.hook_panel.update(cx, |hp, cx| hp.render_panel(&t, cx)))

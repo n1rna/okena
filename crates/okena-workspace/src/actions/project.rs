@@ -291,7 +291,112 @@ impl Workspace {
             .data
             .window(window_id)
             .unwrap_or(&self.data.main_window);
+        // In the Agents overview an agent session is shown by the window's
+        // agents in view, not by the hidden set.
+        if window_state.agents_overview
+            && let Some(project) = self.project(project_id)
+            && project.is_any_agent_session()
+        {
+            return !window_state.shows_agent(project);
+        }
         window_state.hidden_project_ids.contains(project_id)
+    }
+
+    /// Hide or show a project in the window's grid: in the Agents overview an
+    /// agent session leaves or joins the window's agents in view, anywhere
+    /// else the hidden set flips.
+    fn toggle_in_grid(&mut self, window_id: WindowId, project_id: &str, cx: &mut impl WorkspaceCx) {
+        let agents_overview = self
+            .data
+            .window(window_id)
+            .is_some_and(|w| w.agents_overview);
+        if agents_overview && self.project(project_id).is_some_and(|p| p.is_any_agent_session()) {
+            let shown = self.data.agent_in_view(window_id, project_id);
+            if self.data.set_agent_in_view(window_id, project_id, !shown) {
+                self.notify_data(cx);
+            }
+        } else {
+            self.toggle_hidden(window_id, project_id, cx);
+        }
+    }
+
+    /// Add the agent session `project_id` to the window's Agents overview, or
+    /// take it out, whichever view the window shows now. While the overview is
+    /// on screen this goes through [`Self::toggle_project_overview_visibility`],
+    /// so focus leaves an agent taken out of it.
+    pub fn set_agent_in_view(
+        &mut self,
+        focus_manager: &mut FocusManager,
+        window_id: WindowId,
+        project_id: &str,
+        shown: bool,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.data.agent_in_view(window_id, project_id) == shown {
+            return;
+        }
+        if self.data.window(window_id).is_some_and(|w| w.agents_overview) {
+            self.toggle_project_overview_visibility(focus_manager, window_id, project_id, cx);
+        } else if self.data.set_agent_in_view(window_id, project_id, shown) {
+            self.notify_data(cx);
+        }
+    }
+
+    /// Move the agent `project_id`'s column in the window's Agents overview
+    /// to where `target`'s is (see `WorkspaceData::move_agent_in_view`).
+    pub fn move_agent_in_view(
+        &mut self,
+        window_id: WindowId,
+        project_id: &str,
+        target: &str,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.data.move_agent_in_view(window_id, project_id, target) {
+            self.notify_data(cx);
+        }
+    }
+
+    /// Make `ids` exactly the agents the window's Agents overview shows.
+    pub fn replace_agents_in_view(
+        &mut self,
+        focus_manager: &mut FocusManager,
+        window_id: WindowId,
+        ids: std::collections::HashSet<String>,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        // Take out one by one what leaves, so focus moves off it; then the rest.
+        let leaving: Vec<String> = self
+            .data
+            .projects
+            .iter()
+            .filter(|p| p.is_any_agent_session() && !ids.contains(&p.id))
+            .filter(|p| self.data.agent_in_view(window_id, &p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        for id in leaving {
+            self.set_agent_in_view(focus_manager, window_id, &id, false, cx);
+        }
+        if self.data.replace_agents_in_view(window_id, ids) {
+            self.notify_data(cx);
+        }
+    }
+
+    /// Add an agent session this window just started to its Agents overview.
+    /// A session whose snapshot has not reached this client yet is added once
+    /// it materializes.
+    pub fn request_agent_in_view(
+        &mut self,
+        window_id: WindowId,
+        project_id: &str,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.project(project_id).is_some() {
+            if self.data.set_agent_in_view(window_id, project_id, true) {
+                self.notify_data(cx);
+            }
+        } else {
+            self.remote_sync.queue_requested_agent_in_view(project_id, window_id);
+        }
     }
 
     /// Toggle project overview visibility (also toggles all worktree children).
@@ -345,7 +450,7 @@ impl Workspace {
             Vec::new()
         };
 
-        self.toggle_hidden(window_id, project_id, cx);
+        self.toggle_in_grid(window_id, project_id, cx);
 
         if needs_focus_redirect {
             let visible_after: Vec<String> = self
@@ -2695,6 +2800,41 @@ mod gpui_tests {
                 .map(|p| p.id.as_str())
                 .collect();
             assert_eq!(visible, vec!["p2"]);
+        });
+    }
+
+    #[gpui::test]
+    fn in_the_agents_overview_hiding_an_agent_takes_it_out_of_the_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut data = make_workspace_data();
+        let mut agent = make_project("a1");
+        agent.custom_session = Some("do the thing".into());
+        data.projects = vec![agent, make_project("repo")];
+        data.project_order = vec!["a1".to_string(), "repo".to_string()];
+        data.main_window.agents_overview = true;
+        let workspace = cx.new(|_cx| Workspace::new(data));
+
+        workspace.update(cx, |ws: &mut Workspace, cx| {
+            let mut fm = FocusManager::new();
+            assert!(!ws.is_project_hidden(WindowId::Main, "a1"));
+            ws.toggle_project_overview_visibility(&mut fm, WindowId::Main, "a1", cx);
+            assert!(ws.is_project_hidden(WindowId::Main, "a1"));
+            // The view's own set, not the hidden set the repos view uses.
+            assert!(ws.data().main_window.hidden_project_ids.is_empty());
+            assert_eq!(ws.data().main_window.agents_in_view, Some(Default::default()));
+            // A repo still goes through the hidden set.
+            ws.toggle_project_overview_visibility(&mut fm, WindowId::Main, "repo", cx);
+            assert!(ws.data().main_window.hidden_project_ids.contains("repo"));
+
+            // Started here: in the view, also when its snapshot comes later.
+            ws.request_agent_in_view(WindowId::Main, "a1", cx);
+            assert!(ws.data().agent_in_view(WindowId::Main, "a1"));
+            ws.request_agent_in_view(WindowId::Main, "not-synced-yet", cx);
+            assert_eq!(
+                ws.remote_sync.take_requested_agent_in_view("not-synced-yet"),
+                Some(WindowId::Main)
+            );
         });
     }
 

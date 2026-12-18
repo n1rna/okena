@@ -155,6 +155,114 @@ impl WorkspaceData {
         }
     }
 
+    /// Whether the window's Agents overview shows the session `project_id`
+    /// (see [`WindowState::shows_agent`]). False for an unknown window or
+    /// project.
+    pub fn agent_in_view(&self, id: WindowId, project_id: &str) -> bool {
+        match (self.window(id), self.projects.iter().find(|p| p.id == project_id)) {
+            (Some(window), Some(project)) => window.shows_agent(project),
+            _ => false,
+        }
+    }
+
+    /// Add the session `project_id` to the window's Agents overview, or take
+    /// it out. A window with no set of its own yet first writes down what it
+    /// shows, so the rest stays as it was. Returns whether anything changed;
+    /// a change drops `project_width_scale`, as a hide does.
+    pub fn set_agent_in_view(&mut self, id: WindowId, project_id: &str, shown: bool) -> bool {
+        if self.agent_in_view(id, project_id) == shown {
+            return false;
+        }
+        let Some(mut ids) = self.agents_in_view_of(id) else {
+            return false;
+        };
+        if shown {
+            ids.insert(project_id.to_string());
+        } else {
+            ids.remove(project_id);
+        }
+        let changed = self.replace_agents_in_view(id, ids);
+        // One added goes last; one taken out leaves the order.
+        if changed && let Some(window) = self.window_mut(id) {
+            window.agents_view_order.retain(|listed| listed != project_id);
+            if shown && !window.agents_view_order.is_empty() {
+                window.agents_view_order.push(project_id.to_string());
+            }
+        }
+        changed
+    }
+
+    /// Move the session `project_id` to where `target` is in the window's
+    /// Agents overview, as dropping its column on `target`'s does: before it
+    /// when coming from the right, after it when coming from the left.
+    /// Returns whether the order changed.
+    pub fn move_agent_in_view(&mut self, id: WindowId, project_id: &str, target: &str) -> bool {
+        if project_id == target {
+            return false;
+        }
+        let Some(window) = self.window(id) else {
+            return false;
+        };
+        // The columns as they stand.
+        let mut order: Vec<String> = self
+            .projects
+            .iter()
+            .filter(|p| p.is_any_agent_session() && !p.is_closed() && window.shows_agent(p))
+            .map(|p| p.id.clone())
+            .collect();
+        order.sort_by_key(|listed| window.agent_view_rank(listed));
+        let (Some(from), Some(to)) = (
+            order.iter().position(|listed| listed == project_id),
+            order.iter().position(|listed| listed == target),
+        ) else {
+            return false;
+        };
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        let Some(window) = self.window_mut(id) else {
+            return false;
+        };
+        if window.agents_view_order == order {
+            return false;
+        }
+        window.agents_view_order = order;
+        true
+    }
+
+    /// Make `ids` exactly the sessions the window's Agents overview shows.
+    /// Returns whether anything changed.
+    pub fn replace_agents_in_view(
+        &mut self,
+        id: WindowId,
+        ids: std::collections::HashSet<String>,
+    ) -> bool {
+        let Some(window) = self.window_mut(id) else {
+            return false;
+        };
+        if window.agents_in_view.as_ref() == Some(&ids) {
+            return false;
+        }
+        window.agents_in_view = Some(ids);
+        window.project_width_scale = None;
+        true
+    }
+
+    /// The sessions the window's Agents overview shows now, as a set: its own,
+    /// or for a window without one, what [`WindowState::shows_agent`] lets
+    /// through. `None` for an unknown window.
+    pub fn agents_in_view_of(&self, id: WindowId) -> Option<std::collections::HashSet<String>> {
+        let window = self.window(id)?;
+        Some(match &window.agents_in_view {
+            Some(ids) => ids.clone(),
+            None => self
+                .projects
+                .iter()
+                .filter(|p| p.is_any_agent_session() && window.shows_agent(p))
+                .map(|p| p.id.clone())
+                .collect(),
+        })
+    }
+
     /// Set a project's hidden state in the targeted window. A no-op when the
     /// project is already in that state; otherwise behaves like
     /// [`Self::toggle_hidden`] (including dropping `project_width_scale`).
@@ -282,6 +390,10 @@ impl WorkspaceData {
         let mut sidebar_tree_changed = false;
         for window in std::iter::once(&mut self.main_window).chain(&mut self.extra_windows) {
             window.hidden_project_ids.remove(project_id);
+            if let Some(ids) = &mut window.agents_in_view {
+                ids.remove(project_id);
+            }
+            window.agents_view_order.retain(|listed| listed != project_id);
             sidebar_tree_changed |= window.sidebar_tree.remove_project(project_id);
             window.project_widths.remove(project_id);
             window.info_panel_choice.remove(project_id);
@@ -509,6 +621,8 @@ impl WorkspaceData {
     pub fn spawn_extra_window(&mut self, spawning_bounds: Option<WindowBounds>) -> WindowId {
         let state = WindowState {
             hidden_project_ids: self.projects.iter().map(|p| p.id.clone()).collect(),
+            // Shows nothing until the user adds to it, like its hidden set.
+            agents_in_view: Some(Default::default()),
             os_bounds: spawning_bounds.map(|b| WindowBounds {
                 origin_x: b.origin_x + 30.0,
                 origin_y: b.origin_y + 30.0,
@@ -544,6 +658,12 @@ impl WorkspaceData {
         for window in std::iter::once(&mut self.main_window).chain(self.extra_windows.iter_mut()) {
             window
                 .hidden_project_ids
+                .retain(|id| valid_projects.contains(id));
+            if let Some(ids) = &mut window.agents_in_view {
+                ids.retain(|id| valid_projects.contains(id));
+            }
+            window
+                .agents_view_order
                 .retain(|id| valid_projects.contains(id));
             window
                 .sidebar_tree

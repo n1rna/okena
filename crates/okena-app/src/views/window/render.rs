@@ -432,7 +432,18 @@ impl WindowView {
             }
         };
 
-        self.render_grid(visible_projects, cx)
+        let grid = self.render_grid(visible_projects, cx);
+        // The Agents overview shows the agents picked for it: its bar picks.
+        if self.shown_overview(cx) == Some(true) {
+            return gpui_component::v_flex()
+                .flex_1()
+                .size_full()
+                .min_h_0()
+                .child(self.agents_picker.clone())
+                .child(div().flex_1().min_h_0().flex().child(grid))
+                .into_any_element();
+        }
+        grid
     }
 
     /// The grid itself — columns, rows or canvas — over `visible_projects`.
@@ -509,6 +520,7 @@ impl WindowView {
             // covers every project in the workspace.
             if !self.workspace.read(cx).projects().is_empty() {
                 let t = theme(cx);
+                let agents = self.shown_overview(cx) == Some(true);
                 return div()
                     .id("projects-grid-empty")
                     .flex_1()
@@ -522,13 +534,21 @@ impl WindowView {
                         div()
                             .text_size(ui_text_xl(cx))
                             .text_color(rgb(t.text_muted))
-                            .child("No projects in this window"),
+                            .child(if agents {
+                                "No agents in view"
+                            } else {
+                                "No projects in this window"
+                            }),
                     )
                     .child(
                         div()
                             .text_size(ui_text_md(cx))
                             .text_color(rgb(t.text_muted))
-                            .child("Click a project in the sidebar to show it here"),
+                            .child(if agents {
+                                "Pick them with Agents in view above, or right-click an agent in the sidebar"
+                            } else {
+                                "Click a project in the sidebar to show it here"
+                            }),
                     )
                     .into_any_element();
             }

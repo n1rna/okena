@@ -695,6 +695,13 @@ fn apply_initial_remote_project_visibility(
     for (window_id, show) in remote_sync.take_requested_project_visibility(prefixed_id) {
         data.set_hidden(window_id, prefixed_id, !show);
     }
+    // The project is not in `data.projects` yet, so its id goes straight in.
+    if let Some(window_id) = remote_sync.take_requested_agent_in_view(prefixed_id)
+        && let Some(mut ids) = data.agents_in_view_of(window_id)
+    {
+        ids.insert(prefixed_id.to_string());
+        data.replace_agents_in_view(window_id, ids);
+    }
 }
 
 /// A daemon's verification runs, with terminal ids in the mirror's prefixed
@@ -2440,6 +2447,32 @@ mod tests {
         assert!(hidden_in(&data, WindowId::Main, "remote:c1:w"));
         assert!(!hidden_in(&data, extra_id, "remote:c1:w"));
         assert_eq!(rs.take_requested_project_placement("remote:c1:w"), None);
+    }
+
+    #[test]
+    fn an_agent_started_here_joins_the_view_when_it_materializes() {
+        // The start's reply can outrun the snapshot carrying the session.
+        let mut data = empty_data();
+        data.main_window.agents_in_view = Some(Default::default());
+        let mut rs = RemoteSyncState::new();
+        rs.queue_requested_agent_in_view("remote:c1:s", WindowId::Main);
+        let mut session = api_project("s", None);
+        session.custom_session = Some("do the thing".into());
+        let snapshot = RemoteSnapshot {
+            config: config("c1"),
+            state: Some(state_with(
+                vec![session, api_project("other", None)],
+                vec!["s".into(), "other".into()],
+                vec![],
+            )),
+        };
+        apply_remote_snapshot(&mut data, &mut rs, &[snapshot], WindowId::Main, DEFAULT_SPACE_ID);
+
+        assert_eq!(
+            data.main_window.agents_in_view,
+            Some(std::collections::HashSet::from(["remote:c1:s".to_string()]))
+        );
+        assert_eq!(rs.take_requested_agent_in_view("remote:c1:s"), None);
     }
 
     #[test]

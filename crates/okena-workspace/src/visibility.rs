@@ -46,15 +46,18 @@ pub fn compute_visible_projects<'a>(
     // to no folder. A focused session still wins, exactly as it does for the
     // projects overview.
     if window.agents_overview && focused.is_none() {
-        return data
+        let mut agents: Vec<&ProjectData> = data
             .projects
             .iter()
             .filter(|p| in_space(p))
             .filter(|p| p.is_any_agent_session())
             // A closed session lives in the Agents history, not the overview.
             .filter(|p| !p.is_closed())
-            .filter(|p| !window.hidden_project_ids.contains(&p.id))
+            .filter(|p| window.shows_agent(p))
             .collect();
+        // As the user arranged them; a stable sort keeps the rest in order.
+        agents.sort_by_key(|p| window.agent_view_rank(&p.id));
+        return agents;
     }
 
     let folder_filter = window.folder_filter.as_ref();
@@ -287,7 +290,7 @@ mod tests {
     use super::*;
     use crate::settings::HooksConfig;
     use okena_core::spaces::DEFAULT_SPACE_ID;
-    use crate::state::{FolderData, LayoutNode, WorktreeMetadata};
+    use crate::state::{FolderData, LayoutNode, WindowId, WorktreeMetadata};
     use okena_core::theme::FolderColor;
     use okena_terminal::shell_config::ShellType;
     use std::collections::HashMap;
@@ -504,6 +507,97 @@ mod tests {
             visible.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             ["a2"]
         );
+    }
+
+    fn shown(data: &WorkspaceData) -> Vec<String> {
+        let window = data.main_window.clone();
+        compute_visible_projects(data, None, false, false, false, &window, DEFAULT_SPACE_ID)
+            .iter()
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
+    fn sessions_with_a_sub_agent() -> WorkspaceData {
+        let mut child = make_agent_session("child", "QBL-3");
+        child.started_by = Some("lead".into());
+        agents_overview(make_data(
+            vec![
+                make_agent_session("lead", "QBL-1"),
+                child,
+                make_agent_session("other", "QBL-2"),
+            ],
+            vec!["lead", "child", "other"],
+            &[],
+        ))
+    }
+
+    #[test]
+    fn a_window_without_its_own_set_leaves_sub_agents_out() {
+        // Saved before the overview was opt-in: what it showed, minus the
+        // agents another agent started.
+        assert_eq!(shown(&sessions_with_a_sub_agent()), ["lead", "other"]);
+    }
+
+    #[test]
+    fn the_overview_shows_only_the_agents_added_to_it() {
+        let mut data = sessions_with_a_sub_agent();
+        // Taking one out writes down the rest: they stay.
+        assert!(data.set_agent_in_view(WindowId::Main, "other", false));
+        assert_eq!(shown(&data), ["lead"]);
+        // A sub-agent shows once added.
+        assert!(data.set_agent_in_view(WindowId::Main, "child", true));
+        assert_eq!(shown(&data), ["lead", "child"]);
+        // A new agent does not join on its own.
+        data.projects.push(make_agent_session("new", "QBL-9"));
+        data.project_order.push("new".into());
+        assert_eq!(shown(&data), ["lead", "child"]);
+        // Asking for what is already so changes nothing.
+        assert!(!data.set_agent_in_view(WindowId::Main, "lead", true));
+        // Cleared, it shows none.
+        assert!(data.replace_agents_in_view(WindowId::Main, Default::default()));
+        assert!(shown(&data).is_empty());
+    }
+
+    #[test]
+    fn dragging_a_column_onto_another_moves_it_there() {
+        let mut data = sessions_with_a_sub_agent();
+        data.set_agent_in_view(WindowId::Main, "child", true);
+        assert_eq!(shown(&data), ["lead", "child", "other"]);
+        // From the right: before the target.
+        assert!(data.move_agent_in_view(WindowId::Main, "other", "lead"));
+        assert_eq!(shown(&data), ["other", "lead", "child"]);
+        // From the left: after it.
+        assert!(data.move_agent_in_view(WindowId::Main, "other", "child"));
+        assert_eq!(shown(&data), ["lead", "child", "other"]);
+        // Onto itself, or an agent not in view: nothing moves.
+        assert!(!data.move_agent_in_view(WindowId::Main, "lead", "lead"));
+        assert!(!data.move_agent_in_view(WindowId::Main, "lead", "nowhere"));
+        // One added later goes last; one taken out leaves the order.
+        data.projects.push(make_agent_session("new", "QBL-9"));
+        data.project_order.push("new".into());
+        data.set_agent_in_view(WindowId::Main, "new", true);
+        data.move_agent_in_view(WindowId::Main, "new", "lead");
+        assert_eq!(shown(&data), ["new", "lead", "child", "other"]);
+        data.set_agent_in_view(WindowId::Main, "lead", false);
+        assert_eq!(shown(&data), ["new", "child", "other"]);
+        data.set_agent_in_view(WindowId::Main, "lead", true);
+        assert_eq!(shown(&data), ["new", "child", "other", "lead"]);
+    }
+
+    #[test]
+    fn a_deleted_agent_leaves_every_window_s_set() {
+        let mut data = sessions_with_a_sub_agent();
+        data.set_agent_in_view(WindowId::Main, "child", true);
+        data.delete_project_scrub_all_windows("child");
+        assert!(!data.main_window.agents_in_view.as_ref().unwrap().contains("child"));
+    }
+
+    #[test]
+    fn a_new_window_s_agents_overview_starts_empty() {
+        let mut data = sessions_with_a_sub_agent();
+        let extra = data.spawn_extra_window(None);
+        let window = data.window(extra).unwrap();
+        assert_eq!(window.agents_in_view, Some(Default::default()));
     }
 
     #[test]

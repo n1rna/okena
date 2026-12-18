@@ -1914,6 +1914,7 @@ impl HarnessPane {
 
         let provider = self.tasks.provider.clone();
 
+        let connection_id = client.connection_id().to_string();
         cx.spawn(async move |this, cx| {
             let result = crate::blocking::unblock(move || {
                 client
@@ -1953,6 +1954,21 @@ impl HarnessPane {
                     this.drain_starts(cx);
                     match result {
                         Ok(value) => {
+                            // Started here by a person: into this window's
+                            // Agents overview.
+                            if let Some(id) = value
+                                .get("agent_session")
+                                .and_then(|s| s.get("project_id"))
+                                .and_then(|v| v.as_str())
+                            {
+                                crate::views::components::project_nav::add_started_to_view(
+                                    &this.workspace,
+                                    this.window_id,
+                                    &connection_id,
+                                    id,
+                                    cx,
+                                );
+                            }
                             // Several tasks have several branches, and a
                             // coordinator over picked tasks has none.
                             let branches = value

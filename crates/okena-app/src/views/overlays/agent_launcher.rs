@@ -704,12 +704,20 @@ impl AgentLauncher {
                     Ok(value) => {
                         // A bare agent answers `project_id`; work on a task
                         // answers its session under `agent_session`.
-                        if focus
-                            && let Some(id) = value
-                                .get("project_id")
-                                .or_else(|| value.get("agent_session").and_then(|s| s.get("project_id")))
-                                .and_then(|v| v.as_str())
-                        {
+                        let started = value
+                            .get("project_id")
+                            .or_else(|| value.get("agent_session").and_then(|s| s.get("project_id")))
+                            .and_then(|v| v.as_str());
+                        if let Some(id) = started {
+                            crate::views::components::project_nav::add_started_to_view(
+                                &workspace,
+                                window_id,
+                                &connection_id,
+                                id,
+                                cx,
+                            );
+                        }
+                        if focus && let Some(id) = started {
                             crate::views::components::project_nav::focus_started(
                                 &workspace,
                                 &focus_manager,

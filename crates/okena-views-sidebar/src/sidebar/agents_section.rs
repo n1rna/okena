@@ -17,7 +17,7 @@ use gpui_component::{h_flex, v_flex};
 use okena_ui::theme::theme;
 use okena_ui::tokens::ui_text_ms;
 
-use super::{Sidebar, SidebarList, SidebarProjectInfo};
+use super::{Sidebar, SidebarProjectInfo};
 
 use crate::agent_card::{AgentTier, CardEmphasis, CardState, card_state};
 use okena_workspace::state::agent_groups;
@@ -507,146 +507,18 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// A sub-agent as one line under its parent: state dot, ticket key,
-    /// name, state. The parent's card already says where the work is and
-    /// what it is for; a sub-agent only needs to say which one and how it is
-    /// doing. Same click, double-click rename and menu as a card.
-    /// Whether the grid is showing the Agents overview, so the list is also
-    /// where you pick which agents are in it.
-    ///
-    /// Only then: with one session focused, or a harness view over the grid,
-    /// a tick box would be choosing for a view that is not on screen.
-    pub(super) fn picks_overview(&self, cx: &App) -> bool {
-        okena_workspace::harness_state::active_harness(self.window_id, cx).is_none()
-            && self.overview_is_active(SidebarList::Agents, cx)
-    }
-
-    /// Show or hide `ids` in this window's grid. Goes through the same
-    /// per-window hidden set as a column's own hide button.
-    pub(super) fn set_overview_shown(&mut self, ids: &[String], shown: bool, cx: &mut Context<Self>) {
+    /// Add agent sessions to this window's Agents overview, or take them out.
+    pub(super) fn set_agents_in_view(&mut self, ids: &[String], shown: bool, cx: &mut Context<Self>) {
         let window_id = self.window_id;
         let workspace = self.workspace.clone();
         self.focus_manager.update(cx, |fm, cx| {
             workspace.update(cx, |ws, cx| {
                 for id in ids {
-                    if ws.is_project_hidden(window_id, id) == shown {
-                        ws.toggle_project_overview_visibility(fm, window_id, id, cx);
-                    }
+                    ws.set_agent_in_view(fm, window_id, id, shown, cx);
                 }
             });
         });
         cx.notify();
-    }
-
-    /// The tick box on an agent's card or line while the list picks the
-    /// overview: ticked means the agent has a column there.
-    fn render_overview_check(&self, row: &SessionRow, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let id = row.info.id.clone();
-        let shown = row.info.show_in_overview;
-        div()
-            .id(SharedString::from(format!("agent-overview-check-{id}")))
-            .debug_selector(|| format!("agent-overview-check-{id}"))
-            .flex_shrink_0()
-            .size(px(14.0))
-            .rounded(px(3.0))
-            .border_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .when(shown, |d| {
-                d.border_color(rgb(t.button_primary_bg))
-                    .bg(rgb(t.button_primary_bg))
-                    .child(
-                        svg()
-                            .path("icons/check.svg")
-                            .size(px(10.0))
-                            .text_color(rgb(t.button_primary_fg)),
-                    )
-            })
-            .when(!shown, |d| {
-                d.border_color(rgb(t.text_muted))
-                    .hover(|s| s.border_color(rgb(t.text_primary)))
-            })
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(if shown {
-                    "Shown in the Agents overview. Click to hide it there."
-                } else {
-                    "Hidden from the Agents overview. Click to show it there."
-                })
-                .build(window, cx)
-            })
-            // The card under it starts a drag or a rename on the same press.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                this.set_overview_shown(std::slice::from_ref(&id), !shown, cx);
-                cx.stop_propagation();
-            }))
-            .into_any_element()
-    }
-
-    /// The row above the list while it picks the overview: how many agents
-    /// are in it, and all or none of them at once.
-    fn render_overview_picker(
-        &self,
-        agents: Vec<(String, bool)>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let shown = agents.iter().filter(|(_, shown)| *shown).count();
-        let total = agents.len();
-        let ids: Vec<String> = agents.into_iter().map(|(id, _)| id).collect();
-        let button = |id: &'static str, label: &'static str, enabled: bool| {
-            div()
-                .id(id)
-                .debug_selector(|| id.to_string())
-                .flex_shrink_0()
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(3.0))
-                .text_size(ui_text_ms(cx))
-                .text_color(rgb(if enabled { t.text_secondary } else { t.text_muted }))
-                .when(!enabled, |d| d.opacity(0.5))
-                .when(enabled, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(rgb(t.bg_hover)).text_color(rgb(t.text_primary)))
-                })
-                .child(label)
-        };
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .px(px(4.0))
-            .pb(px(6.0))
-            .gap(px(4.0))
-            .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_muted))
-                    .child(format!("In overview: {shown} of {total}")),
-            )
-            .child(
-                button("agent-overview-all", "All", shown < total).when(shown < total, |d| {
-                    let ids = ids.clone();
-                    d.on_click(cx.listener(move |this, _, _window, cx| {
-                        this.set_overview_shown(&ids, true, cx);
-                    }))
-                }),
-            )
-            .child(
-                button("agent-overview-none", "None", shown > 0).when(shown > 0, |d| {
-                    let ids = ids.clone();
-                    d.on_click(cx.listener(move |this, _, _window, cx| {
-                        this.set_overview_shown(&ids, false, cx);
-                    }))
-                }),
-            )
-            .into_any_element()
     }
 
     fn render_agent_line(
@@ -675,7 +547,6 @@ impl Sidebar {
             .filter(|s| !s.trim().is_empty())
             .map(|s| format!("{title}\n{s}").into());
         let hover_fill = okena_ui::theme::with_alpha(t.bg_hover, 1.0);
-        let picking = self.picks_overview(cx);
         // The same three tiers as a card, on a line: the dot's strength, and
         // an idle line dimmed until pointed at.
         let emphasis = CardEmphasis::of_state(row.card);
@@ -697,10 +568,6 @@ impl Sidebar {
             })
             .when_some(dim, |d, dim| d.opacity(dim))
             .when(!focused, |d| d.hover(move |s| s.bg(hover_fill).opacity(1.0)))
-            .when(picking, |d| {
-                d.when(!row.info.show_in_overview, |d| d.opacity(0.6))
-                    .child(self.render_overview_check(row, cx))
-            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -960,8 +827,6 @@ impl Sidebar {
         // fill and a firmer edge; the selected one does not change.
         let hover_fill = okena_ui::theme::with_alpha(t.bg_hover, 1.0);
         let hover_border = okena_ui::theme::with_alpha(t.border_active, 0.8);
-        let picking = self.picks_overview(cx);
-
         v_flex()
             .id(SharedString::from(format!("agent-session-{id}")))
             .relative()
@@ -976,8 +841,6 @@ impl Sidebar {
             .border_1()
             .border_color(border)
             .bg(fill)
-            // Left out of the overview, it steps back in the list that picks it.
-            .when(picking && !row.info.show_in_overview, |d| d.opacity(0.6))
             // An idle agent steps back; pointing at it brings it forward.
             .when_some(dim, |d, dim| d.opacity(dim))
             .when(!focused, |d| {
@@ -1001,7 +864,6 @@ impl Sidebar {
                     .min_w_0()
                     .items_center()
                     .gap(px(6.0))
-                    .when(picking, |d| d.child(self.render_overview_check(row, cx)))
                     .child(if renaming {
                         // Renamed in place, like a project row: a session's
                         // name is the user's, and the list is where it is read.
@@ -1710,14 +1572,6 @@ impl Sidebar {
             })
             .collect();
 
-        // While the grid is the Agents overview, the list picks what is in it.
-        let overview_picks: Option<Vec<(String, bool)>> = self.picks_overview(cx).then(|| {
-            sessions
-                .iter()
-                .map(|row| (row.info.id.clone(), row.info.show_in_overview))
-                .collect()
-        });
-
         // Every machine's orchestrator on top: its session when it runs, a
         // card that starts it when it does not.
         let local = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
@@ -1873,14 +1727,10 @@ impl Sidebar {
                      in the Library, or use + above.",
                 )
         });
-        let picker = overview_picks
-            .filter(|picks| !picks.is_empty())
-            .map(|picks| self.render_overview_picker(picks, cx));
         v_flex()
             .w_full()
             .px(px(8.0))
             .pb(px(4.0))
-            .children(picker)
             .child(v_flex().w_full().gap(px(6.0)).children(top))
             .child(head)
             .children(empty)
@@ -2166,6 +2016,26 @@ impl Sidebar {
                     ),
             );
         }
+        // In this window's Agents overview or not: the overview shows only
+        // the agents added to it.
+        let in_view = self.workspace.read(cx).data().agent_in_view(self.window_id, &id);
+        let for_view = id.clone();
+        panel = panel.child(
+            okena_ui::menu::menu_item(
+                "agent-menu-view",
+                if in_view { "icons/eye-off.svg" } else { "icons/eye.svg" },
+                if in_view { "Remove from Agents view" } else { "Add to Agents view" },
+                &t,
+            )
+            .debug_selector(|| "agent-menu-view".to_string())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _window, cx| {
+                    this.agent_menu = None;
+                    this.set_agents_in_view(std::slice::from_ref(&for_view), !in_view, cx);
+                }),
+            ),
+        );
         // Out of "Needs you" without answering it, until the agent does
         // something new: only for one asking something.
         let asks = {
