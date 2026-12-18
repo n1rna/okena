@@ -15,6 +15,7 @@ const AGENTS: { key: string; label: string; value: string | undefined; accent: s
   { key: "codex", label: "Codex", value: "codex", accent: "#10A37F" },
   { key: "copilot", label: "Copilot", value: "copilot", accent: "#8B7CF6" },
   { key: "opencode", label: "OpenCode", value: "opencode", accent: "#4F8EF7" },
+  { key: "agy", label: "Antigravity", value: "agy", accent: "#5B8DEF" },
   { key: "shell", label: "Plain shell", value: "", accent: "var(--ok-text-muted)" },
 ];
 

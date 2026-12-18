@@ -45,6 +45,7 @@ fn choice_icon(choice: PaneChoice) -> &'static str {
         Some("copilot") => "icons/agent-copilot.svg",
         Some("codex") => "icons/agent-codex.svg",
         Some("opencode") => "icons/agent-opencode.svg",
+        Some("agy") => "icons/agent-agy.svg",
         Some(_) => "icons/bot.svg",
     }
 }

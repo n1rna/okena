@@ -890,7 +890,7 @@ pub fn agent_title(title: &str, fallback: &str, max: usize) -> Option<String> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let generic = ["claude", "claude code", "codex", "opencode", "gemini", "copilot"];
+    let generic = ["claude", "claude code", "codex", "opencode", "gemini", "copilot", "agy", "antigravity"];
     if is_generated_terminal_title(&text)
         || generic.contains(&text.to_lowercase().as_str())
         || text.eq_ignore_ascii_case(fallback)

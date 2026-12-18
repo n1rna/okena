@@ -16,7 +16,26 @@ use crate::shell::ShellType;
 /// Matched against the session's custom-shell command and its terminal title.
 /// Deliberately a short, explicit list: a broad pattern would sweep in ordinary
 /// shells and make the view untrustworthy.
-pub const AGENT_COMMANDS: &[&str] = &["claude", "copilot", "codex", "opencode"];
+pub const AGENT_COMMANDS: &[&str] = &["claude", "copilot", "codex", "opencode", "agy"];
+
+/// Other names an agent's process goes by, and the command it is known as.
+/// Antigravity's `agy` is a launcher that execs the `antigravity` binary, so
+/// that is the name in the pane's foreground.
+const AGENT_ALIASES: &[(&str, &str)] = &[("antigravity", "agy")];
+
+/// The agent command `name` (a [`command_name`]) is, through its aliases.
+pub fn known_agent(name: &str) -> Option<&'static str> {
+    AGENT_COMMANDS
+        .iter()
+        .copied()
+        .find(|c| *c == name)
+        .or_else(|| {
+            AGENT_ALIASES
+                .iter()
+                .find(|(alias, _)| *alias == name)
+                .map(|(_, c)| *c)
+        })
+}
 
 /// Shells a session can be left on. Launched as a session's command they are
 /// a plain shell, not an agent okena does not know.
@@ -54,11 +73,10 @@ pub fn detect_agent(shell: &ShellType, title: Option<&str>) -> Option<String> {
     // A custom shell records the command okena launched, which is the strongest
     // signal available — it is what okena itself ran, not what the process
     // later claimed via an escape sequence.
-    if let ShellType::Custom { path, .. } = shell {
-        let base = command_name(path);
-        if let Some(cmd) = AGENT_COMMANDS.iter().find(|c| base == **c) {
-            return Some((*cmd).to_string());
-        }
+    if let ShellType::Custom { path, .. } = shell
+        && let Some(cmd) = known_agent(&command_name(path))
+    {
+        return Some(cmd.to_string());
     }
     // Fall back to the OSC title, which most agents set. Weaker: a shell
     // sitting in a directory named "claude" would match, so require the title
@@ -122,10 +140,12 @@ pub fn detect_pane_agent(signals: &PaneSignals) -> Option<String> {
     if let Some(cmd) = signals.by_launch {
         return Some(cmd.to_string());
     }
-    if let Some(name) = signals.foreground.map(command_name)
-        && let Some(cmd) = AGENT_COMMANDS.iter().find(|c| name == **c)
+    if let Some(cmd) = signals
+        .foreground
+        .map(command_name)
+        .and_then(|name| known_agent(&name))
     {
-        return Some((*cmd).to_string());
+        return Some(cmd.to_string());
     }
     if !signals.has_status {
         return None;
@@ -149,6 +169,7 @@ pub fn display_name(command: &str) -> String {
         "codex" => "Codex".to_string(),
         "copilot" => "Copilot".to_string(),
         "opencode" => "OpenCode".to_string(),
+        "agy" => "Antigravity".to_string(),
         other => {
             let mut chars = other.chars();
             chars
@@ -312,5 +333,24 @@ mod tests {
         assert_eq!(display_name("opencode"), "OpenCode");
         assert_eq!(display_name("aider"), "Aider");
         assert_eq!(display_name(""), "");
+    }
+
+    #[test]
+    fn antigravity_is_known_by_its_launcher_and_its_process() {
+        use super::{PaneSignals, detect_pane_agent, known_agent};
+        assert_eq!(known_agent("agy"), Some("agy"));
+        assert_eq!(known_agent("antigravity"), Some("agy"));
+        assert_eq!(known_agent("bash"), None);
+        let shell = ShellType::Custom {
+            path: "/usr/local/bin/agy".into(),
+            args: vec![],
+        };
+        assert_eq!(detect_agent(&shell, None).as_deref(), Some("agy"));
+        let pane = PaneSignals {
+            foreground: Some("antigravity"),
+            ..Default::default()
+        };
+        assert_eq!(detect_pane_agent(&pane).as_deref(), Some("agy"));
+        assert_eq!(display_name("agy"), "Antigravity");
     }
 }

@@ -183,7 +183,7 @@ export function resumable(p: ApiProject, projects: readonly ApiProject[]): boole
   const shell: ShellType | null | undefined = p.default_shell;
   if (shell?.type !== "Custom") return false;
   const program = commandName(shell.path);
-  if (program !== "claude" && program !== "copilot" && program !== "opencode") return false;
+  if (!["claude", "copilot", "opencode", "agy"].includes(program)) return false;
   if (program === "claude" && sessionIdOf(shell.args ?? []) !== null) return true;
   if (program === "opencode" && openCodeSessionOf(shell.args ?? []) !== null) return true;
   const path = trimSlash(p.path);

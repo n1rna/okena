@@ -165,6 +165,52 @@ impl AgentHarness for OpenCodeHarness {
     }
 }
 
+/// Antigravity CLI (`agy`). Agent id `"agy"`.
+///
+/// agy has no hook okena can pass per launch; okena's status line for it
+/// (`okena agent-event agy-statusline`) reports the conversation it is on as
+/// a `SessionStart`-shaped event, once per conversation. Its ids are UUIDs.
+pub struct AgyHarness;
+
+impl AgentHarness for AgyHarness {
+    fn id(&self) -> &str {
+        "agy"
+    }
+
+    fn can_rewrite_resume_args(&self, args: &[String]) -> bool {
+        let is_id = |id: &String| okena_core::agent_session::is_uuid_like(id);
+        match args {
+            [] => true,
+            [flag] => matches!(flag.as_str(), "--continue" | "-c"),
+            [flag, id] => {
+                matches!(flag.as_str(), "--conversation" | "--resume" | "-r") && is_id(id)
+            }
+            _ => false,
+        }
+    }
+
+    fn resume_command(&self, session_id: &str, _cwd: &Path) -> Option<Vec<String>> {
+        // `agy --help` (1.5.32): `--conversation` resumes by id, which is not
+        // scoped to a directory.
+        if !okena_core::agent_session::is_uuid_like(session_id) {
+            return None;
+        }
+        Some(vec![
+            "agy".into(),
+            "--conversation".into(),
+            session_id.into(),
+        ])
+    }
+
+    fn session_from_hook(
+        &self,
+        event: &serde_json::Value,
+    ) -> Option<okena_core::agent_session::AgentSession> {
+        session_start(self.id(), event)
+            .filter(|s| okena_core::agent_session::is_uuid_like(&s.session_id))
+    }
+}
+
 /// Every agent reports a root SessionStart when starting/resuming a conversation
 /// or after /new or /clear. Only this event can switch the attachment: a late
 /// SessionEnd from the previous conversation must not switch it back. Claude
@@ -197,6 +243,7 @@ pub fn build_registry() -> AgentHarnessRegistry {
     registry.register(Arc::new(ClaudeHarness));
     registry.register(Arc::new(CodexHarness));
     registry.register(Arc::new(OpenCodeHarness));
+    registry.register(Arc::new(AgyHarness));
     registry
 }
 
@@ -342,5 +389,27 @@ mod tests {
         assert!(registry.get("codex").is_some());
         assert!(registry.get("opencode").is_some());
         assert!(registry.get("nope").is_none());
+    }
+
+    #[test]
+    fn antigravity_resumes_the_conversation_it_reported() {
+        use super::{AgentHarness, AgyHarness};
+        let id = "3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41";
+        let event = serde_json::json!({"hook_event_name": "SessionStart", "session_id": id});
+        let session = AgyHarness.session_from_hook(&event).expect("a session");
+        assert_eq!(session.session_id, id);
+        assert_eq!(
+            AgyHarness.resume_command(id, std::path::Path::new("/")),
+            Some(vec!["agy".into(), "--conversation".into(), id.into()])
+        );
+        assert!(
+            AgyHarness
+                .resume_command("not-an-id", std::path::Path::new("/"))
+                .is_none()
+        );
+        assert!(AgyHarness.can_rewrite_resume_args(&["--continue".into()]));
+        assert!(AgyHarness.can_rewrite_resume_args(&["-r".into(), id.into()]));
+        assert!(!AgyHarness.can_rewrite_resume_args(&["-i".into(), "go".into()]));
+        assert!(super::build_registry().get("agy").is_some());
     }
 }

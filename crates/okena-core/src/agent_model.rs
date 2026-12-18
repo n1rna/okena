@@ -83,7 +83,8 @@ pub fn resolve(models: &AgentModels, command: &str, picked: Option<&str>) -> Opt
 /// Whether the shared `model` name belongs to `agent`'s family.
 ///
 /// Claude's aliases and `claude-*` ids go to `claude`; OpenAI's `gpt-*`,
-/// `o<n>` and `codex-*` names to `codex`. Nothing goes to `copilot`,
+/// `o<n>` and `codex-*` names to `codex`; `gemini-*` names to `agy`
+/// (Antigravity). Nothing goes to `copilot`,
 /// `opencode` or an agent okena does not know: those take a model only from
 /// `models`, because their names for the same model differ (OpenCode names
 /// one `provider/model`, after the providers the user configured).
@@ -92,6 +93,8 @@ pub fn fits(model: &str, agent: &str) -> bool {
     match command_name(agent).as_str() {
         "claude" => is_claude(&m),
         "codex" => is_openai(&m),
+        // Antigravity runs Gemini; its picker's own names are not fixed here.
+        "agy" => m.starts_with("gemini-"),
         _ => false,
     }
 }
@@ -123,7 +126,8 @@ pub fn choices(command: &str) -> &'static [&'static str] {
 /// it gets its model through its config ([`crate::opencode::model_arg`]).
 pub fn flag(command: &str) -> Option<&'static str> {
     match command_name(command).as_str() {
-        "claude" | "codex" | "copilot" => Some("--model"),
+        // `agy --help` (1.5.32): `--model`.
+        "claude" | "codex" | "copilot" | "agy" => Some("--model"),
         _ => None,
     }
 }

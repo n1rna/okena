@@ -70,6 +70,10 @@ pub fn resume_args(command: &str, args: &[String]) -> Option<Vec<String>> {
             Some(id) => vec!["--session".to_string(), id.to_string()],
             None => vec!["--continue".to_string()],
         }),
+        // Antigravity names its own conversations; the one it reported is
+        // resumed through its harness (`--conversation <id>`). Without one,
+        // its latest conversation in this directory.
+        "agy" => Some(vec!["--continue".to_string()]),
         _ => None,
     }
 }

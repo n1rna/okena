@@ -101,13 +101,26 @@ fn dispatch(method: &str, params: &Value) -> Result<Value, Value> {
             "instructions": INSTRUCTIONS,
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+        "tools/list" => Ok(json!({ "tools": listed_tools(
+            std::env::var_os("OKENA_MCP_PANE_ONLY").is_some(),
+            std::env::var("OKENA_TERMINAL_ID").ok().as_deref(),
+        ) })),
         "tools/call" => call_tool(params),
         other => Err(rpc_error(
             METHOD_NOT_FOUND,
             format!("unknown method: {other}"),
         )),
     }
+}
+
+/// The tools this server lists. With `pane_only` (set by okena's
+/// Antigravity plugin, which loads in every agy session) none outside an okena
+/// pane, where every one of them would only fail.
+fn listed_tools(pane_only: bool, terminal_id: Option<&str>) -> Value {
+    if pane_only && terminal_id.is_none_or(|id| id.trim().is_empty()) {
+        return json!([]);
+    }
+    tool_definitions()
 }
 
 fn tool_definitions() -> Value {
@@ -3311,6 +3324,20 @@ mod tests {
     fn unknown_method_is_a_protocol_error() {
         let e = dispatch("nope", &json!({})).expect_err("must reject");
         assert_eq!(e["code"], METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn outside_a_pane_the_plugins_server_lists_nothing() {
+        use super::listed_tools;
+        assert_eq!(listed_tools(true, None), json!([]));
+        assert_eq!(listed_tools(true, Some("")), json!([]));
+        assert!(
+            !listed_tools(true, Some("t1"))
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!listed_tools(false, None).as_array().unwrap().is_empty());
     }
 
     #[test]

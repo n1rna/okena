@@ -21,6 +21,9 @@ pub fn run(signal: &str, payload: Option<&str>) -> i32 {
     if signal == "statusline" {
         return status_line();
     }
+    if signal == "agy-statusline" {
+        return agy_status_line();
+    }
     if signal == "usage" {
         return usage(payload);
     }
@@ -66,6 +69,195 @@ fn status_line() -> i32 {
         eprintln!("okena agent-event: {e}");
     }
     0
+}
+
+/// What okena last heard from an Antigravity pane's status line, kept between
+/// runs so only a change is reported: agy runs its status line on every
+/// state change, up to three times a second.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct AgyLast {
+    event: Option<AgentHookEvent>,
+    conversation: Option<String>,
+    cost: Option<f64>,
+}
+
+/// One report an Antigravity status line input calls for.
+#[derive(Clone, Debug, PartialEq)]
+enum AgyReport {
+    Event(AgentHookEvent),
+    /// The conversation the pane is on, as a `SessionStart`.
+    Session {
+        id: String,
+        transcript: Option<String>,
+    },
+    Usage {
+        cost: f64,
+        transcript: Option<String>,
+    },
+}
+
+/// What agy's status line input says the agent is doing.
+///
+/// Waiting on you wins: a tool to approve, a question, a sign-in. Then its
+/// `agent_state`: `working` / `reviewing` / `initializing` a turn, `tool_use`
+/// a tool, `idle` / `error` back at its prompt. Fields per
+/// <https://antigravity.google/docs/cli/statusline/>.
+fn agy_event(input: &Value) -> Option<AgentHookEvent> {
+    let waits = input
+        .get("tool_confirmation_pending")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || input
+            .get("pending_input_count")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0);
+    let state = input.get("agent_state").and_then(Value::as_str);
+    if waits || state == Some("authenticating") {
+        return Some(AgentHookEvent::NeedsInput);
+    }
+    match state? {
+        "working" | "reviewing" | "initializing" => Some(AgentHookEvent::TurnStarted),
+        "tool_use" => Some(AgentHookEvent::ToolActivity),
+        "idle" | "error" => Some(AgentHookEvent::TurnEnded),
+        _ => None,
+    }
+}
+
+/// The reports an Antigravity status line input makes after `last`, and
+/// what to remember for the next one.
+///
+/// An idle agent that has not done anything yet ends no turn: agy starts at
+/// its prompt, and a turn that never began must not read as one that finished.
+fn agy_reports(last: &AgyLast, input: &Value) -> (AgyLast, Vec<AgyReport>) {
+    let mut next = last.clone();
+    let mut reports = Vec::new();
+    let transcript = input
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    if let Some(event) = agy_event(input)
+        && last.event != Some(event)
+    {
+        let first_idle = event == AgentHookEvent::TurnEnded && last.event.is_none();
+        if !first_idle {
+            reports.push(AgyReport::Event(event));
+        }
+        next.event = Some(event);
+    }
+    let conversation = input
+        .get("conversation_id")
+        .or_else(|| input.get("session_id"))
+        .and_then(Value::as_str)
+        .filter(|id| okena_core::agent_session::is_uuid_like(id));
+    if let Some(id) = conversation
+        && last.conversation.as_deref() != Some(id)
+    {
+        reports.push(AgyReport::Session {
+            id: id.to_string(),
+            transcript: transcript.clone(),
+        });
+        next.conversation = Some(id.to_string());
+    }
+    if let Some(cost) = input
+        .pointer("/cost/total_usd")
+        .and_then(Value::as_f64)
+        .filter(|c| c.is_finite() && *c >= 0.0)
+        && last.cost != Some(cost)
+    {
+        reports.push(AgyReport::Usage { cost, transcript });
+        next.cost = Some(cost);
+    }
+    (next, reports)
+}
+
+/// Where what an Antigravity pane last reported is kept.
+fn agy_last_file(terminal_id: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("okena-agy-{terminal_id}.json"))
+}
+
+/// Antigravity's status line, as okena sets it for the agents it launches
+/// (`--settings`, for that session only). agy hands it the conversation, what
+/// the agent is doing and its cost on every change; okena passes on what
+/// changed. Setting one replaces the user's own, so theirs is run first and
+/// its output shown; agy's built-in one stays (`stack_with_default`).
+fn agy_status_line() -> i32 {
+    let Some(stdin) = read_stdin() else {
+        return 0;
+    };
+    let user_settings = dirs::home_dir().map(|home| {
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json")
+    });
+    if let Some(command) = own_status_line(user_settings.as_slice()) {
+        run_status_line(&command, &stdin);
+    }
+    let Ok(terminal_id) = std::env::var("OKENA_TERMINAL_ID") else {
+        return 0;
+    };
+    if !okena_core::agent_session::is_uuid_like(&terminal_id) {
+        return 0;
+    }
+    let input: Value = serde_json::from_str(&stdin).unwrap_or(Value::Null);
+    let file = agy_last_file(&terminal_id);
+    let last: AgyLast = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let (next, reports) = agy_reports(&last, &input);
+    if reports.is_empty() {
+        return 0;
+    }
+    let mut sent = last;
+    for report in reports {
+        let result = match &report {
+            AgyReport::Event(event) => post(&terminal_id, *event, None),
+            AgyReport::Session { id, transcript } => post_body(&serde_json::json!({
+                "action": "report_agent_session",
+                "terminal_id": terminal_id,
+                "agent": "agy",
+                "event": {
+                    "hook_event_name": "SessionStart",
+                    "session_id": id,
+                    "transcript_path": transcript,
+                },
+            })),
+            AgyReport::Usage { cost, transcript } => {
+                let mut body = serde_json::json!({
+                    "action": "agent_usage_report",
+                    "terminal_id": terminal_id,
+                    "cost_usd": cost,
+                });
+                if let Some(t) = transcript {
+                    body["transcript_path"] = t.clone().into();
+                }
+                post_body(&body)
+            }
+        };
+        match result {
+            // Remember only what got through, so a failed report is retried.
+            Ok(()) => match report {
+                AgyReport::Event(event) => sent.event = Some(event),
+                AgyReport::Session { id, .. } => sent.conversation = Some(id),
+                AgyReport::Usage { cost, .. } => sent.cost = Some(cost),
+            },
+            Err(e) => eprintln!("okena agent-event: {e}"),
+        }
+    }
+    // An event left unreported for being the first idle is still the state.
+    if sent.event.is_none() {
+        sent.event = next.event;
+    }
+    if let Ok(text) = serde_json::to_string(&sent) {
+        let _ = std::fs::write(&file, text);
+    }
+    0
+}
+
+fn post_body(body: &Value) -> Result<(), String> {
+    let token = super::ensure_token()?;
+    super::api_action(&token, &body.to_string()).map(|_| ())
 }
 
 /// `usage <json>`: a session's running cost, from an agent that reports it
@@ -153,7 +345,8 @@ fn own_status_line(files: &[std::path::PathBuf]) -> Option<String> {
         let line = settings.get("statusLine")?;
         let command = line.get("command").and_then(Value::as_str)?;
         (line.get("type").and_then(Value::as_str) == Some("command")
-            && !command.contains("agent-event statusline"))
+            && !command.contains("agent-event statusline")
+            && !command.contains("agent-event agy-statusline"))
         .then(|| command.to_string())
     })
 }
@@ -677,5 +870,68 @@ mod tests {
     #[test]
     fn an_unknown_signal_says_nothing() {
         assert_eq!(interpret("compacting", None, None), None);
+    }
+
+    #[test]
+    fn antigravitys_status_line_reports_what_changed() {
+        use super::{AgyLast, AgyReport, agy_reports};
+        use okena_core::agent_activity::AgentHookEvent::*;
+        let id = "3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41";
+        let input = |v: serde_json::Value| v;
+
+        // At its prompt before anything ran: no turn ended, the conversation
+        // is not known yet.
+        let (last, reports) = agy_reports(
+            &AgyLast::default(),
+            &input(serde_json::json!({"agent_state": "idle", "conversation_id": ""})),
+        );
+        assert!(reports.is_empty());
+        assert_eq!(last.event, Some(TurnEnded));
+
+        // A turn starts on a conversation.
+        let working = serde_json::json!({
+            "agent_state": "working", "conversation_id": id,
+            "transcript_path": "/t.jsonl", "cost": {"total_usd": 0.5},
+        });
+        let (last, reports) = agy_reports(&AgyLast::default(), &working);
+        assert_eq!(
+            reports,
+            vec![
+                AgyReport::Event(TurnStarted),
+                AgyReport::Session {
+                    id: id.into(),
+                    transcript: Some("/t.jsonl".into())
+                },
+                AgyReport::Usage {
+                    cost: 0.5,
+                    transcript: Some("/t.jsonl".into())
+                },
+            ]
+        );
+        // The same again says nothing.
+        let (_, again) = agy_reports(&last, &working);
+        assert!(again.is_empty());
+
+        // A tool to approve needs you, whatever the state says.
+        let mut asks = working.clone();
+        asks["tool_confirmation_pending"] = true.into();
+        assert_eq!(
+            agy_reports(&last, &asks).1,
+            vec![AgyReport::Event(NeedsInput)]
+        );
+        // Back at its prompt after working: the turn ended.
+        let mut idle = working.clone();
+        idle["agent_state"] = "idle".into();
+        assert_eq!(
+            agy_reports(&last, &idle).1,
+            vec![AgyReport::Event(TurnEnded)]
+        );
+        // A tool running.
+        let mut tool = working;
+        tool["agent_state"] = "tool_use".into();
+        assert_eq!(
+            agy_reports(&last, &tool).1,
+            vec![AgyReport::Event(ToolActivity)]
+        );
     }
 }

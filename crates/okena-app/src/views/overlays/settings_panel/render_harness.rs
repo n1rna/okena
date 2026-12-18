@@ -10,7 +10,7 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
 use okena_workspace::settings::{
-    ClaudePermissionMode, CodexApprovals, CopilotMode, CopilotToolPermissions,
+    AgyMode, ClaudePermissionMode, CodexApprovals, CopilotMode, CopilotToolPermissions,
 };
 
 use super::SettingsPanel;
@@ -310,6 +310,40 @@ impl SettingsPanel {
                         "Extra arguments",
                         EXTRA_ARGS_DESC,
                         &self.harness_opencode_extra_args_input,
+                        &t,
+                        true,
+                        cx,
+                    )),
+            )
+            .child(section_header("Antigravity", &t, cx))
+            .child(
+                section_container(&t)
+                    .child(choice_row(
+                        "harness-agy-mode",
+                        "Mode",
+                        "--mode. Not set lets agy choose: auto where it can sandbox \
+                         commands, else asking before edits and commands.",
+                        agents.agy.mode,
+                        AgyMode::ALL,
+                        AgyMode::cli_value,
+                        SettingsState::set_agy_mode,
+                        false,
+                        &t,
+                        cx,
+                    ))
+                    .child(self.render_toggle(
+                        "harness-agy-skip-permissions",
+                        "Approve every tool call (--dangerously-skip-permissions)",
+                        agents.agy.skip_permissions,
+                        false,
+                        |state, val, cx| state.set_agy_skip_permissions(val, cx),
+                        cx,
+                    ))
+                    .child(hook_input_row(
+                        "harness-agy-extra-args",
+                        "Extra arguments",
+                        EXTRA_ARGS_DESC,
+                        &self.harness_agy_extra_args_input,
                         &t,
                         true,
                         cx,

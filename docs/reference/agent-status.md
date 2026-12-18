@@ -14,7 +14,8 @@ identity used for resume.
 Claude Code ships a [bundled plugin](#claude-code-integration). Codex has a
 [SessionStart hook](../../integrations/codex/README.md) and an exact-ID resume
 adapter. OpenCode gets a [generated plugin](#opencode-integration) on every
-launch okena makes. The native `okena agent report <agent>` transport captures conversation
+launch okena makes. Antigravity (`agy`) reports through a [status
+line](#antigravity-integration) set for each launch okena makes. The native `okena agent report <agent>` transport captures conversation
 identity on Windows, macOS and Linux; it does not depend on a Unix slave PTY.
 
 > The bundled **status** script still requires a POSIX shell and a writable
@@ -725,6 +726,60 @@ bills through whichever provider it is configured with), skills and subagents
 loaded into the session (their paths go in the brief, as for Codex), and the
 OSC 9001 identity route for an `opencode` started by hand.
 
+## Antigravity integration
+
+Antigravity's CLI (`agy`) has no hook okena can pass per launch: its hooks
+and MCP servers come only from files (`~/.gemini/config/`, the workspace's
+`.agents/`) or from plugins. What it does take per launch is `--settings`, and
+its settings include a status line command, which agy runs on every change of
+the agent's state (at most every 300 ms) with a JSON description of the
+session on stdin
+([docs](https://antigravity.google/docs/cli/statusline/)).
+
+On every agy launch okena makes (and every restart) with **Settings →
+Harness → Give launched agents okena's MCP server** on, okena:
+
+- writes `agent-agy-settings.json` into the profile directory, a status line
+  of `okena agent-event agy-statusline` with `stack_with_default`, and passes
+  it as `--settings <path>`. It applies to that session only and is never
+  saved into the user's settings;
+- installs okena's agy plugin, `~/.gemini/config/plugins/okena/`
+  (`plugin.json`, and `mcp_config.json` with okena's MCP server), rewriting a
+  file only when it says something else, such as the path of a new `okena`
+  binary. agy has no other way to be handed an MCP server for one launch. The
+  plugin loads in every agy session, also ones okena did not start; there its
+  server (`okena mcp` with `OKENA_MCP_PANE_ONLY=1`) lists no tools, since
+  without `OKENA_TERMINAL_ID` every one of them would fail. `agy plugin
+  uninstall okena` removes it; the next agy launch from okena puts it back.
+
+`agy-statusline` runs the user's own status line first, if
+`~/.gemini/antigravity-cli/settings.json` sets one, and prints what it prints:
+okena's replaces it for the session. agy's own stays shown
+(`stack_with_default`). Then it reports what changed since its last run, kept
+per pane in the temp directory:
+
+| Status line input | Signal | State |
+|-------------------|--------|-------|
+| `tool_confirmation_pending`, `pending_input_count` > 0, `agent_state` `authenticating` | `needs-input` | needs input |
+| `agent_state` `working`, `reviewing`, `initializing` | `turn-started` | working |
+| `agent_state` `tool_use` | `tool` | working |
+| `agent_state` `idle`, `error` (after one of the above) | `turn-ended` | waiting |
+| `cost.total_usd` | `agent_usage_report` | the session's cost |
+
+A new `conversation_id` is reported as a `SessionStart`-shaped event for the
+`agy` harness, which resumes it with `agy --conversation <id>`. Without that
+report (injection off), a restart runs `agy --continue`, the latest
+conversation in the directory.
+
+A launch's brief goes in `-i` (`--prompt-interactive`); a model chosen for the
+launch in `--model`. Okena recognizes agy by its launcher (`agy`) and by its
+process (`antigravity`).
+
+Not supported for agy: the usage bars and the AI account proxy, token counts
+(only the cost is reported), skills and subagents loaded into the session
+(their paths go in the brief), and the OSC 9001 identity route for an `agy`
+started by hand.
+
 ### Native conversation capture and other agents
 
 Install the [Codex hook](../../integrations/codex/README.md) or update the
@@ -743,7 +798,8 @@ replace the current attachment. Codex may deliver a new conversation's start
 only with its first prompt. Use `codex --no-daemon` with these hooks: a shared
 Codex server can otherwise run hooks with another client's pane environment.
 Automatic Codex recovery uses `codex resume --no-daemon <uuid>`. Claude uses
-`claude --resume <uuid>`, OpenCode `opencode --session <ses_id>`. A direct program with no arguments or a recognized
+`claude --resume <uuid>`, OpenCode `opencode --session <ses_id>`, Antigravity
+`agy --conversation <uuid>`. A direct program with no arguments or a recognized
 bare resume selector uses the latest reported ID. Direct programs with other
 options or prompts, and arbitrary wrapper scripts, keep their configured
 launch: recovery must not discard sandbox, permission, model or plugin flags.

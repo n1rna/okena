@@ -280,6 +280,98 @@ fn opencode_injection_in(root: &Path, exe: &str) -> Vec<String> {
     }
 }
 
+/// The settings okena layers over Antigravity's for one launch
+/// (`--settings`, never saved): a status line, which agy hands the
+/// conversation id, what the agent is doing, whether it waits on you, and the
+/// cost, on every change. `stack_with_default` keeps agy's own status line
+/// shown above whatever `okena agent-event agy-statusline` prints.
+fn agy_settings(exe: &str) -> serde_json::Value {
+    json!({
+        "statusLine": {
+            "type": "command",
+            "command": format!("{} agent-event agy-statusline", shell_quote(exe)),
+            "stack_with_default": true,
+        },
+    })
+}
+
+/// Where Antigravity looks for plugins installed for every workspace.
+fn agy_plugins_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".gemini").join("config").join("plugins"))
+}
+
+/// The files of okena's Antigravity plugin: its manifest, and okena's MCP
+/// server. agy has no flag or variable for an MCP server, so a plugin is how
+/// it gets one. It loads in every agy session, also outside okena, where
+/// `OKENA_MCP_PANE_ONLY` makes the server list no tools.
+fn agy_plugin_files(exe: &str) -> [(&'static str, serde_json::Value); 2] {
+    [
+        (
+            "plugin.json",
+            json!({
+                "name": "okena",
+                "displayName": "Okena",
+                "description": "Okena's tools for agents it runs: name and report on the session, \
+                                ask about its task, work with the sessions it started.",
+                "version": "1.0.0",
+            }),
+        ),
+        (
+            "mcp_config.json",
+            json!({
+                "mcpServers": {
+                    "okena": {
+                        "command": exe,
+                        "args": ["mcp"],
+                        "env": { "OKENA_MCP_PANE_ONLY": "1" },
+                    }
+                }
+            }),
+        ),
+    ]
+}
+
+/// Write okena's Antigravity plugin under `plugins_dir`, leaving files that
+/// already say the same alone. A plugin placed there is enabled as found
+/// (checked with `agy plugin list` on 1.5.32). Returns whether it is in place.
+fn install_agy_plugin(plugins_dir: &Path, exe: &str) -> bool {
+    let dir = plugins_dir.join("okena");
+    let result = std::fs::create_dir_all(&dir).and_then(|()| {
+        for (name, body) in agy_plugin_files(exe) {
+            let text = serde_json::to_string_pretty(&body).map_err(std::io::Error::other)?;
+            let path = dir.join(name);
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+                std::fs::write(&path, text)?;
+            }
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("[tasks] could not install okena's Antigravity plugin: {e}");
+            false
+        }
+    }
+}
+
+/// Antigravity's injection: okena's plugin for the MCP server, and the
+/// session's `--settings` for the status line. Only the plugin depends on
+/// the home directory; the status still reports without it.
+fn agy_injection(exe: &Path) -> Vec<String> {
+    let exe = exe.to_string_lossy();
+    if let Some(plugins) = agy_plugins_dir() {
+        install_agy_plugin(&plugins, &exe);
+    }
+    match write_profile_file(AGY_SETTINGS_FILE, &agy_settings(&exe)) {
+        Some(path) => vec!["--settings".into(), path.to_string_lossy().into_owned()],
+        None => Vec::new(),
+    }
+}
+
+/// The per-launch settings file okena hands Antigravity, under the profile.
+const AGY_SETTINGS_FILE: &str = "agent-agy-settings.json";
+
 /// Extra arguments that wire okena into `agent`: its MCP server and its status
 /// hooks.
 ///
@@ -300,6 +392,9 @@ pub(super) fn injection_args(agent: &str, settings: &AppSettings) -> Vec<String>
     // `agent_mcp_args` to override.
     if agent == "opencode" {
         return opencode_injection(&exe);
+    }
+    if agent == "agy" {
+        return agy_injection(&exe);
     }
     let mut args = mcp_args(&agent, &exe, settings);
     args.extend(status_args(&agent, &exe));
@@ -325,6 +420,8 @@ fn cli_exe(exe: std::path::PathBuf) -> std::path::PathBuf {
 pub fn args_have_mcp(args: &[String]) -> bool {
     args.iter().any(|a| {
         a.ends_with("agent-mcp.json")
+            // Antigravity's server is in okena's plugin, installed with these.
+            || a.ends_with(AGY_SETTINGS_FILE)
             || a.starts_with("mcp_servers.okena.")
             || okena_core::env_arg::parse(a).is_some_and(|(name, value)| {
                 name == okena_core::opencode::CONFIG_FILE_VAR
@@ -385,6 +482,57 @@ mod tests {
         // than launching it without okena's tools.
         assert!(default_mcp_args("some-new-agent").is_none());
         assert!(default_mcp_args("").is_none());
+    }
+
+    #[test]
+    fn antigravity_gets_okenas_server_from_a_plugin_and_status_from_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::install_agy_plugin(dir.path(), "/opt/okena/okena"));
+        let plugin = dir.path().join("okena");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(plugin.join("plugin.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["name"], "okena");
+        let mcp: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(plugin.join("mcp_config.json")).unwrap())
+                .unwrap();
+        assert_eq!(mcp["mcpServers"]["okena"]["command"], "/opt/okena/okena");
+        assert_eq!(mcp["mcpServers"]["okena"]["args"][0], "mcp");
+        assert_eq!(
+            mcp["mcpServers"]["okena"]["env"]["OKENA_MCP_PANE_ONLY"],
+            "1"
+        );
+        // Unchanged files are not rewritten; a new binary path is.
+        let before = std::fs::metadata(plugin.join("mcp_config.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(super::install_agy_plugin(dir.path(), "/opt/okena/okena"));
+        let after = std::fs::metadata(plugin.join("mcp_config.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after);
+        assert!(super::install_agy_plugin(dir.path(), "/new/okena"));
+        assert!(
+            std::fs::read_to_string(plugin.join("mcp_config.json"))
+                .unwrap()
+                .contains("/new/okena")
+        );
+
+        let settings = super::agy_settings("/opt/okena/okena");
+        assert_eq!(settings["statusLine"]["type"], "command");
+        assert!(
+            settings["statusLine"]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("agent-event agy-statusline")
+        );
+        assert_eq!(settings["statusLine"]["stack_with_default"], true);
+        assert!(args_have_mcp(&[
+            "--settings".into(),
+            "/p/agent-agy-settings.json".into()
+        ]));
     }
 
     #[test]

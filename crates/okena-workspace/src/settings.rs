@@ -191,6 +191,8 @@ pub struct AgentOptions {
     pub codex: CodexOptions,
     #[serde(default, skip_serializing_if = "OpenCodeOptions::is_unset")]
     pub opencode: OpenCodeOptions,
+    #[serde(default, skip_serializing_if = "AgyOptions::is_unset")]
+    pub agy: AgyOptions,
 }
 
 impl AgentOptions {
@@ -199,6 +201,7 @@ impl AgentOptions {
             && self.copilot.is_unset()
             && self.codex.is_unset()
             && self.opencode.is_unset()
+            && self.agy.is_unset()
     }
 }
 
@@ -323,6 +326,60 @@ pub struct CopilotOptions {
 }
 
 impl CopilotOptions {
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Antigravity's `--mode` values (`agy --help`, 1.5.32). Unset, agy picks
+/// its own: `auto` where the machine can sandbox it, else asking first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgyMode {
+    /// Asks before every file edit and command.
+    Default,
+    /// Edits in the workspace without asking; asks before commands.
+    AcceptEdits,
+    /// Edits and runs sandboxed commands without asking; asks for risky ones.
+    /// Needs the terminal sandbox and a personal account.
+    Auto,
+    /// Plans first, for your approval, before writing code.
+    Plan,
+}
+
+impl AgyMode {
+    pub const ALL: &[AgyMode] = &[
+        AgyMode::Default,
+        AgyMode::AcceptEdits,
+        AgyMode::Auto,
+        AgyMode::Plan,
+    ];
+
+    /// The value `--mode` takes.
+    pub fn cli_value(self) -> &'static str {
+        match self {
+            AgyMode::Default => "default",
+            AgyMode::AcceptEdits => "accept-edits",
+            AgyMode::Auto => "auto",
+            AgyMode::Plan => "plan",
+        }
+    }
+}
+
+/// Antigravity CLI (`agy`) launch options.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyOptions {
+    /// `--mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AgyMode>,
+    /// `--dangerously-skip-permissions`: approves every tool call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_permissions: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+}
+
+impl AgyOptions {
     pub fn is_unset(&self) -> bool {
         *self == Self::default()
     }

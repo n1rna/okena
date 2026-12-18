@@ -702,6 +702,11 @@ pub(super) fn prompt_args(command: &str, prompt: &str) -> Vec<String> {
         // OpenCode's positional argument is the directory to start in; its
         // TUI submits `--prompt` on start and stays interactive.
         "opencode" => vec!["--prompt".into(), prompt.into()],
+        // Antigravity's `-p`/`--prompt` print and exit; `-i` runs the prompt
+        // and stays interactive (`agy --help`, 1.5.32). It parses flags Go's
+        // way, stopping at the first positional, so this goes last like the
+        // positional prompt does.
+        "agy" => vec!["-i".into(), prompt.into()],
         // `claude` and, by convention, anything else: a positional prompt.
         _ => vec![prompt.into()],
     }

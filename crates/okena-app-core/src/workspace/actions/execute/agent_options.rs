@@ -75,6 +75,17 @@ pub(super) fn option_args(
             &o.extra_args
         }
         "opencode" => return opencode_args(settings, model),
+        "agy" => {
+            let o = &agents.agy;
+            if let Some(mode) = o.mode {
+                args.push("--mode".into());
+                args.push(mode.cli_value().into());
+            }
+            if o.skip_permissions {
+                args.push("--dangerously-skip-permissions".into());
+            }
+            &o.extra_args
+        }
         _ => return Vec::new(),
     };
     if let (Some(model), Some(flag)) = (
