@@ -4,6 +4,7 @@
 
 use crate::views::agent_session::AgentSessionInfo;
 use crate::workspace::state::Workspace;
+use crate::workspace::state::agent_links::session_repos;
 use okena_app_core::workspace::actions::execute::spec_link_of;
 use okena_core::agent_activity::AgentActivity;
 use okena_core::agent_studio::{Urgency, pr_state};
@@ -11,7 +12,6 @@ use okena_core::api::PrState;
 use okena_core::fleet::{Activity, FleetInput, FleetRun, FleetSession, FleetTicket, ProjectRef};
 use okena_core::project_run::ProjectRun;
 use okena_core::tasks::{GroupAxis, Task};
-use crate::workspace::state::agent_links::session_repos;
 use okena_terminal::TerminalsRegistry;
 use okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
 use std::collections::HashMap;
@@ -37,7 +37,9 @@ pub(super) struct Collected {
 
 /// The machine a client project id lives on.
 pub(super) fn machine_of(connection_id: Option<&str>) -> String {
-    connection_id.unwrap_or(LOCAL_DAEMON_CONNECTION_ID).to_string()
+    connection_id
+        .unwrap_or(LOCAL_DAEMON_CONNECTION_ID)
+        .to_string()
 }
 
 fn now_ms() -> u64 {
@@ -54,7 +56,9 @@ fn now_ms() -> u64 {
 /// An agent at its prompt with a PR open or a loop carrying it is waiting on
 /// the world, not idle.
 pub(super) fn activity(info: &AgentSessionInfo, idle_ms: u64) -> Activity {
-    let live = info.running.then(|| info.live.unwrap_or(AgentActivity::Working));
+    let live = info
+        .running
+        .then(|| info.live.unwrap_or(AgentActivity::Working));
     match live {
         Some(AgentActivity::NeedsInput | AgentActivity::Blocked | AgentActivity::Unknown) => {
             Activity::NeedsYou(Urgency::Blocking)
@@ -74,7 +78,11 @@ pub(super) fn activity(info: &AgentSessionInfo, idle_ms: u64) -> Activity {
 }
 
 /// The fleet's input for the active space.
-pub(super) fn collect(ws: &Workspace, terminals: &TerminalsRegistry, fetched: &Fetched) -> Collected {
+pub(super) fn collect(
+    ws: &Workspace,
+    terminals: &TerminalsRegistry,
+    fetched: &Fetched,
+) -> Collected {
     let space = ws.active_space().to_string();
     let projects = ws.projects();
     let now = now_ms();
@@ -180,7 +188,10 @@ pub(super) fn ticket_asks(ws: &Workspace) -> HashMap<(String, String), Vec<Strin
         }
         for t in p.linked_tasks() {
             let ids = asks
-                .entry((machine_of(p.connection_id.as_deref()), t.id.provider.clone()))
+                .entry((
+                    machine_of(p.connection_id.as_deref()),
+                    t.id.provider.clone(),
+                ))
                 .or_default();
             if !ids.contains(&t.id.external_id) {
                 ids.push(t.id.external_id.clone());
@@ -295,9 +306,15 @@ mod tests {
         assert_eq!(activity(&info(true, Some(Working)), 0), Activity::Working);
         // A running agent from a daemon that does not describe it is working.
         assert_eq!(activity(&info(true, None), 0), Activity::Working);
-        assert_eq!(activity(&info(true, Some(Waiting)), 7), Activity::Idle { idle_ms: 7 });
+        assert_eq!(
+            activity(&info(true, Some(Waiting)), 7),
+            Activity::Idle { idle_ms: 7 }
+        );
         // Nothing running in it: idle, whatever the daemon last said.
-        assert_eq!(activity(&info(false, Some(NeedsInput)), 7), Activity::Idle { idle_ms: 7 });
+        assert_eq!(
+            activity(&info(false, Some(NeedsInput)), 7),
+            Activity::Idle { idle_ms: 7 }
+        );
     }
 
     #[test]
@@ -314,19 +331,37 @@ mod tests {
         child.started_by = Some("s1".into());
         let mut elsewhere = session("s3", "r1", "NAN-3");
         elsewhere.space_id = "client-a".into();
-        let ws = workspace(vec![repo("r1", "okena"), session("s1", "r1", "NAN-1"), child, elsewhere]);
+        let ws = workspace(vec![
+            repo("r1", "okena"),
+            session("s1", "r1", "NAN-1"),
+            child,
+            elsewhere,
+        ]);
         let terminals = okena_terminal::TerminalsRegistry::default();
 
         // Before the tickets are read, a ticket places its session.
         let collected = collect(&ws, &terminals, &Fetched::default());
-        let ids: Vec<_> = collected.input.sessions.iter().map(|s| s.id.as_str()).collect();
+        let ids: Vec<_> = collected
+            .input
+            .sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
         assert_eq!(ids, ["s1", "s2"], "only the active space's sessions");
         assert_eq!(collected.input.sessions[0].repo.as_deref(), Some("okena"));
         assert_eq!(collected.repos.get("okena").map(String::as_str), Some("r1"));
         let graph = assemble(&collected.input);
         assert_eq!(graph.topics.len(), 1);
-        assert_eq!(graph.topics[0].key, TopicKey::Ticket { key: "NAN-1".into() });
-        assert_eq!(graph.topics[0].rows[1].depth, 1, "the session s1 started is its child");
+        assert_eq!(
+            graph.topics[0].key,
+            TopicKey::Ticket {
+                key: "NAN-1".into()
+            }
+        );
+        assert_eq!(
+            graph.topics[0].rows[1].depth, 1,
+            "the session s1 started is its child"
+        );
         // Nothing runs in them in this client: idle, never active, so quiet.
         assert_eq!(graph.topics[0].heat, Heat::Quiet);
 
@@ -338,7 +373,10 @@ mod tests {
         let graph = assemble(&collect(&ws, &terminals, &fetched).input);
         assert_eq!(
             graph.topics[0].key,
-            TopicKey::Project { provider: "linear".into(), group: "p1".into() }
+            TopicKey::Project {
+                provider: "linear".into(),
+                group: "p1".into()
+            }
         );
         assert_eq!(graph.topics[0].title, "Team automations");
     }
@@ -355,12 +393,24 @@ mod tests {
             ],
         }))
         .unwrap();
-        let fetched = Fetched { runs: vec![("devbox".into(), run)], tasks: HashMap::new() };
+        let fetched = Fetched {
+            runs: vec![("devbox".into(), run)],
+            tasks: HashMap::new(),
+        };
         let collected = collect(&ws, &okena_terminal::TerminalsRegistry::default(), &fetched);
-        assert_eq!(collected.run_machines.get("p9").map(String::as_str), Some("devbox"));
+        assert_eq!(
+            collected.run_machines.get("p9").map(String::as_str),
+            Some("devbox")
+        );
         let graph = assemble(&collected.input);
         let topic = &graph.topics[0];
-        assert_eq!(topic.key, TopicKey::Project { provider: "linear".into(), group: "p9".into() });
+        assert_eq!(
+            topic.key,
+            TopicKey::Project {
+                provider: "linear".into(),
+                group: "p9".into()
+            }
+        );
         assert_eq!(topic.title, "Fleet");
         assert_eq!(topic.progress, Some((1, 2)));
     }
@@ -369,7 +419,11 @@ mod tests {
     fn tickets_are_asked_of_the_machine_their_session_runs_on() {
         let mut remote = session("remote:dev:s2", "r1", "NAN-2");
         remote.connection_id = Some("dev".into());
-        let ws = workspace(vec![repo("r1", "okena"), session("s1", "r1", "NAN-1"), remote]);
+        let ws = workspace(vec![
+            repo("r1", "okena"),
+            session("s1", "r1", "NAN-1"),
+            remote,
+        ]);
         let asks = ticket_asks(&ws);
         assert_eq!(
             asks.get(&(LOCAL_DAEMON_CONNECTION_ID.to_string(), "linear".to_string())),

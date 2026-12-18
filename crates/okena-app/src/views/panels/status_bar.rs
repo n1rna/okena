@@ -1554,6 +1554,48 @@ fn shows_grid_controls(harness_view: bool, fullscreen: bool, focused: bool) -> b
     !harness_view && !fullscreen && !focused
 }
 
+impl StatusBar {
+    /// **← Fleet** (or whichever harness view sent you): shown while you are
+    /// on the session that view sent you to, and gone once you move on.
+    fn render_return_chip(
+        &self,
+        t: &okena_core::theme::ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use okena_workspace::harness_state;
+        let back = harness_state::return_to(self.window_id, cx)?;
+        let here = harness_state::active_harness(self.window_id, cx).is_none()
+            && self.focus_manager.read(cx).focused_project_id() == Some(&back.project_id);
+        if !here {
+            return None;
+        }
+        let broker = self.request_broker.clone();
+        let section = back.section;
+        Some(
+            div()
+                .id("status-return")
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(rgb(t.border))
+                .hover(|s| s.bg(rgb(t.bg_hover)))
+                .text_color(rgb(t.text_primary))
+                .child(format!("← {}", section.label()))
+                .on_click(move |_, _, cx| {
+                    broker.update(cx, |b, cx| {
+                        b.push_workbench_request(
+                            okena_workspace::requests::WorkbenchRequest::OpenHarnessView(section),
+                            cx,
+                        );
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         okena_core::render_probe::chrome_render(okena_core::render_probe::ChromeView::StatusBar);
@@ -1675,6 +1717,11 @@ impl Render for StatusBar {
                                 }),
                         )
                     });
+
+                // The way back to the harness view that sent you here.
+                if let Some(chip) = self.render_return_chip(&t, cx) {
+                    left = left.child(chip);
+                }
 
                 // The CPU / MEM readout is optional; the remote popover still
                 // reports per-host load when it is hidden.

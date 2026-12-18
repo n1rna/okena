@@ -964,6 +964,21 @@ impl AgentStudio {
         }
     }
 
+    /// What Close says: where closing goes. Back to the harness view the
+    /// studio was opened from while that view is under it, else just Close.
+    fn close_label(&self, cx: &App) -> String {
+        let window = self.ctx.window_id;
+        match okena_workspace::harness_state::return_to(window, cx) {
+            Some(back)
+                if okena_workspace::harness_state::active_harness(window, cx)
+                    == Some(back.section) =>
+            {
+                format!("← {}", back.section.label())
+            }
+            _ => "Close".to_string(),
+        }
+    }
+
     fn toggle_empty(&mut self, cx: &mut Context<Self>) {
         self.show_empty = !self.show_empty;
         cx.emit(AgentStudioEvent::ShowEmpty(self.show_empty));

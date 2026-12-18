@@ -303,3 +303,25 @@ Made on the demo, 2026-12-17:
   - Not looked at on screen: the app binary needs the Metal toolchain, which
     is missing on the machine this ran on. The tests draw it in a GPUI test
     window instead.
+- 2026-12-18 — WU4 done. The way back is a `ReturnTo { section, project_id }`
+  per window in `HarnessState`. A harness view sets it when it sends you
+  away. Showing any harness view clears it. Differences from the plan:
+  - It lives in the shared harness state, not on the window, so the status
+    bar, the studio and the fleet read the same record. It also names the
+    session: the **← Fleet** chip shows while that session is the focused
+    one, and is hidden (not cleared) once you are somewhere else.
+  - In a studio opened from Fleet, **Close** reads **← Fleet**. There is no
+    second button. Esc does the same as Close.
+  - Same viewport: the Fleet entity lives in its harness pane, which the
+    window keeps, so the viewport, the selection and the filter survive
+    being away.
+  - The filter (moved here from WU3) narrows topics by title, and rows by
+    name, ticket key or what the agent does. Esc in it empties it, then
+    gives the keyboard back.
+  - Witnesses: GPUI tests on the fleet (the way back recorded and spent,
+    the keyboard back on return, arrows/Enter/`/`/Esc, filter), pure tests
+    for `step`, `filter` and `into_sight`. Not written: a test of the studio
+    closing back to Fleet through `WindowView` (too heavy to build in a
+    test), and **Answer** reaching a devbox session (needs a connected
+    remote). Both are short code paths over `studio_return` and
+    `client_for`, which are what the tests above use.

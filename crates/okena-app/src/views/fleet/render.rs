@@ -57,6 +57,9 @@ impl Render for FleetView {
             // Read now rather than at the next tick: the view was just shown.
             cx.defer_in(window, |this, _, cx| this.refresh(cx));
         }
+        if std::mem::take(&mut self.focus_pending) {
+            window.focus(&self.focus_handle, cx);
+        }
         let t = theme(cx);
         let (graph, _, at) = self.model(cx);
         if self.view.is_none() {
@@ -90,7 +93,8 @@ impl Render for FleetView {
             .bg(rgb(t.bg_primary))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
                     this.background_down(event.position);
                 }),
             )
@@ -146,7 +150,17 @@ impl Render for FleetView {
             layer = layer.child(self.render_topic(topic, origin, view, &t, cx));
         }
 
-        if graph.topics.is_empty() {
+        if graph.topics.is_empty() && !self.filter.read(cx).value().trim().is_empty() {
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .top(px(64.0))
+                    .left(px(16.0))
+                    .text_size(ui_text_md(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child("Nothing matches the filter. Esc in the filter clears it."),
+            );
+        } else if graph.topics.is_empty() {
             layer = layer.child(
                 div()
                     .absolute()
@@ -161,6 +175,14 @@ impl Render for FleetView {
 
         h_flex()
             .size_full()
+            .track_focus(&self.focus_handle)
+            // Keys reach here from the filter and the answer box too: the
+            // canvas's own keys only while the canvas itself has the keyboard.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.focus_handle.is_focused(window) {
+                    this.key_down(event, window, cx);
+                }
+            }))
             .child(layer)
             .child(self.render_rail(&graph, &t, cx))
     }
@@ -180,7 +202,12 @@ impl FleetView {
         let z = view.zoom;
         let text = |size: f32| px((size * z).max(5.0));
         let (w, h) = topic_size(topic);
-        let rect = view.rect_to_screen(Rect { x: origin.0, y: origin.1, w, h });
+        let rect = view.rect_to_screen(Rect {
+            x: origin.0,
+            y: origin.1,
+            w,
+            h,
+        });
         let dots = z < DOTS_BELOW_ZOOM;
 
         let machines = topic
@@ -189,18 +216,15 @@ impl FleetView {
             .map(|m| crate::views::host_route::host_name(m, cx))
             .collect::<Vec<_>>()
             .join(" · ");
-        let mut meta = h_flex()
-            .gap(px(8.0 * z))
-            .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text(11.0))
-                    .text_color(rgb(t.text_muted))
-                    .child(machines),
-            );
+        let mut meta = h_flex().gap(px(8.0 * z)).items_center().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(text(11.0))
+                .text_color(rgb(t.text_muted))
+                .child(machines),
+        );
         if let Some((done, total)) = topic.progress
             && total > 0
         {
@@ -232,15 +256,12 @@ impl FleetView {
             );
         }
 
-        let mut eyebrow = h_flex()
-            .justify_between()
-            .items_center()
-            .child(
-                div()
-                    .text_size(text(10.0))
-                    .text_color(rgb(t.text_muted))
-                    .child(topic.key.kind_label().to_uppercase()),
-            );
+        let mut eyebrow = h_flex().justify_between().items_center().child(
+            div()
+                .text_size(text(10.0))
+                .text_color(rgb(t.text_muted))
+                .child(topic.key.kind_label().to_uppercase()),
+        );
         if topic.needs > 0 {
             eyebrow = eyebrow.child(
                 div()
@@ -289,27 +310,40 @@ impl FleetView {
             .h(px(rect.h))
             .overflow_hidden()
             .rounded(px(8.0 * z))
-            .border_1()
-            .border_color(rgb(if topic.needs > 0 { t.error } else { t.border }))
+            .map(|card| {
+                if self.selected.as_ref() == Some(&topic.key) {
+                    card.border_2().border_color(rgb(t.border_active))
+                } else {
+                    card.border_1().border_color(rgb(if topic.needs > 0 {
+                        t.error
+                    } else {
+                        t.border
+                    }))
+                }
+            })
             .bg(rgb(t.bg_secondary))
             .cursor_pointer()
             .child(header);
         if !folded && !dots {
             card = card.child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(rgb(t.border))
-                    .children(topic.rows.iter().map(|row| self.render_row(topic, row, z, t, cx))),
+                v_flex().border_t_1().border_color(rgb(t.border)).children(
+                    topic
+                        .rows
+                        .iter()
+                        .map(|row| self.render_row(topic, row, z, t, cx)),
+                ),
             );
         }
 
         let key = topic.key.clone();
         card.on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _window, _cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 // The card, not the canvas behind it. A press that does not
                 // move opens the topic; one that moves drags the card.
-                _cx.stop_propagation();
+                cx.stop_propagation();
+                window.focus(&this.focus_handle, cx);
+                this.selected = Some(key.clone());
                 this.card_down(key.clone(), origin, event.position);
             }),
         )
@@ -329,16 +363,13 @@ impl FleetView {
         let text = |size: f32| px((size * z).max(5.0));
         let session = row.session_id.clone();
         let studio = row.session_id.clone();
-        let mut name = h_flex()
-            .gap(px(6.0 * z))
-            .items_center()
-            .child(
-                div()
-                    .truncate()
-                    .text_size(text(12.5))
-                    .text_color(rgb(t.text_primary))
-                    .child(row.name.clone()),
-            );
+        let mut name = h_flex().gap(px(6.0 * z)).items_center().child(
+            div()
+                .truncate()
+                .text_size(text(12.5))
+                .text_color(rgb(t.text_primary))
+                .child(row.name.clone()),
+        );
         if let Some(key) = &row.key {
             name = name.child(
                 div()
@@ -354,7 +385,11 @@ impl FleetView {
             .unwrap_or_else(|| row.heat.label().to_lowercase());
 
         h_flex()
-            .id(SharedString::from(format!("fleet-row-{}-{}", topic.key.id(), row.session_id)))
+            .id(SharedString::from(format!(
+                "fleet-row-{}-{}",
+                topic.key.id(),
+                row.session_id
+            )))
             .h(px(ROW_H * z))
             .pl(px((12.0 + 14.0 * row.depth as f32) * z))
             .pr(px(10.0 * z))
@@ -369,17 +404,13 @@ impl FleetView {
                     .bg(rgb(heat_color(row.heat, t))),
             )
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(name)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(text(11.0))
-                            .text_color(rgb(t.text_muted))
-                            .child(doing),
-                    ),
+                v_flex().flex_1().min_w_0().child(name).child(
+                    div()
+                        .truncate()
+                        .text_size(text(11.0))
+                        .text_color(rgb(t.text_muted))
+                        .child(doing),
+                ),
             )
             .child(
                 div()
@@ -390,7 +421,10 @@ impl FleetView {
             )
             .child(
                 div()
-                    .id(SharedString::from(format!("fleet-studio-{}", row.session_id)))
+                    .id(SharedString::from(format!(
+                        "fleet-studio-{}",
+                        row.session_id
+                    )))
                     .flex_shrink_0()
                     .px(px(6.0 * z))
                     .rounded(px(4.0 * z))
@@ -433,12 +467,13 @@ impl FleetView {
             .flat_map(|t| &t.rows)
             .filter(|r| r.heat == Heat::Working)
             .count();
-        let lanes_button = |id: &'static str, label: &'static str, lanes: LaneBy, cx: &mut Context<Self>| {
-            let on = self.lanes == lanes;
-            toolbar_button(id, label, t, cx)
-                .when(on, |b| b.border_color(rgb(t.border_active)))
-                .on_click(cx.listener(move |this, _, _window, cx| this.set_lanes(lanes, cx)))
-        };
+        let lanes_button =
+            |id: &'static str, label: &'static str, lanes: LaneBy, cx: &mut Context<Self>| {
+                let on = self.lanes == lanes;
+                toolbar_button(id, label, t, cx)
+                    .when(on, |b| b.border_color(rgb(t.border_active)))
+                    .on_click(cx.listener(move |this, _, _window, cx| this.set_lanes(lanes, cx)))
+            };
         h_flex()
             .absolute()
             .top(px(8.0))
@@ -448,13 +483,39 @@ impl FleetView {
             .items_center()
             .flex_wrap()
             .child(muted(
-                format!("{} topics · {agents} agents · {working} working", graph.topics.len()),
+                format!(
+                    "{} topics · {agents} agents · {working} working",
+                    graph.topics.len()
+                ),
                 t,
                 cx,
             ))
             .child(div().flex_1())
-            .child(lanes_button("fleet-lanes-heat", "By state", LaneBy::Heat, cx))
-            .child(lanes_button("fleet-lanes-machine", "By machine", LaneBy::Machine, cx))
+            .child(
+                div()
+                    .w(px(240.0))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.filter_key_down(event, window, cx);
+                    }))
+                    .child(
+                        okena_ui::input::input_container(t, None).child(
+                            okena_ui::simple_input::SimpleInput::new(&self.filter)
+                                .text_size(ui_text_ms(cx)),
+                        ),
+                    ),
+            )
+            .child(lanes_button(
+                "fleet-lanes-heat",
+                "By state",
+                LaneBy::Heat,
+                cx,
+            ))
+            .child(lanes_button(
+                "fleet-lanes-machine",
+                "By machine",
+                LaneBy::Machine,
+                cx,
+            ))
             .child(
                 toolbar_button("fleet-fit", "Fit", t, cx)
                     .on_click(cx.listener(|this, _, _window, cx| this.fit(cx))),
@@ -469,7 +530,12 @@ impl FleetView {
     }
 
     /// What needs you, across every topic, most urgent first.
-    fn render_rail(&self, graph: &FleetGraph, t: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rail(
+        &self,
+        graph: &FleetGraph,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let title_of = |key: &TopicKey| {
             graph
                 .topics
@@ -503,6 +569,12 @@ impl FleetView {
             );
         if graph.needs.is_empty() {
             rail = rail.child(muted("Nothing waits on you.", t, cx));
+        } else {
+            rail = rail.child(muted(
+                "1–9 opens one · ↑↓←→ Enter for topics · / filters",
+                t,
+                cx,
+            ));
         }
         for (i, need) in graph.needs.iter().enumerate() {
             rail = rail.child(self.render_need(i, need, title_of(&need.topic), t, cx));
@@ -521,8 +593,17 @@ impl FleetView {
         let color = urgency_color(need.urgency, t);
         let session = need.session_id.clone();
         let studio = need.session_id.clone();
+        let answer = need.session_id.clone();
+        let input = self
+            .answering
+            .as_ref()
+            .filter(|(s, _)| s == &need.session_id)
+            .map(|(_, input)| input.clone());
         v_flex()
-            .id(SharedString::from(format!("fleet-need-{}", need.session_id)))
+            .id(SharedString::from(format!(
+                "fleet-need-{}",
+                need.session_id
+            )))
             .p(px(9.0))
             .gap(px(4.0))
             .rounded(px(6.0))
@@ -566,18 +647,68 @@ impl FleetView {
                 h_flex()
                     .gap(px(6.0))
                     .child(
-                        toolbar_button(SharedString::from(format!("fleet-need-open-{i}")), "Terminal", t, cx)
-                            .on_click(cx.listener(move |this, _, _window, cx| {
+                        toolbar_button(
+                            SharedString::from(format!("fleet-need-open-{i}")),
+                            "Terminal",
+                            t,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, _window, cx| {
                                 this.open_session(&session, cx);
-                            })),
+                            },
+                        )),
                     )
                     .child(
-                        toolbar_button(SharedString::from(format!("fleet-need-studio-{i}")), "Studio", t, cx)
-                            .on_click(cx.listener(move |this, _, _window, cx| {
+                        toolbar_button(
+                            SharedString::from(format!("fleet-need-studio-{i}")),
+                            "Studio",
+                            t,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, _window, cx| {
                                 this.open_studio(&studio, false, cx);
-                            })),
+                            },
+                        )),
+                    )
+                    .child(
+                        toolbar_button(
+                            SharedString::from(format!("fleet-need-answer-{i}")),
+                            "Answer",
+                            t,
+                            cx,
+                        )
+                        .when(input.is_some(), |b| b.border_color(rgb(t.border_active)))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.toggle_answer(&answer, window, cx);
+                            },
+                        )),
                     ),
             )
+            .children(input.map(|input| {
+                okena_ui::input::input_container(t, Some(true))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "enter" => {
+                                cx.stop_propagation();
+                                this.submit_answer(cx);
+                            }
+                            "escape" => {
+                                cx.stop_propagation();
+                                this.answering = None;
+                                window.focus(&this.focus_handle, cx);
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .child(
+                        okena_ui::simple_input::SimpleInput::new(&input).text_size(ui_text_ms(cx)),
+                    )
+                    .when(self.sending, |box_| box_.opacity(0.6))
+            }))
             .into_any_element()
     }
 }

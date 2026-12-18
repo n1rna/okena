@@ -237,7 +237,10 @@ pub fn same_session(a: &str, b: &str) -> bool {
 /// 6. otherwise, loose.
 pub fn topic_of(session: &FleetSession, runs: &[FleetRun]) -> TopicKey {
     let in_run = runs.iter().find(|run| {
-        run.lead.iter().chain(&run.sessions).any(|s| same_session(s, &session.id))
+        run.lead
+            .iter()
+            .chain(&run.sessions)
+            .any(|s| same_session(s, &session.id))
     });
     if let Some(run) = in_run {
         return project_key(&run.project);
@@ -249,7 +252,9 @@ pub fn topic_of(session: &FleetSession, runs: &[FleetRun]) -> TopicKey {
         return TopicKey::Change { id: change.clone() };
     }
     if let Some(ticket) = session.tickets.first() {
-        return TopicKey::Ticket { key: ticket.key.clone() };
+        return TopicKey::Ticket {
+            key: ticket.key.clone(),
+        };
     }
     match &session.repo {
         Some(name) => TopicKey::Repo { name: name.clone() },
@@ -383,22 +388,33 @@ pub fn assemble(input: &FleetInput) -> FleetGraph {
             let top = &sessions[*tops.first().unwrap_or(&ids[0])];
             let (title, progress) = match &key {
                 TopicKey::Project { provider, group } => {
-                    let run = input.runs.iter().find(|r| {
-                        &r.project.provider == provider && &r.project.group == group
-                    });
+                    let run = input
+                        .runs
+                        .iter()
+                        .find(|r| &r.project.provider == provider && &r.project.group == group);
                     let name = run.map(|r| r.project.name.clone()).or_else(|| {
                         ids.iter().find_map(|&i| {
                             sessions[i].tickets.iter().find_map(|t| {
-                                t.project.as_ref().filter(|p| &p.group == group).map(|p| p.name.clone())
+                                t.project
+                                    .as_ref()
+                                    .filter(|p| &p.group == group)
+                                    .map(|p| p.name.clone())
                             })
                         })
                     });
-                    (name.unwrap_or_else(|| group.clone()), run.map(|r| r.progress))
+                    (
+                        name.unwrap_or_else(|| group.clone()),
+                        run.map(|r| r.progress),
+                    )
                 }
                 TopicKey::Change { id } => (id.clone(), input.changes.get(id).copied()),
                 TopicKey::Ticket { key } => {
                     let title = top.tickets.first().map(|t| t.title.as_str()).unwrap_or("");
-                    let title = if title.is_empty() { key.clone() } else { format!("{key} {title}") };
+                    let title = if title.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{key} {title}")
+                    };
                     (title, None)
                 }
                 TopicKey::Repo { name } => (name.clone(), None),
@@ -407,7 +423,11 @@ pub fn assemble(input: &FleetInput) -> FleetGraph {
             let heat = rows.iter().map(|r| r.heat).min().unwrap_or(Heat::Quiet);
             Topic {
                 needs: rows.iter().filter(|r| r.heat == Heat::NeedsYou).count(),
-                last_active_ms: ids.iter().map(|&i| sessions[i].last_active_ms).max().unwrap_or(0),
+                last_active_ms: ids
+                    .iter()
+                    .map(|&i| sessions[i].last_active_ms)
+                    .max()
+                    .unwrap_or(0),
                 key,
                 title,
                 machines,
@@ -481,7 +501,11 @@ pub const LANE_HEADER_H: f32 = 28.0;
 
 /// A topic card's size. A quiet one is folded to its header.
 pub fn topic_size(topic: &Topic) -> (f32, f32) {
-    let rows = if topic.heat == Heat::Quiet { 0 } else { topic.rows.len() };
+    let rows = if topic.heat == Heat::Quiet {
+        0
+    } else {
+        topic.rows.len()
+    };
     (CARD_W, CARD_HEADER_H + rows as f32 * ROW_H)
 }
 
@@ -503,7 +527,9 @@ pub fn lanes(graph: &FleetGraph, by: LaneBy) -> Vec<Lane> {
             .map(|&heat| Lane {
                 label: heat.label().to_string(),
                 heat: Some(heat),
-                topics: (0..graph.topics.len()).filter(|&i| graph.topics[i].heat == heat).collect(),
+                topics: (0..graph.topics.len())
+                    .filter(|&i| graph.topics[i].heat == heat)
+                    .collect(),
             })
             .collect(),
         LaneBy::Machine => {
@@ -512,7 +538,11 @@ pub fn lanes(graph: &FleetGraph, by: LaneBy) -> Vec<Lane> {
                 let machine = topic.machines.first().cloned().unwrap_or_default();
                 match lanes.iter_mut().find(|l| l.label == machine) {
                     Some(lane) => lane.topics.push(i),
-                    None => lanes.push(Lane { label: machine, heat: None, topics: vec![i] }),
+                    None => lanes.push(Lane {
+                        label: machine,
+                        heat: None,
+                        topics: vec![i],
+                    }),
                 }
             }
             lanes
@@ -534,6 +564,110 @@ pub fn layout(graph: &FleetGraph, by: LaneBy) -> HashMap<TopicKey, (f32, f32)> {
         }
     }
     at
+}
+
+/// A direction the keyboard moves the selection in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// The topic the selection moves to from `from` (`None`: nothing selected
+/// yet, so the first topic). Up and down stay in a lane and stop at its
+/// ends; left and right go to the nearest non-empty lane that way, at the
+/// same position or its last card.
+pub fn step(
+    graph: &FleetGraph,
+    by: LaneBy,
+    from: Option<&TopicKey>,
+    step: Step,
+) -> Option<TopicKey> {
+    let lanes: Vec<Lane> = lanes(graph, by)
+        .into_iter()
+        .filter(|l| !l.topics.is_empty())
+        .collect();
+    let key = |i: usize| graph.topics[i].key.clone();
+    let first = || {
+        lanes
+            .first()
+            .and_then(|l| l.topics.first())
+            .map(|&i| key(i))
+    };
+    let Some(from) = from else {
+        return first();
+    };
+    let Some((column, row)) = lanes.iter().enumerate().find_map(|(c, lane)| {
+        lane.topics
+            .iter()
+            .position(|&i| &graph.topics[i].key == from)
+            .map(|r| (c, r))
+    }) else {
+        // The selected topic is gone: start again.
+        return first();
+    };
+    let lane = &lanes[column].topics;
+    let at = |c: usize, r: usize| {
+        let topics = &lanes[c].topics;
+        key(topics[r.min(topics.len() - 1)])
+    };
+    Some(match step {
+        Step::Up => key(lane[row.saturating_sub(1)]),
+        Step::Down => key(lane[(row + 1).min(lane.len() - 1)]),
+        Step::Left if column > 0 => at(column - 1, row),
+        Step::Right if column + 1 < lanes.len() => at(column + 1, row),
+        Step::Left | Step::Right => from.clone(),
+    })
+}
+
+/// The graph narrowed to `query`, case ignored: a topic whose title matches
+/// keeps every row; any other keeps the rows whose name, ticket key or what
+/// they are doing matches, and is left out with none. What needs you follows
+/// the rows that are left. An empty query changes nothing.
+pub fn filter(graph: &FleetGraph, query: &str) -> FleetGraph {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return graph.clone();
+    }
+    let hit = |text: &str| text.to_lowercase().contains(&query);
+    let topics: Vec<Topic> = graph
+        .topics
+        .iter()
+        .filter_map(|topic| {
+            if hit(&topic.title) {
+                return Some(topic.clone());
+            }
+            let rows: Vec<FleetRow> = topic
+                .rows
+                .iter()
+                .filter(|r| {
+                    hit(&r.name)
+                        || r.key.as_deref().is_some_and(hit)
+                        || r.doing.as_deref().is_some_and(hit)
+                })
+                .cloned()
+                .collect();
+            (!rows.is_empty()).then(|| Topic {
+                needs: rows.iter().filter(|r| r.heat == Heat::NeedsYou).count(),
+                heat: rows.iter().map(|r| r.heat).min().unwrap_or(Heat::Quiet),
+                rows,
+                ..topic.clone()
+            })
+        })
+        .collect();
+    let needs = graph
+        .needs
+        .iter()
+        .filter(|n| {
+            topics
+                .iter()
+                .any(|t| t.rows.iter().any(|r| r.session_id == n.session_id))
+        })
+        .cloned()
+        .collect();
+    FleetGraph { topics, needs }
 }
 
 #[cfg(test)]
@@ -566,7 +700,11 @@ mod tests {
     }
 
     fn ticket(key: &str, project: Option<ProjectRef>) -> FleetTicket {
-        FleetTicket { key: key.to_string(), title: format!("Title of {key}"), project }
+        FleetTicket {
+            key: key.to_string(),
+            title: format!("Title of {key}"),
+            project,
+        }
     }
 
     fn run(group: &str, lead: Option<&str>, sessions: &[&str]) -> FleetRun {
@@ -579,33 +717,67 @@ mod tests {
     }
 
     fn graph(sessions: Vec<FleetSession>, runs: Vec<FleetRun>) -> FleetGraph {
-        assemble(&FleetInput { sessions, runs, changes: HashMap::new() })
+        assemble(&FleetInput {
+            sessions,
+            runs,
+            changes: HashMap::new(),
+        })
     }
 
     fn topic<'a>(g: &'a FleetGraph, key: &TopicKey) -> &'a Topic {
-        g.topics.iter().find(|t| &t.key == key).expect("topic present")
+        g.topics
+            .iter()
+            .find(|t| &t.key == key)
+            .expect("topic present")
     }
 
     #[test]
     fn each_rule_names_its_topic() {
         let runs = vec![run("p1", Some("lead"), &["w1"])];
         let mut s = session("w1");
-        assert_eq!(topic_of(&s, &runs), TopicKey::Project { provider: "linear".into(), group: "p1".into() });
+        assert_eq!(
+            topic_of(&s, &runs),
+            TopicKey::Project {
+                provider: "linear".into(),
+                group: "p1".into()
+            }
+        );
         assert_eq!(topic_of(&session("lead"), &runs), topic_of(&s, &runs));
 
         s = session("a");
         s.tickets = vec![ticket("NAN-1", Some(project("p2")))];
-        assert_eq!(topic_of(&s, &[]), TopicKey::Project { provider: "linear".into(), group: "p2".into() });
+        assert_eq!(
+            topic_of(&s, &[]),
+            TopicKey::Project {
+                provider: "linear".into(),
+                group: "p2".into()
+            }
+        );
 
         s = session("a");
         s.change = Some("chat-view".into());
-        assert_eq!(topic_of(&s, &[]), TopicKey::Change { id: "chat-view".into() });
+        assert_eq!(
+            topic_of(&s, &[]),
+            TopicKey::Change {
+                id: "chat-view".into()
+            }
+        );
 
         s = session("a");
         s.tickets = vec![ticket("NAN-3", None)];
-        assert_eq!(topic_of(&s, &[]), TopicKey::Ticket { key: "NAN-3".into() });
+        assert_eq!(
+            topic_of(&s, &[]),
+            TopicKey::Ticket {
+                key: "NAN-3".into()
+            }
+        );
 
-        assert_eq!(topic_of(&session("a"), &[]), TopicKey::Repo { name: "okena".into() });
+        assert_eq!(
+            topic_of(&session("a"), &[]),
+            TopicKey::Repo {
+                name: "okena".into()
+            }
+        );
 
         s = session("a");
         s.repo = None;
@@ -619,9 +791,21 @@ mod tests {
         s.tickets = vec![ticket("NAN-1", Some(project("other")))];
         s.change = Some("c".into());
         let runs = vec![run("p1", None, &["w1"])];
-        assert_eq!(topic_of(&s, &runs), TopicKey::Project { provider: "linear".into(), group: "p1".into() });
+        assert_eq!(
+            topic_of(&s, &runs),
+            TopicKey::Project {
+                provider: "linear".into(),
+                group: "p1".into()
+            }
+        );
         // A ticket in a project beats the change.
-        assert_eq!(topic_of(&s, &[]), TopicKey::Project { provider: "linear".into(), group: "other".into() });
+        assert_eq!(
+            topic_of(&s, &[]),
+            TopicKey::Project {
+                provider: "linear".into(),
+                group: "other".into()
+            }
+        );
         // A change beats a bare ticket.
         s.tickets[0].project = None;
         assert_eq!(topic_of(&s, &[]), TopicKey::Change { id: "c".into() });
@@ -646,8 +830,17 @@ mod tests {
         let g = graph(vec![grandchild, child, parent], vec![]);
         assert_eq!(g.topics.len(), 1);
         let t = &g.topics[0];
-        assert_eq!(t.key, TopicKey::Ticket { key: "NAN-318".into() });
-        let rows: Vec<_> = t.rows.iter().map(|r| (r.session_id.as_str(), r.depth)).collect();
+        assert_eq!(
+            t.key,
+            TopicKey::Ticket {
+                key: "NAN-318".into()
+            }
+        );
+        let rows: Vec<_> = t
+            .rows
+            .iter()
+            .map(|r| (r.session_id.as_str(), r.depth))
+            .collect();
         assert_eq!(rows, [("p", 0), ("c", 1), ("g", 2)]);
     }
 
@@ -675,7 +868,12 @@ mod tests {
         assert_eq!(g.topics.len(), 1);
         assert_eq!(g.topics[0].rows.len(), 2);
         // The lowest index stands for the cycle: `a`, on NAN-1.
-        assert_eq!(g.topics[0].key, TopicKey::Ticket { key: "NAN-1".into() });
+        assert_eq!(
+            g.topics[0].key,
+            TopicKey::Ticket {
+                key: "NAN-1".into()
+            }
+        );
     }
 
     #[test]
@@ -685,14 +883,26 @@ mod tests {
         assert_eq!(heat_of(&Activity::NeedsYou(Review)), Heat::NeedsYou);
         assert_eq!(heat_of(&Activity::Working), Heat::Working);
         assert_eq!(heat_of(&Activity::InReview), Heat::Waiting);
-        assert_eq!(heat_of(&Activity::Idle { idle_ms: QUIET_AFTER_MS - 1 }), Heat::Waiting);
-        assert_eq!(heat_of(&Activity::Idle { idle_ms: QUIET_AFTER_MS }), Heat::Quiet);
+        assert_eq!(
+            heat_of(&Activity::Idle {
+                idle_ms: QUIET_AFTER_MS - 1
+            }),
+            Heat::Waiting
+        );
+        assert_eq!(
+            heat_of(&Activity::Idle {
+                idle_ms: QUIET_AFTER_MS
+            }),
+            Heat::Quiet
+        );
     }
 
     #[test]
     fn a_topic_is_as_hot_as_its_hottest_session() {
         let mut a = session("a");
-        a.activity = Activity::Idle { idle_ms: QUIET_AFTER_MS * 3 };
+        a.activity = Activity::Idle {
+            idle_ms: QUIET_AFTER_MS * 3,
+        };
         let mut b = session("b");
         b.activity = Activity::NeedsYou(Urgency::Blocking);
         let g = graph(vec![a, b], vec![]);
@@ -717,7 +927,13 @@ mod tests {
     #[test]
     fn a_run_gives_its_topic_a_title_and_progress() {
         let g = graph(vec![session("w1")], vec![run("p1", None, &["w1"])]);
-        let t = topic(&g, &TopicKey::Project { provider: "linear".into(), group: "p1".into() });
+        let t = topic(
+            &g,
+            &TopicKey::Project {
+                provider: "linear".into(),
+                group: "p1".into(),
+            },
+        );
         assert_eq!(t.title, "Project p1");
         assert_eq!(t.progress, Some((2, 5)));
     }
@@ -743,7 +959,9 @@ mod tests {
     fn topics_sort_hottest_first() {
         let mut quiet = session("q");
         quiet.repo = Some("a".into());
-        quiet.activity = Activity::Idle { idle_ms: QUIET_AFTER_MS * 2 };
+        quiet.activity = Activity::Idle {
+            idle_ms: QUIET_AFTER_MS * 2,
+        };
         let mut hot = session("h");
         hot.repo = Some("b".into());
         hot.activity = Activity::NeedsYou(Urgency::Failing);
@@ -761,13 +979,18 @@ mod tests {
         b.last_active_ms = 5;
         let mut q = session("q");
         q.repo = Some("q".into());
-        q.activity = Activity::Idle { idle_ms: QUIET_AFTER_MS };
+        q.activity = Activity::Idle {
+            idle_ms: QUIET_AFTER_MS,
+        };
         let g = graph(vec![a, b, q], vec![]);
         let at = layout(&g, LaneBy::Heat);
         let repo = |n: &str| TopicKey::Repo { name: n.into() };
         // Working lane is the second: b (more recent) above a.
         assert_eq!(at[&repo("b")], (CARD_W + GAP, LANE_HEADER_H));
-        assert_eq!(at[&repo("a")], (CARD_W + GAP, LANE_HEADER_H + CARD_HEADER_H + ROW_H + GAP));
+        assert_eq!(
+            at[&repo("a")],
+            (CARD_W + GAP, LANE_HEADER_H + CARD_HEADER_H + ROW_H + GAP)
+        );
         assert_eq!(at[&repo("q")].0, 3.0 * (CARD_W + GAP));
         assert_eq!(topic_size(topic(&g, &repo("q"))).1, CARD_HEADER_H);
         // The same input lays out the same.
@@ -782,9 +1005,106 @@ mod tests {
         b.repo = Some("b".into());
         b.machine = "devbox".into();
         let g = graph(vec![a, b], vec![]);
-        let labels: Vec<_> = lanes(&g, LaneBy::Machine).into_iter().map(|l| l.label).collect();
+        let labels: Vec<_> = lanes(&g, LaneBy::Machine)
+            .into_iter()
+            .map(|l| l.label)
+            .collect();
         assert_eq!(labels.len(), 2);
         assert!(labels.contains(&"devbox".to_string()) && labels.contains(&"local".to_string()));
-        assert_eq!(lanes(&g, LaneBy::Heat).len(), 4, "every heat lane, empty or not");
+        assert_eq!(
+            lanes(&g, LaneBy::Heat).len(),
+            4,
+            "every heat lane, empty or not"
+        );
+    }
+
+    fn three_lanes() -> FleetGraph {
+        // Needs you: n1. Working: w1, w2. Quiet: q1.
+        let mut sessions = Vec::new();
+        for (id, activity, at) in [
+            ("n1", Activity::NeedsYou(Urgency::Blocking), 0),
+            ("w1", Activity::Working, 9),
+            ("w2", Activity::Working, 5),
+            (
+                "q1",
+                Activity::Idle {
+                    idle_ms: QUIET_AFTER_MS,
+                },
+                0,
+            ),
+        ] {
+            let mut s = session(id);
+            s.repo = Some(id.into());
+            s.activity = activity;
+            s.last_active_ms = at;
+            sessions.push(s);
+        }
+        graph(sessions, vec![])
+    }
+
+    #[test]
+    fn the_selection_moves_within_and_across_lanes() {
+        let g = three_lanes();
+        let repo = |n: &str| TopicKey::Repo { name: n.into() };
+        let go = |from: Option<&TopicKey>, s: Step| step(&g, LaneBy::Heat, from, s);
+        assert_eq!(
+            go(None, Step::Down),
+            Some(repo("n1")),
+            "nothing selected: the first"
+        );
+        assert_eq!(go(Some(&repo("w1")), Step::Down), Some(repo("w2")));
+        assert_eq!(
+            go(Some(&repo("w2")), Step::Down),
+            Some(repo("w2")),
+            "stops at the end"
+        );
+        assert_eq!(
+            go(Some(&repo("w1")), Step::Up),
+            Some(repo("w1")),
+            "and at the top"
+        );
+        assert_eq!(go(Some(&repo("n1")), Step::Right), Some(repo("w1")));
+        // The Waiting lane is empty: right from Working lands in Quiet, at
+        // its last card when it is shorter.
+        assert_eq!(go(Some(&repo("w2")), Step::Right), Some(repo("q1")));
+        assert_eq!(go(Some(&repo("n1")), Step::Left), Some(repo("n1")));
+        assert_eq!(go(Some(&repo("gone")), Step::Down), Some(repo("n1")));
+    }
+
+    #[test]
+    fn a_filter_keeps_matching_topics_whole_and_narrows_the_rest() {
+        let mut a = session("a");
+        a.repo = Some("okena".into());
+        a.name = "builder".into();
+        let mut b = session("b");
+        b.repo = Some("okena".into());
+        b.name = "reviewer".into();
+        b.activity = Activity::NeedsYou(Urgency::Blocking);
+        let mut c = session("c");
+        c.repo = Some("mobile".into());
+        c.tickets = vec![ticket("NAN-7", None)];
+        let g = graph(vec![a, b, c], vec![]);
+
+        assert_eq!(filter(&g, "  "), g);
+        let by_title = filter(&g, "OKENA");
+        assert_eq!(by_title.topics.len(), 1);
+        assert_eq!(by_title.topics[0].rows.len(), 2);
+
+        let by_row = filter(&g, "build");
+        assert_eq!(by_row.topics[0].rows.len(), 1);
+        assert_eq!(
+            by_row.topics[0].heat,
+            Heat::Working,
+            "the reviewer that needed you is out"
+        );
+        assert!(by_row.needs.is_empty());
+
+        assert_eq!(
+            filter(&g, "nan-7").topics[0].key,
+            TopicKey::Ticket {
+                key: "NAN-7".into()
+            }
+        );
+        assert!(filter(&g, "nothing").topics.is_empty());
     }
 }

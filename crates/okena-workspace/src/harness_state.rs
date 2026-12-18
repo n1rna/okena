@@ -27,6 +27,17 @@ pub struct HarnessState {
     /// [`extension_key`](crate::extensions_state::extension_key). A window
     /// shows at most one of the two.
     extension: HashMap<WindowId, String>,
+    /// Where a window came from when a harness view sent it to a session or
+    /// a studio: the view to go back to.
+    return_to: HashMap<WindowId, ReturnTo>,
+}
+
+/// A harness view that sent the window somewhere, and to which session (empty
+/// for a studio that is about no session).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReturnTo {
+    pub section: HarnessSection,
+    pub project_id: String,
 }
 
 impl HarnessState {
@@ -34,6 +45,28 @@ impl HarnessState {
         Self {
             active: HashMap::new(),
             extension: HashMap::new(),
+            return_to: HashMap::new(),
+        }
+    }
+
+    /// The view `window` was sent from, while it has not gone back.
+    pub fn return_to(&self, window: WindowId) -> Option<&ReturnTo> {
+        self.return_to.get(&window)
+    }
+
+    /// Remember (or forget, with `None`) the view `window` was sent from.
+    pub fn set_return_to(
+        &mut self,
+        window: WindowId,
+        to: Option<ReturnTo>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = match to {
+            Some(to) => self.return_to.insert(window, to.clone()).as_ref() != Some(&to),
+            None => self.return_to.remove(&window).is_some(),
+        };
+        if changed {
+            cx.notify();
         }
     }
 
@@ -83,6 +116,9 @@ impl HarnessState {
         self.extension.remove(&window);
         match section {
             Some(s) => {
+                // Showing a view is going back, or going somewhere new:
+                // either way there is no longer a way back to offer.
+                self.return_to.remove(&window);
                 self.active.insert(window, s);
             }
             None => {
@@ -128,6 +164,21 @@ pub fn set_active_extension(window: WindowId, key: Option<String>, cx: &mut App)
         return;
     };
     entity.update(cx, |state, cx| state.set_extension(window, key, cx));
+}
+
+/// The view `window` was sent from by a harness view, while it has not gone
+/// back.
+pub fn return_to(window: WindowId, cx: &App) -> Option<ReturnTo> {
+    cx.try_global::<GlobalHarnessState>()
+        .and_then(|g| g.0.read(cx).return_to(window).cloned())
+}
+
+/// Remember the view `window` is being sent from, or forget it with `None`.
+pub fn set_return_to(window: WindowId, to: Option<ReturnTo>, cx: &mut App) {
+    let Some(entity) = harness_state_entity(cx) else {
+        return;
+    };
+    entity.update(cx, |state, cx| state.set_return_to(window, to, cx));
 }
 
 /// Publish the active harness view. A no-op when the global has not been

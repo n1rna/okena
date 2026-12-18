@@ -15,11 +15,14 @@ use crate::workspace::state::{WindowId, Workspace};
 use collect::Fetched;
 use gpui::*;
 use okena_core::api::ActionRequest;
-use okena_core::fleet::{FleetGraph, LaneBy, TopicKey};
+use okena_core::fleet::{FleetGraph, LaneBy, Step, TopicKey};
+use okena_core::harness::HarnessSection;
 use okena_core::project_run::ProjectRun;
 use okena_core::tasks::Task;
 use okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
 use okena_transport::remote_action::RemoteActionClient;
+use okena_ui::simple_input::{InputChangedEvent, SimpleInputState};
+use okena_workspace::harness_state::ReturnTo;
 use okena_workspace::request_broker::RequestBroker;
 use okena_workspace::requests::OverlayRequest;
 use std::cell::RefCell;
@@ -59,6 +62,16 @@ pub struct FleetView {
     drag: Drag,
     /// Cards placed by hand while the view is open; **Auto layout** clears it.
     placed: HashMap<TopicKey, (f32, f32)>,
+    focus_handle: FocusHandle,
+    /// Take the keyboard on the next draw: the view was just shown.
+    focus_pending: bool,
+    /// The topic the keyboard is on.
+    selected: Option<TopicKey>,
+    /// What the fleet is narrowed to.
+    filter: Entity<SimpleInputState>,
+    /// The rail's answer box, open under one session's item.
+    answering: Option<(String, Entity<SimpleInputState>)>,
+    sending: bool,
 }
 
 impl FleetView {
@@ -73,6 +86,28 @@ impl FleetView {
     ) -> Self {
         // The sessions are the mirror's: draw again whenever it changes.
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        // Coming back takes the keyboard: the view shown again, or a studio
+        // opened from it closed (the way back is spent while it still shows).
+        if let Some(harness) = okena_workspace::harness_state::harness_state_entity(cx) {
+            let mut was = (false, false);
+            cx.observe(&harness, move |this, harness, cx| {
+                let state = harness.read(cx);
+                let now = (
+                    state.active(window_id) == Some(HarnessSection::Fleet),
+                    state.return_to(window_id).is_some(),
+                );
+                let back = now.0 && (!was.0 || (was.1 && !now.1));
+                was = now;
+                if back {
+                    this.take_focus(cx);
+                }
+            })
+            .detach();
+        }
+        let filter = cx
+            .new(|cx| SimpleInputState::new(cx).placeholder("Filter: name, ticket, what it does"));
+        cx.subscribe(&filter, |_, _, _: &InputChangedEvent, cx| cx.notify())
+            .detach();
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             loop {
                 if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
@@ -98,7 +133,20 @@ impl FleetView {
             bounds: Rc::new(RefCell::new(Bounds::default())),
             drag: Drag::None,
             placed: HashMap::new(),
+            focus_handle: cx.focus_handle(),
+            focus_pending: true,
+            selected: None,
+            filter,
+            answering: None,
+            sending: false,
         }
+    }
+
+    /// Take the keyboard on the next draw. The window calls this when the
+    /// view is shown again, and when a studio opened from it closes.
+    pub fn take_focus(&mut self, cx: &mut Context<Self>) {
+        self.focus_pending = true;
+        cx.notify();
     }
 
     /// The client of the daemon on `machine`, if it is connected.
@@ -113,7 +161,9 @@ impl FleetView {
     /// Read every machine's project runs, and once a minute the tickets'
     /// projects. Nothing while the view is off screen.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let on_screen = self.drawn_at.is_some_and(|at| at.elapsed() < OFF_SCREEN_AFTER);
+        let on_screen = self
+            .drawn_at
+            .is_some_and(|at| at.elapsed() < OFF_SCREEN_AFTER);
         if self.reading || !on_screen {
             return;
         }
@@ -146,8 +196,10 @@ impl FleetView {
                     match client
                         .post_action(ActionRequest::ProjectRunStatus { group_id: None })
                         .and_then(|v| {
-                            serde_json::from_value::<Vec<ProjectRun>>(v.unwrap_or_default()["runs"].clone())
-                                .map_err(|e| e.to_string())
+                            serde_json::from_value::<Vec<ProjectRun>>(
+                                v.unwrap_or_default()["runs"].clone(),
+                            )
+                            .map_err(|e| e.to_string())
                         }) {
                         Ok(found) => runs.extend(found.into_iter().map(|r| (machine.clone(), r))),
                         Err(e) => log::debug!("[fleet] no project runs from {machine}: {e}"),
@@ -157,7 +209,10 @@ impl FleetView {
                     let mut found: Vec<Task> = Vec::new();
                     for (client, provider, task_external_ids) in asks {
                         match client
-                            .post_action(ActionRequest::TaskGetMany { provider, task_external_ids })
+                            .post_action(ActionRequest::TaskGetMany {
+                                provider,
+                                task_external_ids,
+                            })
                             .and_then(|v| v.ok_or_else(|| "no tasks came back".to_string()))
                             .and_then(|v| {
                                 serde_json::from_value::<Vec<Task>>(v["tasks"].clone())
@@ -197,9 +252,19 @@ impl FleetView {
     // ─── Model ──────────────────────────────────────────────────────────────
 
     /// The graph, the topics' extras, and where each card is.
-    fn model(&self, cx: &App) -> (FleetGraph, collect::Collected, HashMap<TopicKey, (f32, f32)>) {
+    fn model(
+        &self,
+        cx: &App,
+    ) -> (
+        FleetGraph,
+        collect::Collected,
+        HashMap<TopicKey, (f32, f32)>,
+    ) {
         let collected = collect::collect(self.workspace.read(cx), &self.terminals, &self.fetched);
-        let graph = okena_core::fleet::assemble(&collected.input);
+        let graph = okena_core::fleet::filter(
+            &okena_core::fleet::assemble(&collected.input),
+            self.filter.read(cx).value(),
+        );
         let mut at = okena_core::fleet::layout(&graph, self.lanes);
         for (key, origin) in &self.placed {
             if let Some(slot) = at.get_mut(key) {
@@ -229,7 +294,11 @@ impl FleetView {
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let view = self.view.unwrap_or_default();
-        self.view = Some(canvas_kit::scrolled(view, event, self.local(event.position)));
+        self.view = Some(canvas_kit::scrolled(
+            view,
+            event,
+            self.local(event.position),
+        ));
         cx.notify();
     }
 
@@ -287,6 +356,19 @@ impl FleetView {
 
     // ─── Opening things ─────────────────────────────────────────────────────
 
+    /// Remember that the window goes from the fleet to `project_id` (empty
+    /// for a studio about no session), so the way back is offered.
+    fn leave_for(&self, project_id: &str, cx: &mut Context<Self>) {
+        okena_workspace::harness_state::set_return_to(
+            self.window_id,
+            Some(ReturnTo {
+                section: HarnessSection::Fleet,
+                project_id: project_id.to_string(),
+            }),
+            cx,
+        );
+    }
+
     /// Focus a session's terminal, leaving the fleet.
     fn open_session(&self, project_id: &str, cx: &mut Context<Self>) {
         crate::views::components::project_nav::focus_project(
@@ -296,14 +378,22 @@ impl FleetView {
             project_id,
             cx,
         );
+        self.leave_for(project_id, cx);
     }
 
     /// Open the agent studio on a session; on its change's driver with
     /// `for_change`.
     fn open_studio(&self, project_id: &str, for_change: bool, cx: &mut Context<Self>) {
+        self.leave_for(project_id, cx);
         let project_id = project_id.to_string();
         self.request_broker.update(cx, |broker, cx| {
-            broker.push_overlay_request(OverlayRequest::AgentStudio { project_id, for_change }, cx);
+            broker.push_overlay_request(
+                OverlayRequest::AgentStudio {
+                    project_id,
+                    for_change,
+                },
+                cx,
+            );
         });
     }
 
@@ -325,9 +415,13 @@ impl FleetView {
                     url: None,
                 };
                 let connection_id = machine.filter(|m| m != LOCAL_DAEMON_CONNECTION_ID);
+                self.leave_for("", cx);
                 self.request_broker.update(cx, |broker, cx| {
                     broker.push_overlay_request(
-                        OverlayRequest::ProjectStudio { connection_id, centre },
+                        OverlayRequest::ProjectStudio {
+                            connection_id,
+                            centre,
+                        },
                         cx,
                     );
                 });
@@ -353,6 +447,222 @@ impl FleetView {
                 }
             }
         }
+    }
+}
+
+impl FleetView {
+    // ─── Keyboard ───────────────────────────────────────────────────────────
+
+    /// The keys of the canvas, while neither the filter nor an answer box has
+    /// the keyboard: arrows move between topics, Enter opens one, `/` goes to
+    /// the filter, `1`–`9` open what needs you, Esc drops the selection.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let m = &keystroke.modifiers;
+        if m.platform || m.control || m.alt || m.function {
+            return;
+        }
+        let step = match keystroke.key.as_str() {
+            "up" => Some(Step::Up),
+            "down" => Some(Step::Down),
+            "left" => Some(Step::Left),
+            "right" => Some(Step::Right),
+            _ => None,
+        };
+        if let Some(step) = step {
+            cx.stop_propagation();
+            self.move_selection(step, cx);
+            return;
+        }
+        match keystroke.key.as_str() {
+            "enter" => {
+                if let Some(key) = self.selected.clone() {
+                    cx.stop_propagation();
+                    self.open_topic(&key, cx);
+                }
+            }
+            "escape" if self.selected.is_some() => {
+                cx.stop_propagation();
+                self.selected = None;
+                cx.notify();
+            }
+            "/" => {
+                cx.stop_propagation();
+                self.filter.update(cx, |f, cx| f.focus(window, cx));
+            }
+            digit if digit.len() == 1 && ("1"..="9").contains(&digit) => {
+                let i = digit.parse::<usize>().unwrap_or(1) - 1;
+                let (graph, _, _) = self.model(cx);
+                if let Some(need) = graph.needs.get(i) {
+                    cx.stop_propagation();
+                    let id = need.session_id.clone();
+                    self.open_session(&id, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The filter's own keys: Esc empties it, then gives the keyboard back;
+    /// Enter or Down gives it back keeping the text, on the first topic.
+    fn filter_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                if self.filter.read(cx).value().is_empty() {
+                    window.focus(&self.focus_handle, cx);
+                } else {
+                    self.filter.update(cx, |f, cx| f.set_value("", cx));
+                }
+            }
+            "enter" | "down" => {
+                cx.stop_propagation();
+                window.focus(&self.focus_handle, cx);
+                self.selected = None;
+                self.move_selection(Step::Down, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Move the selection, and bring its card into sight.
+    fn move_selection(&mut self, step: Step, cx: &mut Context<Self>) {
+        let (graph, _, at) = self.model(cx);
+        let Some(next) = okena_core::fleet::step(&graph, self.lanes, self.selected.as_ref(), step)
+        else {
+            return;
+        };
+        if let (Some(view), Some(topic), Some(origin)) = (
+            self.view,
+            graph.topics.iter().find(|t| t.key == next),
+            at.get(&next),
+        ) {
+            let (w, h) = okena_core::fleet::topic_size(topic);
+            let rect = canvas_kit::Rect {
+                x: origin.0,
+                y: origin.1,
+                w,
+                h,
+            };
+            self.view = Some(into_sight(view, rect, self.size()));
+        }
+        self.selected = Some(next);
+        cx.notify();
+    }
+
+    // ─── Answering ──────────────────────────────────────────────────────────
+
+    /// Open (or shut) the answer box under `session`'s item in the rail.
+    fn toggle_answer(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.answering.as_ref().is_some_and(|(s, _)| s == session) {
+            self.answering = None;
+            window.focus(&self.focus_handle, cx);
+        } else {
+            let input =
+                cx.new(|cx| SimpleInputState::new(cx).placeholder("Type your answer, then Enter"));
+            input.update(cx, |i, cx| i.focus(window, cx));
+            self.answering = Some((session.to_string(), input));
+        }
+        cx.notify();
+    }
+
+    /// Send what the answer box holds.
+    fn submit_answer(&mut self, cx: &mut Context<Self>) {
+        let Some((session, input)) = self.answering.clone() else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        self.send(&session, text, cx);
+    }
+
+    /// Tell the agent in `session` something, as the studio's answer box
+    /// does: through the daemon that owns it.
+    fn send(&mut self, session: &str, text: String, cx: &mut Context<Self>) {
+        let text = text.trim().to_string();
+        if text.is_empty() || self.sending {
+            return;
+        }
+        let machine = collect::machine_of(
+            self.workspace
+                .read(cx)
+                .project(session)
+                .and_then(|p| p.connection_id.as_deref()),
+        );
+        let Some(client) = self.client_for(&machine, cx) else {
+            crate::views::panels::toast::ToastManager::error(
+                format!(
+                    "{} is not connected",
+                    crate::views::host_route::host_name(&machine, cx)
+                ),
+                cx,
+            );
+            return;
+        };
+        let project_id = okena_transport::client::strip_prefix(session, client.connection_id());
+        self.sending = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = crate::blocking::unblock(move || {
+                client.post_action(ActionRequest::AgentSendInstruction { project_id, text })
+            })
+            .await;
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.sending = false;
+                    match result {
+                        Ok(_) => {
+                            this.answering = None;
+                            crate::views::panels::toast::ToastManager::success(
+                                "Sent to the agent",
+                                cx,
+                            );
+                        }
+                        Err(e) => crate::views::panels::toast::ToastManager::error(
+                            format!("Could not reach the agent: {e}"),
+                            cx,
+                        ),
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+impl Focusable for FleetView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// `view` moved just enough to show `rect` (canvas units) on a screen of
+/// `size`, with a margin; unchanged when it is already in sight. When the
+/// card is bigger than the screen its top left wins.
+fn into_sight(view: View, rect: canvas_kit::Rect, size: (f32, f32)) -> View {
+    const MARGIN: f32 = 24.0;
+    // The toolbar floats over the top of the canvas.
+    const TOP: f32 = 52.0;
+    let on = view.rect_to_screen(rect);
+    // Past the far edge: pull it in. Past the near edge (then, or because
+    // it is bigger than the screen): push it back, so the near edge wins.
+    let shift = |near: f32, far: f32, lo: f32, hi: f32| {
+        let pulled = if far > hi { hi - far } else { 0.0 };
+        if near + pulled < lo {
+            lo - near
+        } else {
+            pulled
+        }
+    };
+    View {
+        x: view.x + shift(on.x, on.right(), MARGIN, size.0 - MARGIN),
+        y: view.y + shift(on.y, on.bottom(), TOP, size.1 - MARGIN),
+        zoom: view.zoom,
     }
 }
 
@@ -405,7 +715,9 @@ mod tests {
     use gpui::AppContext as _;
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use okena_core::fleet::TopicKey;
+    use okena_core::harness::HarnessSection;
     use okena_core::project_run::ProjectRun;
+    use okena_workspace::harness_state::{self, ReturnTo};
     use okena_workspace::requests::OverlayRequest;
 
     fn session(id: &str, key: &str) -> ProjectData {
@@ -424,7 +736,11 @@ mod tests {
     fn fleet(
         projects: Vec<ProjectData>,
         cx: &mut TestAppContext,
-    ) -> (Entity<FleetView>, Entity<RequestBroker>, &mut VisualTestContext) {
+    ) -> (
+        Entity<FleetView>,
+        Entity<RequestBroker>,
+        &mut VisualTestContext,
+    ) {
         cx.update(|cx| {
             gpui_component::init(cx);
             let theme = cx.new(|_| AppTheme::new(ThemeMode::Dark, true));
@@ -432,6 +748,9 @@ mod tests {
             cx.set_global(okena_ui::theme::GlobalThemeProvider(crate::theme::theme));
             let settings = cx.new(|_| SettingsState::new(Default::default()));
             cx.set_global(GlobalSettings(settings));
+            let harness = cx.new(|_| harness_state::HarnessState::new());
+            cx.set_global(harness_state::GlobalHarnessState(harness));
+            harness_state::set_active_harness(WindowId::Main, Some(HarnessSection::Fleet), cx);
         });
         let mut data = WorkspaceData::empty();
         data.project_order = projects.iter().map(|p| p.id.clone()).collect();
@@ -470,11 +789,21 @@ mod tests {
     fn a_drawn_fleet_shows_each_topic_with_its_agents(cx: &mut TestAppContext) {
         let mut child = session("s2", "NAN-2");
         child.started_by = Some("s1".into());
-        let (view, _, cx) = fleet(vec![session("s1", "NAN-1"), child, session("s3", "NAN-3")], cx);
+        let (view, _, cx) = fleet(
+            vec![session("s1", "NAN-1"), child, session("s3", "NAN-3")],
+            cx,
+        );
         view.update(cx, |view, cx| {
-            assert!(view.drawn_at.is_some(), "drawn, so it reads while on screen");
+            assert!(
+                view.drawn_at.is_some(),
+                "drawn, so it reads while on screen"
+            );
             let (graph, _, at) = view.model(cx);
-            let topics: Vec<_> = graph.topics.iter().map(|t| (t.title.as_str(), t.rows.len())).collect();
+            let topics: Vec<_> = graph
+                .topics
+                .iter()
+                .map(|t| (t.title.as_str(), t.rows.len()))
+                .collect();
             assert_eq!(topics.len(), 2);
             assert!(topics.contains(&("NAN-1 Fix the widget", 2)), "{topics:?}");
             assert!(topics.contains(&("NAN-3 Fix the widget", 1)), "{topics:?}");
@@ -493,14 +822,31 @@ mod tests {
         .unwrap();
         view.update(cx, |view, cx| {
             view.fetched.runs = vec![("devbox".into(), run)];
-            view.open_topic(&TopicKey::Project { provider: "linear".into(), group: "p9".into() }, cx);
-            view.open_topic(&TopicKey::Ticket { key: "NAN-2".into() }, cx);
+            view.open_topic(
+                &TopicKey::Project {
+                    provider: "linear".into(),
+                    group: "p9".into(),
+                },
+                cx,
+            );
+            view.open_topic(
+                &TopicKey::Ticket {
+                    key: "NAN-2".into(),
+                },
+                cx,
+            );
         });
         let requests = broker.update(cx, |b, _| b.drain_overlay_requests());
         match &requests[..] {
             [
-                OverlayRequest::ProjectStudio { connection_id, centre },
-                OverlayRequest::AgentStudio { project_id, for_change: false },
+                OverlayRequest::ProjectStudio {
+                    connection_id,
+                    centre,
+                },
+                OverlayRequest::AgentStudio {
+                    project_id,
+                    for_change: false,
+                },
             ] => {
                 assert_eq!(connection_id.as_deref(), Some("devbox"));
                 assert_eq!(centre.group_id, "p9");
@@ -509,5 +855,126 @@ mod tests {
             }
             other => panic!("unexpected requests: {other:?}"),
         }
+    }
+
+    #[gpui::test]
+    fn leaving_the_fleet_remembers_the_way_back_until_it_shows_again(cx: &mut TestAppContext) {
+        let (view, _, cx) = fleet(vec![session("s1", "NAN-1")], cx);
+        let state = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                (
+                    harness_state::active_harness(WindowId::Main, cx),
+                    harness_state::return_to(WindowId::Main, cx),
+                )
+            })
+        };
+        let back = |id: &str| {
+            Some(ReturnTo {
+                section: HarnessSection::Fleet,
+                project_id: id.into(),
+            })
+        };
+
+        // A studio covers the fleet, which stays the view under it.
+        view.update(cx, |view, cx| view.open_studio("s1", false, cx));
+        assert_eq!(state(cx), (Some(HarnessSection::Fleet), back("s1")));
+
+        // A terminal replaces it.
+        view.update(cx, |view, cx| view.open_session("s1", cx));
+        assert_eq!(state(cx), (None, back("s1")));
+
+        // Showing the fleet again spends the way back, and takes the keyboard.
+        cx.update(|_, cx| {
+            harness_state::set_active_harness(WindowId::Main, Some(HarnessSection::Fleet), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(state(cx), (Some(HarnessSection::Fleet), None));
+        view.update_in(cx, |view, window, _| {
+            assert!(view.focus_handle.is_focused(window))
+        });
+    }
+
+    #[gpui::test]
+    fn the_keyboard_moves_between_topics_and_the_filter_narrows_them(cx: &mut TestAppContext) {
+        let (view, broker, cx) = fleet(vec![session("s1", "NAN-1"), session("s3", "NAN-3")], cx);
+        let titles = |view: &Entity<FleetView>, cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.model(cx)
+                    .0
+                    .topics
+                    .into_iter()
+                    .map(|t| t.title)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(titles(&view, cx).len(), 2);
+
+        // The first arrow selects the first topic, Enter opens it.
+        cx.simulate_keystrokes("down enter");
+        let opened = broker.update(cx, |b, _| b.drain_overlay_requests());
+        let first = view
+            .update(cx, |view, _| view.selected.clone())
+            .expect("a topic is selected");
+        match (&opened[..], &first) {
+            ([OverlayRequest::AgentStudio { project_id, .. }], TopicKey::Ticket { key }) => {
+                assert_eq!(key, &format!("NAN-{}", &project_id[1..]));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // `/` goes to the filter; what is typed narrows the fleet.
+        cx.simulate_keystrokes("/ n a n - 3");
+        assert_eq!(titles(&view, cx), vec!["NAN-3 Fix the widget".to_string()]);
+        // Esc empties it, a second Esc gives the keyboard back to the canvas.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(titles(&view, cx).len(), 2);
+        cx.simulate_keystrokes("escape");
+        view.update_in(cx, |view, window, _| {
+            assert!(view.focus_handle.is_focused(window))
+        });
+    }
+
+    #[test]
+    fn a_selected_card_is_brought_into_sight_and_no_further() {
+        use super::into_sight;
+        use crate::views::canvas_kit::{Rect, View};
+        let view = View {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        };
+        let screen = (800.0, 600.0);
+        let card = |x, y| Rect {
+            x,
+            y,
+            w: 320.0,
+            h: 200.0,
+        };
+        assert_eq!(
+            into_sight(view, card(100.0, 100.0), screen),
+            view,
+            "in sight: unchanged"
+        );
+        let right = into_sight(view, card(900.0, 100.0), screen);
+        assert_eq!(
+            right.x,
+            800.0 - 24.0 - 1220.0,
+            "its right edge at the margin"
+        );
+        let below = into_sight(view, card(100.0, 900.0), screen);
+        assert_eq!(below.y, 600.0 - 24.0 - 1100.0);
+        let above = into_sight(view, card(100.0, 0.0), screen);
+        assert_eq!(above.y, 52.0, "under the toolbar");
+        let wide = into_sight(
+            view,
+            Rect {
+                x: 0.0,
+                y: 100.0,
+                w: 2000.0,
+                h: 100.0,
+            },
+            screen,
+        );
+        assert_eq!(wide.x, 24.0, "too wide to fit: its left edge wins");
     }
 }

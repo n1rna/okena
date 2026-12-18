@@ -776,7 +776,7 @@ impl AgentStudio {
                         cx,
                     ))
                     .child(
-                        toolbar_button("studio-close", "Close", t, cx)
+                        toolbar_button("studio-close", self.close_label(cx), t, cx)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentStudioEvent::Close))),
                     ),
             )

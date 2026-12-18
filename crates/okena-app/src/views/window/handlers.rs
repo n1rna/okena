@@ -269,6 +269,14 @@ impl WindowView {
     }
 
     /// Show `studio` over the main area, and drop it when it closes.
+    /// The harness view a studio was opened from, when it is still the one
+    /// under the studio: where closing the studio goes back to.
+    fn studio_return(&self, cx: &App) -> Option<okena_workspace::harness_state::ReturnTo> {
+        let back = okena_workspace::harness_state::return_to(self.window_id, cx)?;
+        (okena_workspace::harness_state::active_harness(self.window_id, cx) == Some(back.section))
+            .then_some(back)
+    }
+
     fn host_studio(
         &mut self,
         studio: Entity<crate::views::agent_studio::AgentStudio>,
@@ -281,9 +289,13 @@ impl WindowView {
                     if this.agent_studio.as_ref() == Some(&studio) {
                         // Leave on the session the studio was showing. A
                         // project studio has none: stay where it was opened.
+                        // Opened from a harness view still under it (the
+                        // Fleet): go back to that view instead.
                         let centre = studio.read(cx).project_id().to_string();
                         this.agent_studio = None;
-                        if !centre.is_empty() {
+                        if this.studio_return(cx).is_some() {
+                            okena_workspace::harness_state::set_return_to(this.window_id, None, cx);
+                        } else if !centre.is_empty() {
                             this.studio_seen_focus = Some(centre.clone());
                             crate::views::components::project_nav::focus_project(
                                 &this.workspace,
