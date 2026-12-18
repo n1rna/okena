@@ -16,6 +16,9 @@ Edges show how they hang together. Every card acts on a click. Desktop only.
   centres on the session that drives the change — the one on it with no task
   group or ticket of its own, i.e. the agent that shaped it — else on the
   session it was opened from. Every agent on the change is a card either way.
+- **From the [Fleet](fleet.md):** **Studio** on an agent row or a needs-you
+  item, or a change's or ticket's topic card; a Linear project's card opens
+  its project studio.
 - **Moving between sessions:** **Studio** on another agent's card re-centres
   on it; **← Back** returns. Selecting another agent session in the sidebar
   re-centres the open studio on that session too, and **← Back** returns from
@@ -25,7 +28,8 @@ Edges show how they hang together. Every card acts on a click. Desktop only.
 The studio covers the window's main area (the grid, a harness view or an
 extension page) until closed with **Close** or Esc. The sidebar stays. Closing
 focuses the session the studio was showing; closing a project studio
-leaves you where it was opened. Opening a session's terminal or a
+leaves you where it was opened. A studio opened from the Fleet reads
+**← Fleet** in place of **Close**, and closing it goes back to the Fleet. Opening a session's terminal or a
 project from a card closes the studio and focuses that one instead.
 A card does what clicking it says; it carries no button that repeats its own
 click (no **Open terminal** or **Open PR**), only buttons for other actions.

@@ -6,7 +6,7 @@ blocked-by: [] # follows sprint-2026-12-17-fleet-view
 
 # 05 — Fleet view, later phases
 
-**Summary.** What the [fleet view sprint](../sprints/sprint-2026-12-17-fleet-view.md)
+**Summary.** What the [fleet view sprint](../archive/sprint-2026-12-17-fleet-view.md)
 left out: acting on work from the fleet, topics you make yourself, parked
 work, saved layout, and other clients.
 
@@ -32,6 +32,10 @@ not on the fleet at all.
 - **Parked work (phase 3):** Linear projects and spec changes with no live
   session, shown as faded cards with **Start agent**. They are read from the
   task provider and the spec stores.
+- **Edges between topics:** a ticket blocked by another topic's ticket, and
+  a spec change tied to a Linear project, drawn as lines between cards. They
+  need the blocked-by relation and the change's tracking ticket read per
+  topic.
 - **Saved layout:** card pins and the viewport kept per window in
   `window-layout.json`, as the projects canvas keeps them.
 - **Other clients:** web and mobile versions over the same `okena_core::fleet`

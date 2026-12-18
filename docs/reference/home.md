@@ -5,6 +5,9 @@ across this machine and every connected remote. Read-only apart from
 **Run now** on a job; a row opens what it names (an agent's session, a pull
 request in the browser).
 
+For the same agents grouped by what they work on, in the active space only,
+see [Fleet](fleet.md).
+
 Code: `crates/okena-app/src/views/harness/home_view.rs`; the pull requests
 come from `crates/okena-daemon-core/src/automations/my_prs.rs`.
 

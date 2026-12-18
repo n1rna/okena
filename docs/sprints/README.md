@@ -25,4 +25,3 @@ Lifecycle (full detail in [`../CLAUDE.md`](../CLAUDE.md)):
 - [Native terminal view (iOS + Android)](sprint-2026-10-17-native-terminal-view.md) — replace the JS/Skia renderer with Swift/Kotlin views over a Rust C ABI
 - [cmd-twr parity](sprint-2026-12-03-cmd-twr-parity.md) — join a machine over SSH, automations configured per machine in Settings, every automation prompt a flow, PR loops, unattended-box chores
 - [Devbox onboarding](sprint-2026-12-07-devbox-onboarding.md) — open okena from cmd-twr already paired, join a devbox by name, a Setup checklist in the web client, per-repo worktree setup, import from cmd-twr
-- [Fleet view](sprint-2026-12-17-fleet-view.md) — a canvas harness view of every piece of work in the active space with its agents; jump to a terminal or studio and back

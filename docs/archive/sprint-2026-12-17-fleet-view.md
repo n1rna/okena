@@ -1,3 +1,21 @@
+> **OUTCOME (2026-12-18).** Shipped on `fleet-view`, all five WUs.
+>
+> | Commit | WU |
+> |---|---|
+> | `a09d3f20` | plan |
+> | `d5b8458a` | WU1 the fleet model (`okena_core::fleet`) |
+> | `8577b484` | WU2 the Fleet harness section, `ShowFleet` |
+> | `69527d71` | WU3 the canvas: lanes, topic cards, needs-you rail |
+> | `44e28e51` | WU4 in and out: the way back, keyboard, filter, Answer |
+> | (this change) | WU5 `reference/fleet.md`, sprint closed |
+>
+> Verified: `okena-core` 698 tests (16 fleet), `okena-app` 627 (10 fleet),
+> `okena-workspace` 665, clippy clean on the three. Not looked at on screen:
+> the binary needs the Metal toolchain, missing where this ran; GPUI tests
+> draw the view instead. Deferred: everything in
+> [backlog 05](../backlog/05-fleet-view-later-phases.md), edges between topics
+> included. How it works now: [fleet.md](../reference/fleet.md).
+
 # Sprint — Fleet view (2026-12-17)
 
 **Goal.** A **Fleet** harness view: a canvas of every piece of work in the
@@ -277,10 +295,7 @@ Made on the demo, 2026-12-17:
   Differences from the plan:
   - The client decides `Activity`. `heat_of` maps it to `Heat`, with
     `QUIET_AFTER_MS` = 1 h.
-  - The relation between a ticket and another topic's ticket ("blocked by")
-    and the edge between a change and its project are not in the graph yet.
-    They need the blocked-by relation and the change's tracking ticket, and
-    WU3 decides whether they are worth a read.
+  - Edges between topics are not drawn → backlog 05.
   - A cycle of `started_by` resolves to its lowest-index member.
 - 2026-12-18 — WU2 done: `HarnessSection::Fleet` (second, after Home, in the
   same lead group of the sidebar nav), `ShowFleet` on `cmd-k cmd-f`, and
