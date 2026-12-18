@@ -21,6 +21,7 @@ pub mod diagnostic;
 pub mod doc_search;
 pub mod env_arg;
 pub mod extension;
+pub mod fleet;
 pub mod freeform;
 pub mod fs;
 pub mod git_poll;
