@@ -3780,8 +3780,9 @@ pub(super) fn start_custom_session(
     let flow = session_flow(brief);
     let opening = if bare {
         String::new()
-    } else if flow == Flow::Orchestrator {
-        orchestrator_brief(
+    } else if matches!(flow, Flow::Orchestrator | Flow::FleetCurator) {
+        machine_brief(
+            flow,
             ws,
             settings,
             &goal,
@@ -4052,6 +4053,7 @@ fn session_label(name: &str, goal: &str, brief: Option<SessionBrief>) -> String 
         return match brief {
             SessionBrief::ExtensionBuild => "extension".to_string(),
             SessionBrief::Orchestrator => "Orchestrator".to_string(),
+            SessionBrief::FleetCurator => "Fleet curator".to_string(),
         };
     }
     let mut label: String = goal
@@ -4085,15 +4087,19 @@ pub(super) fn session_flow(brief: Option<SessionBrief>) -> Flow {
         None => Flow::AgentSession,
         Some(SessionBrief::ExtensionBuild) => Flow::ExtensionBuild,
         Some(SessionBrief::Orchestrator) => Flow::Orchestrator,
+        Some(SessionBrief::FleetCurator) => Flow::FleetCurator,
     }
 }
 
-/// The opening prompt for this machine's orchestrator.
+/// The opening prompt for one of this machine's standing agents: the
+/// orchestrator or the fleet curator.
 ///
-/// Apart from [`custom_brief`] because its flow names things no other
-/// session is told: the machine, the autonomy mode the daemon will hold it
-/// to, and every project here rather than the ones it was pointed at.
-fn orchestrator_brief(
+/// Apart from [`custom_brief`] because these flows name things no other
+/// session is told: the machine, every project here rather than the ones it
+/// was pointed at, and for the orchestrator the autonomy mode the daemon
+/// will hold it to.
+fn machine_brief(
+    flow: Flow,
     ws: &Workspace,
     settings: &AppSettings,
     goal: &str,
@@ -4111,17 +4117,17 @@ fn orchestrator_brief(
         .collect();
     let mut vars = Vars::new();
     vars.insert("machine", okena_core::handover::machine_name());
-    vars.insert("mode", mode.id().to_string());
-    vars.insert("mode_rule", format!("{}.", mode.rule()));
+    if flow == Flow::Orchestrator {
+        vars.insert("mode", mode.id().to_string());
+        vars.insert("mode_rule", format!("{}.", mode.rule()));
+    }
     vars.insert("projects", projects.join("\n"));
     vars.insert("summary", briefs::block(goal));
     vars.insert(
         "context",
         briefs::context_block(context_items, loaded, prompts),
     );
-    briefs::build(Flow::Orchestrator, prompts, &vars)
-        .rendered
-        .text
+    briefs::build(flow, prompts, &vars).rendered.text
 }
 
 /// The opening prompt for a custom session.
@@ -5094,7 +5100,7 @@ mod delete_workspace_tests {
 mod custom_session_tests {
     use super::agent_shell_tests::{custom_args, settings_with_mcp_marker};
     use super::{
-        bare_label, custom_brief, orchestrator_brief, resolve_session_root, session_flow,
+        bare_label, custom_brief, machine_brief, resolve_session_root, session_flow,
         session_label,
     };
     use okena_terminal::brief_file;
@@ -5260,10 +5266,18 @@ mod custom_session_tests {
         });
         let mut settings = AppSettings::default();
         settings.automations.orchestrator.mode = okena_automations::orchestrator::Mode::Nudge;
-        let b = orchestrator_brief(&ws, &settings, "", &[], false, &Vec::new());
+        let b = machine_brief(Flow::Orchestrator, &ws, &settings, "", &[], false, &Vec::new());
         assert!(b.contains("**nudge**"), "{b}");
         assert!(b.contains("- nance: /p/nance"), "{b}");
         assert!(b.contains("okena_wake_me"), "{b}");
+
+        // The fleet curator: the same projects, its own tools, no mode.
+        let b = machine_brief(Flow::FleetCurator, &ws, &settings, "", &[], false, &Vec::new());
+        assert!(b.contains("- nance: /p/nance"), "{b}");
+        assert!(b.contains("okena_fleet_snapshot"), "{b}");
+        assert!(b.contains("okena_fleet_publish"), "{b}");
+        assert!(!b.contains("**nudge**"), "{b}");
+        assert!(!b.contains("{mode}"), "{b}");
     }
 
     #[test]

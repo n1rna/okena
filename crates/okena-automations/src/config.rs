@@ -27,6 +27,8 @@ pub struct AutomationsConfig {
     pub loops: LoopsConfig,
     /// The one agent per machine that sees and steers the others.
     pub orchestrator: crate::orchestrator::OrchestratorConfig,
+    /// The agent that sorts every session into the fleet map.
+    pub fleet_curator: crate::fleet::FleetCuratorConfig,
 }
 
 impl Default for AutomationsConfig {
@@ -41,6 +43,7 @@ impl Default for AutomationsConfig {
             main_pull: crate::chores::MainPullConfig::default(),
             loops: LoopsConfig::default(),
             orchestrator: crate::orchestrator::OrchestratorConfig::default(),
+            fleet_curator: crate::fleet::FleetCuratorConfig::default(),
         }
     }
 }

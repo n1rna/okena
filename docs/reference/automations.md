@@ -501,6 +501,37 @@ subagents, say what a refused tool would have done, and watch with
 `okena_wake_me`. It is told the mode when it starts; a mode changed later is
 enforced at once but only learned by the agent when a tool is refused.
 
+## Fleet curator
+
+One agent session per machine that sorts every agent session of the active
+space, on every machine, into the topics and areas the Fleet view draws
+([fleet.md](fleet.md#the-fleet-curator)). The Fleet view asks for a sort
+(`fleet_sort`, with a snapshot of the sessions) when what they are on
+changed; the daemon starts the curator if it is not open, and tells it
+through the `fleet-sort` partial once its agent is idle, checked each minute.
+That check runs whether or not `automations.enabled` is on. The session and
+its last map are kept in `automations_state.json` (`fleet`), like the
+orchestrator's.
+
+```jsonc
+"automations": {
+  "fleet_curator": {
+    "enabled": true,
+    "model": null,            // optional; else the flow's (sonnet)
+    "agent_command": null,    // optional; else harness.agent_command, else claude
+    "project": "",            // where its session runs; empty: as the orchestrator's
+    "min_minutes": 5          // the least time between two asks the view makes on its own
+  }
+}
+```
+
+Its tools, from `okena mcp`, answer only its own terminal:
+`okena_fleet_snapshot` (the last snapshot, its last map, and why it was
+asked) and `okena_fleet_publish { headline?, areas, topics }`. A map that
+does not validate is refused whole and says why; a session no longer in the
+snapshot is dropped from its topic (`dropped` in the reply). Its brief is the
+`fleet-curator` flow ([knowledge.md](knowledge.md#flows)).
+
 ## Project runs
 
 A project run builds a whole Linear project with agents: each ticket in

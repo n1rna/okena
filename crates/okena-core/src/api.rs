@@ -3340,6 +3340,29 @@ pub enum ActionRequest {
     /// session is doing, and the wakes sessions have set.
     OrchestratorStatus,
 
+    // ── Fleet curator (handled by the daemon's automations loop) ────────
+    /// Ask this machine's fleet curator to sort `snapshot` (every agent
+    /// session the desktop sees, across machines) into the fleet map. Starts
+    /// the curator when none is open; otherwise it is told once its agent is
+    /// idle. Replies `{curator, started, told}`. See
+    /// `docs/reference/fleet.md`.
+    FleetSort {
+        snapshot: crate::fleet_map::FleetSnapshot,
+    },
+    /// The fleet map the curator last published, and how the curator is
+    /// doing: `{map, curator: {id, activity}, asked_at, fingerprint,
+    /// sorting}`.
+    FleetMapGet,
+    /// A tool of okena's MCP for the fleet curator (`okena_fleet_snapshot`,
+    /// `okena_fleet_publish`), called by the agent in `terminal_id`. Refused
+    /// for any session but the curator.
+    FleetCuratorTool {
+        terminal_id: String,
+        tool: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+
     // ── Handover (moving an agent session to another machine) ───────────
     /// Move an agent session to the machine behind the remote connection
     /// `to` (its name or id): stop its agent here, carry its checkout — the

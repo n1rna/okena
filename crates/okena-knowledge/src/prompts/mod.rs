@@ -505,6 +505,8 @@ mod tests {
             // The orchestrator runs the model its settings name, else the CLI's.
             // A run's lead too: it is sent within `agent-session`.
             AgentSession | Orchestrator | ProjectRunLead => None,
+            // Reading and grouping, every few minutes: not the dearest model.
+            FleetCurator => Some("sonnet"),
             // Sent into a session already running on its own model.
             LoopCiFailed | LoopReview | LoopConflict | LoopBehind | LoopNotDone | LoopStalled => {
                 None

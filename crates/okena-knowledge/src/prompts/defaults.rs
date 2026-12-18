@@ -35,6 +35,7 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::LoopStalled => include_str!("templates/briefs/loop-stalled.md"),
         Flow::MachineSetup => include_str!("templates/briefs/machine-setup.md"),
         Flow::Orchestrator => include_str!("templates/briefs/orchestrator.md"),
+        Flow::FleetCurator => include_str!("templates/briefs/fleet-curator.md"),
         Flow::SpecBuild => include_str!("templates/briefs/spec-build.md"),
         Flow::TestEnvDetect => include_str!("templates/briefs/test-env-detect.md"),
         Flow::SpecDetect => include_str!("templates/briefs/spec-detect.md"),
@@ -197,6 +198,10 @@ pub const PARTIALS: &[(&str, &str)] = &[
     (
         "orchestrator-wake",
         include_str!("templates/partials/orchestrator-wake.md"),
+    ),
+    (
+        "fleet-sort",
+        include_str!("templates/partials/fleet-sort.md"),
     ),
     (
         "project-run-change",

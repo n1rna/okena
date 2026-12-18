@@ -89,6 +89,10 @@ pub enum Flow {
     /// This machine's orchestrator: the one session that sees and steers
     /// every other one.
     Orchestrator,
+    /// The fleet curator: sorts every session the desktop sees into topics
+    /// and areas, and keeps unfinished work on the map
+    /// (`docs/reference/fleet.md`).
+    FleetCurator,
     /// Taking an idea through a repository's own OpenSpec process — its
     /// `/build` skill when it has one — from the New task form, with the
     /// sources attached. Apart from [`Flow::SpecDraft`], which fills in a
@@ -153,6 +157,7 @@ impl Flow {
             Flow::LoopStalled => "loop-stalled",
             Flow::MachineSetup => "machine-setup",
             Flow::Orchestrator => "orchestrator",
+            Flow::FleetCurator => "fleet-curator",
             Flow::SpecBuild => "spec-build",
             Flow::TestEnvDetect => "test-env-detect",
             Flow::SpecDetect => "spec-detect",
@@ -191,6 +196,7 @@ impl Flow {
             Flow::LoopStalled => "Loop: stalled",
             Flow::MachineSetup => "Set up a machine",
             Flow::Orchestrator => "Orchestrator",
+            Flow::FleetCurator => "Fleet curator",
             Flow::SpecBuild => "Start a spec (OpenSpec)",
             Flow::TestEnvDetect => "Detect a test environment",
             Flow::SpecDetect => "Find a session's spec work",
@@ -351,6 +357,15 @@ impl Flow {
                 // The map entries, specs and knowledge picked at launch.
                 "context",
             ],
+            Flow::FleetCurator => &[
+                // This machine's name.
+                "machine",
+                // Every project on this machine that is not a worktree.
+                "projects",
+                // What the person typed when opening it, as a block.
+                "summary",
+                "context",
+            ],
             Flow::SpecBuild => &[
                 "title",
                 // `Type: feature`, as a block; empty when not given.
@@ -489,6 +504,7 @@ impl Flow {
             Flow::LoopStalled,
             Flow::MachineSetup,
             Flow::Orchestrator,
+            Flow::FleetCurator,
             Flow::SpecBuild,
             Flow::TestEnvDetect,
             Flow::SpecDetect,

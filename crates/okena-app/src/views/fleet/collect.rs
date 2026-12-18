@@ -9,7 +9,13 @@ use okena_app_core::workspace::actions::execute::spec_link_of;
 use okena_core::agent_activity::AgentActivity;
 use okena_core::agent_studio::{Urgency, pr_state};
 use okena_core::api::PrState;
-use okena_core::fleet::{Activity, FleetInput, FleetRun, FleetSession, FleetTicket, ProjectRef};
+use okena_core::fleet::{
+    Activity, FleetInput, FleetRun, FleetSession, FleetTicket, Heat, ProjectRef, heat_of,
+};
+use okena_core::fleet_map::{
+    FleetSnapshot, SnapshotPr, SnapshotProject, SnapshotRun, SnapshotSession, SnapshotTicket,
+};
+use okena_core::harness::AgentPurpose;
 use okena_core::project_run::ProjectRun;
 use okena_core::tasks::{GroupAxis, Task};
 use okena_terminal::TerminalsRegistry;
@@ -23,6 +29,33 @@ pub(super) struct Fetched {
     pub runs: Vec<(String, ProjectRun)>,
     /// Tickets as their provider has them, by the provider's id.
     pub tasks: HashMap<String, Task>,
+    /// The fleet curator's map and how it is doing, from the local daemon.
+    pub curator: Option<CuratorStatus>,
+}
+
+/// `FleetMapGet`'s reply.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+pub(super) struct CuratorStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub min_minutes: u32,
+    #[serde(default)]
+    pub map: Option<okena_core::fleet_map::FleetMap>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub asked_at: Option<i64>,
+    #[serde(default)]
+    pub sorting: bool,
+    #[serde(default)]
+    pub curator: Option<CuratorSession>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+pub(super) struct CuratorSession {
+    /// Its id on the local daemon.
+    pub id: String,
 }
 
 /// What [`collect`] makes: the model's input, and what the view needs to act
@@ -33,6 +66,22 @@ pub(super) struct Collected {
     pub repos: HashMap<String, String>,
     /// The machine each project's run is on, by project group id.
     pub run_machines: HashMap<String, String>,
+    /// What the curator is told of each session beside the model's input:
+    /// its pull requests and its tickets' links, by session id.
+    pub extras: HashMap<String, Extras>,
+}
+
+/// What a session's snapshot carries that the model does not.
+#[derive(Default)]
+pub(super) struct Extras {
+    pub prs: Vec<SnapshotPr>,
+    pub ticket_urls: HashMap<String, String>,
+}
+
+/// Whether `p` is the fleet curator's own session, which sorts the fleet and
+/// is not on it.
+fn is_curator(p: &crate::workspace::state::ProjectData) -> bool {
+    matches!(p.agent_purpose, Some(AgentPurpose::FleetCurator))
 }
 
 /// The machine a client project id lives on.
@@ -87,12 +136,42 @@ pub(super) fn collect(
     let projects = ws.projects();
     let now = now_ms();
     let mut repos: HashMap<String, String> = HashMap::new();
+    let mut extras: HashMap<String, Extras> = HashMap::new();
 
     let sessions: Vec<FleetSession> = projects
         .iter()
-        .filter(|p| p.agent_role().is_some() && !p.is_closed() && p.space_id == space)
+        .filter(|p| {
+            p.agent_role().is_some() && !p.is_closed() && p.space_id == space && !is_curator(p)
+        })
         .filter_map(|p| {
             let info = AgentSessionInfo::collect(ws, terminals, &p.id)?;
+            extras.insert(
+                p.id.clone(),
+                Extras {
+                    prs: info
+                        .assets
+                        .iter()
+                        .filter_map(|a| {
+                            let state = pr_state(a)?;
+                            Some(SnapshotPr {
+                                url: a.url.clone()?,
+                                state: match state {
+                                    PrState::Open => "open",
+                                    PrState::Draft => "draft",
+                                    PrState::Merged => "merged",
+                                    PrState::Closed => "closed",
+                                }
+                                .to_string(),
+                            })
+                        })
+                        .collect(),
+                    ticket_urls: p
+                        .linked_tasks()
+                        .filter(|t| !t.url.is_empty())
+                        .map(|t| (t.display_key.clone(), t.url.clone()))
+                        .collect(),
+                },
+            );
             let repo = session_repos(p, projects)
                 .first()
                 .and_then(|id| ws.project(id))
@@ -173,6 +252,89 @@ pub(super) fn collect(
         },
         repos,
         run_machines,
+        extras,
+    }
+}
+
+/// What the curator is handed: every session of `collected`, by the ids the
+/// map is to name them by, with machines by name (`machine_name`).
+pub(super) fn snapshot(
+    collected: &Collected,
+    space: &str,
+    machine_name: impl Fn(&str) -> String,
+) -> FleetSnapshot {
+    let input = &collected.input;
+    let sessions = input
+        .sessions
+        .iter()
+        .map(|s| {
+            let extras = collected.extras.get(&s.id);
+            SnapshotSession {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                machine: machine_name(&s.machine),
+                repo: s.repo.clone(),
+                tickets: s
+                    .tickets
+                    .iter()
+                    .map(|t| SnapshotTicket {
+                        key: t.key.clone(),
+                        title: t.title.clone(),
+                        url: extras.and_then(|e| e.ticket_urls.get(&t.key).cloned()),
+                        project: t.project.as_ref().map(|p| SnapshotProject {
+                            provider: p.provider.clone(),
+                            id: p.group.clone(),
+                            name: p.name.clone(),
+                        }),
+                    })
+                    .collect(),
+                change: s.change.clone(),
+                prs: extras.map(|e| e.prs.clone()).unwrap_or_default(),
+                state: match heat_of(&s.activity) {
+                    Heat::NeedsYou => "needs you",
+                    Heat::Working => "working",
+                    Heat::Waiting => "waiting",
+                    Heat::Quiet => "quiet",
+                }
+                .to_string(),
+                doing: s.doing.clone(),
+                // By snapshot id when the starter is in it.
+                started_by: s.started_by.as_ref().map(|by| {
+                    input
+                        .sessions
+                        .iter()
+                        .find(|o| okena_core::fleet::same_session(&o.id, by))
+                        .map_or_else(|| by.clone(), |o| o.id.clone())
+                }),
+                idle: s.idle.clone(),
+                last_active_ms: s.last_active_ms,
+            }
+        })
+        .collect();
+    let runs = input
+        .runs
+        .iter()
+        .map(|r| SnapshotRun {
+            project: SnapshotProject {
+                provider: r.project.provider.clone(),
+                id: r.project.group.clone(),
+                name: r.project.name.clone(),
+            },
+            machine: collected
+                .run_machines
+                .get(&r.project.group)
+                .map(|m| machine_name(m))
+                .unwrap_or_default(),
+            sessions: r.sessions.clone(),
+            done: r.progress.0,
+            total: r.progress.1,
+        })
+        .collect();
+    FleetSnapshot {
+        space: space.to_string(),
+        sessions,
+        runs,
+        taken_at: now_ms(),
     }
 }
 
@@ -369,6 +531,7 @@ mod tests {
         let fetched = Fetched {
             runs: Vec::new(),
             tasks: HashMap::from([("ext-s1".to_string(), task_in("s1", "NAN-1", "p1"))]),
+            curator: None,
         };
         let graph = assemble(&collect(&ws, &terminals, &fetched).input);
         assert_eq!(
@@ -396,6 +559,7 @@ mod tests {
         let fetched = Fetched {
             runs: vec![("devbox".into(), run)],
             tasks: HashMap::new(),
+            curator: None,
         };
         let collected = collect(&ws, &okena_terminal::TerminalsRegistry::default(), &fetched);
         assert_eq!(
@@ -434,5 +598,39 @@ mod tests {
             Some(&vec!["ext-remote:dev:s2".to_string()])
         );
         assert_eq!(machines(&ws), [LOCAL_DAEMON_CONNECTION_ID, "dev"]);
+    }
+
+    #[test]
+    fn the_curator_is_not_on_the_fleet_and_the_snapshot_carries_links() {
+        let mut curator = session("cur", "r1", "NAN-9");
+        curator.agent_purpose = Some(AgentPurpose::FleetCurator);
+        let ws = workspace(vec![
+            repo("r1", "okena"),
+            session("s1", "r1", "NAN-1"),
+            curator,
+        ]);
+        let fetched = Fetched {
+            tasks: HashMap::from([("ext-s1".to_string(), task_in("s1", "NAN-1", "p1"))]),
+            ..Fetched::default()
+        };
+        let collected = collect(&ws, &okena_terminal::TerminalsRegistry::default(), &fetched);
+        let ids: Vec<&str> = collected
+            .input
+            .sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, ["s1"], "the curator sorts the fleet, it is not on it");
+
+        let snap = snapshot(&collected, "Work", |m| format!("host {m}"));
+        assert_eq!(snap.space, "Work");
+        let s1 = &snap.sessions[0];
+        assert_eq!(s1.machine, format!("host {LOCAL_DAEMON_CONNECTION_ID}"));
+        assert_eq!(s1.repo.as_deref(), Some("okena"));
+        assert_eq!(s1.tickets[0].url.as_deref(), Some("http://x"));
+        assert_eq!(
+            s1.tickets[0].project.as_ref().map(|p| p.id.as_str()),
+            Some("p1")
+        );
     }
 }

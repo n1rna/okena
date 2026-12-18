@@ -3032,6 +3032,9 @@ pub async fn daemon_command_loop(
                 | ActionRequest::AgentCloseSessions { .. }
                 | ActionRequest::OrchestratorOpen
                 | ActionRequest::OrchestratorStatus
+                | ActionRequest::FleetSort { .. }
+                | ActionRequest::FleetMapGet
+                | ActionRequest::FleetCuratorTool { .. }
                 | ActionRequest::ProjectRunStart { .. }
                 | ActionRequest::ProjectRunControl { .. }),
             ) => {
@@ -3125,6 +3128,24 @@ pub async fn daemon_command_loop(
                             ask(Request::OrchestratorOpen).await.and_then(|r| r)
                         }
                         ActionRequest::OrchestratorStatus => ask(Request::OrchestratorStatus).await,
+                        ActionRequest::FleetSort { snapshot } => {
+                            ask(|reply| Request::FleetSort { snapshot, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::FleetMapGet => ask(Request::FleetMapGet).await,
+                        ActionRequest::FleetCuratorTool {
+                            terminal_id,
+                            tool,
+                            args,
+                        } => ask(|reply| Request::FleetCuratorTool {
+                            terminal_id,
+                            tool,
+                            args,
+                            reply,
+                        })
+                        .await
+                        .and_then(|r| r),
                         _ => unreachable!(),
                     };
                     if let Some(reply) = reply {

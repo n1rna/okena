@@ -11,6 +11,7 @@
 //! [`FleetGraph`] [`assemble`] makes of it where [`layout`] puts it.
 
 use crate::agent_studio::Urgency;
+use crate::fleet_map::{FleetMap, TopicLink, TopicState};
 use std::collections::{HashMap, HashSet};
 
 /// How long a session at its prompt stays [`Heat::Waiting`] before it is
@@ -30,6 +31,8 @@ pub enum TopicKey {
     Repo { name: String },
     /// Sessions with no repository at all.
     Loose,
+    /// A topic of the fleet curator's map, by its id.
+    Curated { id: String },
 }
 
 impl TopicKey {
@@ -41,6 +44,7 @@ impl TopicKey {
             TopicKey::Ticket { .. } => "Ticket",
             TopicKey::Repo { .. } => "Repository",
             TopicKey::Loose => "Loose",
+            TopicKey::Curated { .. } => "Topic",
         }
     }
 
@@ -52,6 +56,7 @@ impl TopicKey {
             TopicKey::Ticket { key } => format!("ticket:{key}"),
             TopicKey::Repo { name } => format!("repo:{name}"),
             TopicKey::Loose => "loose".to_string(),
+            TopicKey::Curated { id } => format!("topic:{id}"),
         }
     }
 }
@@ -198,6 +203,19 @@ pub struct Topic {
     /// Done of all, from the run or the change.
     pub progress: Option<(u32, u32)>,
     pub last_active_ms: u64,
+    /// The area it is in, by id, when the graph has areas.
+    pub area: Option<String>,
+    /// What the curator says of it, for a topic of its map.
+    pub curated: Option<Curated>,
+}
+
+/// What the fleet curator says of a topic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Curated {
+    pub summary: String,
+    pub next: Option<String>,
+    pub state: TopicState,
+    pub links: Vec<TopicLink>,
 }
 
 /// One entry of the needs-you rail.
@@ -217,6 +235,11 @@ pub struct FleetGraph {
     pub topics: Vec<Topic>,
     /// Most urgent first, then most recent.
     pub needs: Vec<NeedItem>,
+    /// The areas, `(id, title)`, in the order to show them. Empty without a
+    /// map.
+    pub areas: Vec<(String, String)>,
+    /// The curator's line on the whole fleet.
+    pub headline: Option<String>,
 }
 
 /// Whether `a` and `b` name the same session, however each is prefixed: a
@@ -419,6 +442,8 @@ pub fn assemble(input: &FleetInput) -> FleetGraph {
                 }
                 TopicKey::Repo { name } => (name.clone(), None),
                 TopicKey::Loose => ("Loose sessions".to_string(), None),
+                // `topic_of` never gives one: only `with_map` makes them.
+                TopicKey::Curated { id } => (id.clone(), None),
             };
             let heat = rows.iter().map(|r| r.heat).min().unwrap_or(Heat::Quiet);
             Topic {
@@ -434,6 +459,8 @@ pub fn assemble(input: &FleetInput) -> FleetGraph {
                 heat,
                 rows,
                 progress,
+                area: None,
+                curated: None,
             }
         })
         .collect();
@@ -445,8 +472,18 @@ pub fn assemble(input: &FleetInput) -> FleetGraph {
             .then(a.key.cmp(&b.key))
     });
 
+    FleetGraph {
+        needs: rank_needs(&topics, sessions),
+        topics,
+        areas: Vec::new(),
+        headline: None,
+    }
+}
+
+/// What needs you, across `topics`: most urgent first, then most recent.
+fn rank_needs(topics: &[Topic], sessions: &[FleetSession]) -> Vec<NeedItem> {
     let mut needs: Vec<(NeedItem, u64)> = Vec::new();
-    for topic in &topics {
+    for topic in topics {
         for row in &topic.rows {
             let Some(s) = sessions.iter().find(|s| s.id == row.session_id) else {
                 continue;
@@ -471,10 +508,146 @@ pub fn assemble(input: &FleetInput) -> FleetGraph {
             .then(bt.cmp(at))
             .then(a.session_id.cmp(&b.session_id))
     });
+    needs.into_iter().map(|(n, _)| n).collect()
+}
 
+/// The area of sessions the curator has not sorted yet.
+pub const UNSORTED_AREA: &str = "_unsorted";
+
+/// The heat a curated topic has from what the curator says, when no live
+/// session says otherwise.
+fn state_heat(state: TopicState) -> Heat {
+    match state {
+        TopicState::NeedsYou => Heat::NeedsYou,
+        TopicState::InProgress => Heat::Working,
+        TopicState::Blocked | TopicState::Waiting | TopicState::ToFinish => Heat::Waiting,
+        TopicState::Done => Heat::Quiet,
+    }
+}
+
+/// The graph of the curator's `map`, with the live sessions of `input` on
+/// its topics. A topic's heat is its sessions' (the map is minutes old, they
+/// are now), raised to Needs you when the curator says so; with none on it,
+/// the curator's state. Sessions the map does not place go, sorted by the
+/// rules of [`assemble`], into an area of their own first. Done topics are
+/// left out unless `show_done`.
+pub fn with_map(input: &FleetInput, map: &FleetMap, show_done: bool) -> FleetGraph {
+    let sessions = &input.sessions;
+    let mut placed: HashSet<usize> = HashSet::new();
+    let mut topics: Vec<(Topic, usize)> = Vec::new();
+    for (order, t) in map.topics.iter().enumerate() {
+        if t.state == TopicState::Done && !show_done {
+            // Its sessions are still the map's: not unsorted.
+            for id in &t.sessions {
+                if let Some(i) = sessions.iter().position(|s| same_session(&s.id, id)) {
+                    placed.insert(i);
+                }
+            }
+            continue;
+        }
+        let mine: Vec<usize> = t
+            .sessions
+            .iter()
+            .filter_map(|id| sessions.iter().position(|s| same_session(&s.id, id)))
+            .filter(|i| placed.insert(*i))
+            .collect();
+        // The rows as `assemble` orders them: starters before the sessions
+        // they started, within this topic only.
+        let sub = FleetInput {
+            sessions: mine.iter().map(|&i| sessions[i].clone()).collect(),
+            runs: input.runs.clone(),
+            changes: input.changes.clone(),
+        };
+        let rows: Vec<FleetRow> = assemble(&sub)
+            .topics
+            .into_iter()
+            .flat_map(|t| t.rows)
+            .collect();
+        let live = rows.iter().map(|r| r.heat).min();
+        let heat = match live {
+            Some(live) if t.state == TopicState::NeedsYou => live.min(Heat::NeedsYou),
+            Some(live) => live,
+            None => state_heat(t.state),
+        };
+        let mut machines: Vec<String> = Vec::new();
+        for r in &rows {
+            if !machines.contains(&r.machine) {
+                machines.push(r.machine.clone());
+            }
+        }
+        let progress = t.links.iter().find_map(|l| match l {
+            TopicLink::Project { id, .. } => input
+                .runs
+                .iter()
+                .find(|r| &r.project.group == id)
+                .map(|r| r.progress),
+            TopicLink::Change { id } => input.changes.get(id).copied(),
+            _ => None,
+        });
+        topics.push((
+            Topic {
+                key: TopicKey::Curated { id: t.id.clone() },
+                title: t.title.clone(),
+                machines,
+                heat,
+                needs: rows.iter().filter(|r| r.heat == Heat::NeedsYou).count(),
+                progress,
+                last_active_ms: mine
+                    .iter()
+                    .map(|&i| sessions[i].last_active_ms)
+                    .max()
+                    .unwrap_or(0),
+                rows,
+                area: Some(t.area.clone()),
+                curated: Some(Curated {
+                    summary: t.summary.clone(),
+                    next: t.next.clone(),
+                    state: t.state,
+                    links: t.links.clone(),
+                }),
+            },
+            order,
+        ));
+    }
+
+    let rest = FleetInput {
+        sessions: (0..sessions.len())
+            .filter(|i| !placed.contains(i))
+            .map(|i| sessions[i].clone())
+            .collect(),
+        runs: input.runs.clone(),
+        changes: input.changes.clone(),
+    };
+    let unsorted = assemble(&rest).topics;
+    let mut areas: Vec<(String, String)> = Vec::new();
+    if !unsorted.is_empty() {
+        areas.push((
+            UNSORTED_AREA.to_string(),
+            "New since the last sort".to_string(),
+        ));
+    }
+    areas.extend(map.areas.iter().map(|a| (a.id.clone(), a.title.clone())));
+
+    // Hottest first, then the curator's order.
+    topics.sort_by(|(a, ai), (b, bi)| {
+        a.heat
+            .cmp(&b.heat)
+            .then(b.needs.cmp(&a.needs))
+            .then(ai.cmp(bi))
+    });
+    let mut all: Vec<Topic> = unsorted
+        .into_iter()
+        .map(|t| Topic {
+            area: Some(UNSORTED_AREA.to_string()),
+            ..t
+        })
+        .collect();
+    all.extend(topics.into_iter().map(|(t, _)| t));
     FleetGraph {
-        topics,
-        needs: needs.into_iter().map(|(n, _)| n).collect(),
+        needs: rank_needs(&all, sessions),
+        topics: all,
+        areas,
+        headline: map.headline.clone(),
     }
 }
 
@@ -486,12 +659,16 @@ pub enum LaneBy {
     Heat,
     /// The machine a topic's first session runs on, in the order first seen.
     Machine,
+    /// The curator's areas, in its order.
+    Area,
 }
 
 /// A topic card's width, in canvas units.
 pub const CARD_W: f32 = 320.0;
 /// A card's header: kind, title, machines, progress.
 pub const CARD_HEADER_H: f32 = 76.0;
+/// A curated card's header: also the summary, the next step and the links.
+pub const CURATED_HEADER_H: f32 = 168.0;
 /// One agent row.
 pub const ROW_H: f32 = 40.0;
 /// Between lanes, and between cards in one.
@@ -499,14 +676,24 @@ pub const GAP: f32 = 24.0;
 /// The lane header above the first card.
 pub const LANE_HEADER_H: f32 = 28.0;
 
-/// A topic card's size. A quiet one is folded to its header.
+/// A topic card's size. A quiet one the curator did not write up is folded
+/// to its header.
 pub fn topic_size(topic: &Topic) -> (f32, f32) {
-    let rows = if topic.heat == Heat::Quiet {
+    let rows = if topic.heat == Heat::Quiet && topic.curated.is_none() {
         0
     } else {
         topic.rows.len()
     };
-    (CARD_W, CARD_HEADER_H + rows as f32 * ROW_H)
+    (CARD_W, header_h(topic) + rows as f32 * ROW_H)
+}
+
+/// The height of a card's header.
+pub fn header_h(topic: &Topic) -> f32 {
+    if topic.curated.is_some() {
+        CURATED_HEADER_H
+    } else {
+        CARD_HEADER_H
+    }
 }
 
 /// One lane: what it stands for and its topics, by index into
@@ -547,6 +734,17 @@ pub fn lanes(graph: &FleetGraph, by: LaneBy) -> Vec<Lane> {
             }
             lanes
         }
+        LaneBy::Area => graph
+            .areas
+            .iter()
+            .map(|(id, title)| Lane {
+                label: title.clone(),
+                heat: None,
+                topics: (0..graph.topics.len())
+                    .filter(|&i| graph.topics[i].area.as_deref() == Some(id))
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -636,7 +834,11 @@ pub fn filter(graph: &FleetGraph, query: &str) -> FleetGraph {
         .topics
         .iter()
         .filter_map(|topic| {
-            if hit(&topic.title) {
+            let curated = topic
+                .curated
+                .as_ref()
+                .is_some_and(|c| hit(&c.summary) || c.next.as_deref().is_some_and(hit));
+            if hit(&topic.title) || curated {
                 return Some(topic.clone());
             }
             let rows: Vec<FleetRow> = topic
@@ -667,7 +869,11 @@ pub fn filter(graph: &FleetGraph, query: &str) -> FleetGraph {
         })
         .cloned()
         .collect();
-    FleetGraph { topics, needs }
+    FleetGraph {
+        topics,
+        needs,
+        ..graph.clone()
+    }
 }
 
 #[cfg(test)]
@@ -1106,5 +1312,142 @@ mod tests {
             }
         );
         assert!(filter(&g, "nothing").topics.is_empty());
+    }
+
+    fn curated_map() -> FleetMap {
+        serde_json::from_value(serde_json::json!({
+            "headline": "One thing needs you.",
+            "areas": [
+                { "id": "harness", "title": "Harness" },
+                { "id": "mobile", "title": "Mobile" }
+            ],
+            "topics": [
+                { "id": "fleet", "area": "harness", "title": "Fleet view",
+                  "summary": "A canvas of all work.", "state": "in_progress",
+                  "sessions": ["a", "b"],
+                  "links": [{ "kind": "project", "provider": "linear", "id": "p1" }] },
+                { "id": "login", "area": "mobile", "title": "Login on resume",
+                  "summary": "Logs out on resume.", "state": "to_finish",
+                  "next": "Merge #12.", "sessions": ["gone"] },
+                { "id": "old", "area": "mobile", "title": "Old thing",
+                  "summary": "Shipped.", "state": "done", "sessions": ["d"] },
+                { "id": "review", "area": "harness", "title": "Review me",
+                  "summary": "Waits on you.", "state": "needs_you", "sessions": ["e"] }
+            ]
+        }))
+        .expect("map")
+    }
+
+    #[test]
+    fn the_curators_map_places_live_sessions_and_keeps_unfinished_work() {
+        let mut b = session("b");
+        b.started_by = Some("a".into());
+        let mut e = session("e");
+        e.activity = Activity::Idle { idle_ms: 1000 };
+        let input = FleetInput {
+            sessions: vec![session("a"), b, session("c"), session("d"), e],
+            runs: vec![run("p1", None, &[])],
+            changes: HashMap::new(),
+        };
+        let g = with_map(&input, &curated_map(), false);
+        assert_eq!(g.headline.as_deref(), Some("One thing needs you."));
+        let ids: Vec<&str> = g.areas.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [UNSORTED_AREA, "harness", "mobile"],
+            "new sessions first"
+        );
+
+        let fleet = topic(&g, &TopicKey::Curated { id: "fleet".into() });
+        let rows: Vec<(&str, usize)> = fleet
+            .rows
+            .iter()
+            .map(|r| (r.session_id.as_str(), r.depth))
+            .collect();
+        assert_eq!(rows, [("a", 0), ("b", 1)], "a session it started under it");
+        assert_eq!(fleet.heat, Heat::Working);
+        assert_eq!(
+            fleet.progress,
+            Some((2, 5)),
+            "the run's, through the project link"
+        );
+        assert_eq!(fleet.area.as_deref(), Some("harness"));
+
+        // Nobody on it, and still there: the curator says it is unfinished.
+        let login = topic(&g, &TopicKey::Curated { id: "login".into() });
+        assert!(login.rows.is_empty());
+        assert_eq!(login.heat, Heat::Waiting);
+        assert_eq!(
+            login.curated.as_ref().and_then(|c| c.next.as_deref()),
+            Some("Merge #12.")
+        );
+
+        // The curator says it needs you; the idle agent on it does not.
+        let review = topic(
+            &g,
+            &TopicKey::Curated {
+                id: "review".into(),
+            },
+        );
+        assert_eq!(review.heat, Heat::NeedsYou);
+
+        // `c` is on no topic: unsorted, by the static rules.
+        let unsorted: Vec<&Topic> = g
+            .topics
+            .iter()
+            .filter(|t| t.area.as_deref() == Some(UNSORTED_AREA))
+            .collect();
+        assert_eq!(unsorted.len(), 1);
+        assert_eq!(unsorted[0].rows[0].session_id, "c");
+
+        // Done is hidden, and its session is not unsorted for it.
+        assert!(
+            g.topics
+                .iter()
+                .all(|t| t.key != TopicKey::Curated { id: "old".into() })
+        );
+        assert!(
+            g.topics
+                .iter()
+                .flat_map(|t| &t.rows)
+                .all(|r| r.session_id != "d")
+        );
+        let shown = with_map(&input, &curated_map(), true);
+        assert!(
+            shown
+                .topics
+                .iter()
+                .any(|t| t.key == TopicKey::Curated { id: "old".into() })
+        );
+
+        // Lanes by area follow the curator's areas; a written-up card does not fold.
+        let lanes = lanes(&g, LaneBy::Area);
+        let labels: Vec<&str> = lanes.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["New since the last sort", "Harness", "Mobile"]);
+        assert_eq!(topic_size(login).1, CURATED_HEADER_H);
+    }
+
+    #[test]
+    fn a_session_needing_you_lifts_its_curated_topic_and_the_filter_reads_summaries() {
+        let mut a = session("a");
+        a.activity = Activity::NeedsYou(Urgency::Blocking);
+        let input = FleetInput {
+            sessions: vec![a, session("b")],
+            runs: vec![],
+            changes: HashMap::new(),
+        };
+        let g = with_map(&input, &curated_map(), false);
+        let fleet = topic(&g, &TopicKey::Curated { id: "fleet".into() });
+        assert_eq!(fleet.heat, Heat::NeedsYou, "now beats the map");
+        assert_eq!(g.needs.len(), 1);
+        assert_eq!(
+            g.topics[0].key,
+            TopicKey::Curated { id: "fleet".into() },
+            "hottest first"
+        );
+
+        let found = filter(&g, "logs out");
+        assert_eq!(found.topics.len(), 1);
+        assert_eq!(found.areas, g.areas, "the areas stay");
     }
 }

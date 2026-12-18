@@ -428,6 +428,9 @@ pub enum SessionBrief {
     /// `orchestrator` flow, which also names the machine, the autonomy mode
     /// and its projects.
     Orchestrator,
+    /// This machine's fleet curator (`FleetSort`). Briefed by the
+    /// `fleet-curator` flow.
+    FleetCurator,
 }
 
 impl SessionBrief {
@@ -437,6 +440,7 @@ impl SessionBrief {
         match self {
             SessionBrief::ExtensionBuild => "extension-build",
             SessionBrief::Orchestrator => "orchestrator",
+            SessionBrief::FleetCurator => "fleet-curator",
         }
     }
 }
@@ -480,6 +484,9 @@ pub enum AgentPurpose {
     Automation { job: String },
     /// This machine's orchestrator, started by `OrchestratorOpen`.
     Orchestrator,
+    /// This machine's fleet curator, started by `FleetSort`: it sorts every
+    /// session into the fleet map and is not itself on it.
+    FleetCurator,
     /// Started by an action of an extension installed from git, about one of
     /// its items (a row's id) when it names one.
     Extension {

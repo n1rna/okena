@@ -86,7 +86,10 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         // its minute; a tool call may start a session or cut a worktree.
         ActionRequest::OrchestratorTool { .. }
         | ActionRequest::OrchestratorOpen
-        | ActionRequest::OrchestratorStatus => ActionClientKind::LongMutation,
+        | ActionRequest::OrchestratorStatus
+        | ActionRequest::FleetSort { .. }
+        | ActionRequest::FleetMapGet
+        | ActionRequest::FleetCuratorTool { .. } => ActionClientKind::LongMutation,
         // A handover pushes and fetches a snapshot of the checkout and cuts a
         // worktree on the other machine, hooks and all.
         ActionRequest::AgentHandover { .. }

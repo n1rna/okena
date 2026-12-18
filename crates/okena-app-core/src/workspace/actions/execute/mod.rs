@@ -1499,6 +1499,9 @@ pub fn execute_action(
         | ActionRequest::AgentCloseSessions { .. }
         | ActionRequest::OrchestratorOpen
         | ActionRequest::OrchestratorStatus
+        | ActionRequest::FleetSort { .. }
+        | ActionRequest::FleetMapGet
+        | ActionRequest::FleetCuratorTool { .. }
         | ActionRequest::ProjectRunStart { .. }
         | ActionRequest::ProjectRunStatus { .. }
         | ActionRequest::ProjectRunControl { .. } => {

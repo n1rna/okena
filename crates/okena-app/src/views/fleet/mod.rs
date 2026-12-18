@@ -1,6 +1,7 @@
 //! The Fleet harness view: every piece of work in the active space as a
-//! topic card with its agents, in lanes by how much it wants you, beside a
-//! rail of what needs you. See `docs/reference/fleet.md`.
+//! topic card with its agents. The fleet curator, a standing agent, sorts it
+//! into topics and areas; live session state is drawn over its map. See
+//! `docs/reference/fleet.md`.
 //!
 //! The model is `okena_core::fleet`; this builds its input from the mirror
 //! (`collect`), reads what the mirror lacks — each machine's project runs,
@@ -54,7 +55,13 @@ pub struct FleetView {
     reading: bool,
     /// When the view was last drawn: it reads only while on screen.
     drawn_at: Option<Instant>,
-    lanes: LaneBy,
+    /// The lanes picked by hand; else by area once there is a map, by heat
+    /// before.
+    lane_choice: Option<LaneBy>,
+    /// Show the topics the curator called done.
+    show_done: bool,
+    /// A sort ask is on its way to the daemon.
+    asking: bool,
     /// The pan and zoom. `None` until fitted.
     view: Option<View>,
     /// Where the canvas is on screen, captured as it paints.
@@ -69,7 +76,7 @@ pub struct FleetView {
     selected: Option<TopicKey>,
     /// What the fleet is narrowed to.
     filter: Entity<SimpleInputState>,
-    /// The rail's answer box, open under one session's item.
+    /// The answer box, open for one session.
     answering: Option<(String, Entity<SimpleInputState>)>,
     sending: bool,
 }
@@ -128,7 +135,9 @@ impl FleetView {
             tickets_at: None,
             reading: false,
             drawn_at: None,
-            lanes: LaneBy::Heat,
+            lane_choice: None,
+            show_done: false,
+            asking: false,
             view: None,
             bounds: Rc::new(RefCell::new(Bounds::default())),
             drag: Drag::None,
@@ -187,8 +196,17 @@ impl FleetView {
             Vec::new()
         };
 
+        let local = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let (runs, tasks) = crate::blocking::unblock(move || {
+            let (runs, tasks, curator) = crate::blocking::unblock(move || {
+                let curator = local
+                    .post_action(ActionRequest::FleetMapGet)
+                    .and_then(|v| {
+                        serde_json::from_value::<collect::CuratorStatus>(v.unwrap_or_default())
+                            .map_err(|e| e.to_string())
+                    })
+                    .map_err(|e| log::debug!("[fleet] no map from the curator: {e}"))
+                    .ok();
                 let mut runs = Vec::new();
                 for (machine, client) in machines {
                     // A machine without project runs, or not answering, has
@@ -224,12 +242,27 @@ impl FleetView {
                     }
                     found
                 });
-                (runs, tasks)
+                (runs, tasks, curator)
             })
             .await;
             cx.update(|cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.reading = false;
+                    if this.fetched.curator != curator {
+                        let first_map = this
+                            .fetched
+                            .curator
+                            .as_ref()
+                            .is_none_or(|c| c.map.is_none())
+                            && curator.as_ref().is_some_and(|c| c.map.is_some());
+                        this.fetched.curator = curator;
+                        if first_map {
+                            // Lanes by area from now on: refit to them.
+                            this.view = None;
+                            this.placed.clear();
+                        }
+                        cx.notify();
+                    }
                     if this.fetched.runs != runs {
                         this.fetched.runs = runs;
                         cx.notify();
@@ -243,10 +276,118 @@ impl FleetView {
                             .collect();
                         cx.notify();
                     }
+                    this.sort_if_changed(false, cx);
                 });
             });
         })
         .detach();
+    }
+
+    // ─── The curator ────────────────────────────────────────────────────────
+
+    /// The space showing, by name, for the curator.
+    fn space_name(&self, cx: &App) -> String {
+        let active = self.workspace.read(cx).active_space().to_string();
+        okena_workspace::spaces_state::spaces(cx)
+            .into_iter()
+            .find(|s| s.id == active)
+            .map_or(active, |s| s.name)
+    }
+
+    /// Ask the curator to sort the fleet: when `force` (**Re-sort**), now;
+    /// otherwise when what the sessions are on changed since the last ask,
+    /// no sort is under way, and the last ask is `min_minutes` old.
+    pub(super) fn sort_if_changed(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(status) = self.fetched.curator.clone() else {
+            if force {
+                crate::views::panels::toast::ToastManager::error(
+                    "The fleet curator has not answered yet",
+                    cx,
+                );
+            }
+            return;
+        };
+        if !status.enabled || self.asking {
+            return;
+        }
+        // The first sort waits for the tickets' projects: they are most of
+        // what places a session.
+        if !force && self.tickets_at.is_none() {
+            return;
+        }
+        let collected = collect::collect(self.workspace.read(cx), &self.terminals, &self.fetched);
+        if collected.input.sessions.is_empty() && status.map.is_none() {
+            return;
+        }
+        let space = self.space_name(cx);
+        let snapshot = collect::snapshot(&collected, &space, |m| {
+            crate::views::host_route::host_name(m, cx)
+        });
+        if !force {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let recent = status
+                .asked_at
+                .is_some_and(|at| now - at < i64::from(status.min_minutes.max(1)) * 60);
+            if status.sorting
+                || recent
+                || status.fingerprint.as_deref() == Some(snapshot.fingerprint().as_str())
+            {
+                return;
+            }
+        }
+        self.asking = true;
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let result = crate::blocking::unblock(move || {
+                client.post_action(ActionRequest::FleetSort { snapshot })
+            })
+            .await;
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.asking = false;
+                    match result {
+                        Ok(_) => {
+                            if let Some(status) = this.fetched.curator.as_mut() {
+                                status.sorting = true;
+                            }
+                        }
+                        Err(e) if force => crate::views::panels::toast::ToastManager::error(
+                            format!("Could not ask the fleet curator: {e}"),
+                            cx,
+                        ),
+                        Err(e) => log::warn!("[fleet] could not ask the curator: {e}"),
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// The curator's session, by the id this window knows it by.
+    pub(super) fn curator_session(&self) -> Option<String> {
+        let id = &self.fetched.curator.as_ref()?.curator.as_ref()?.id;
+        Some(crate::views::components::project_nav::client_project_id(
+            self.client.connection_id(),
+            id,
+        ))
+    }
+
+    /// Open the curator's session, to see it work or tell it how to sort.
+    pub(super) fn open_curator(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.curator_session() {
+            self.open_session(&id, cx);
+        }
+    }
+
+    pub(super) fn toggle_done(&mut self, cx: &mut Context<Self>) {
+        self.show_done = !self.show_done;
+        self.placed.clear();
+        self.view = None;
+        cx.notify();
     }
 
     // ─── Model ──────────────────────────────────────────────────────────────
@@ -261,11 +402,12 @@ impl FleetView {
         HashMap<TopicKey, (f32, f32)>,
     ) {
         let collected = collect::collect(self.workspace.read(cx), &self.terminals, &self.fetched);
-        let graph = okena_core::fleet::filter(
-            &okena_core::fleet::assemble(&collected.input),
-            self.filter.read(cx).value(),
-        );
-        let mut at = okena_core::fleet::layout(&graph, self.lanes);
+        let graph = match self.map() {
+            Some(map) => okena_core::fleet::with_map(&collected.input, map, self.show_done),
+            None => okena_core::fleet::assemble(&collected.input),
+        };
+        let graph = okena_core::fleet::filter(&graph, self.filter.read(cx).value());
+        let mut at = okena_core::fleet::layout(&graph, self.lanes());
         for (key, origin) in &self.placed {
             if let Some(slot) = at.get_mut(key) {
                 *slot = *origin;
@@ -317,9 +459,28 @@ impl FleetView {
         self.fit(cx);
     }
 
+    /// The curator's map, when it has published one and is on.
+    pub(super) fn map(&self) -> Option<&okena_core::fleet_map::FleetMap> {
+        self.fetched
+            .curator
+            .as_ref()
+            .filter(|c| c.enabled)
+            .and_then(|c| c.map.as_ref())
+    }
+
+    /// The lanes showing.
+    pub(super) fn lanes(&self) -> LaneBy {
+        match (self.lane_choice, self.map()) {
+            (Some(LaneBy::Area), None) => LaneBy::Heat,
+            (Some(choice), _) => choice,
+            (None, Some(_)) => LaneBy::Area,
+            (None, None) => LaneBy::Heat,
+        }
+    }
+
     fn set_lanes(&mut self, lanes: LaneBy, cx: &mut Context<Self>) {
-        if self.lanes != lanes {
-            self.lanes = lanes;
+        if self.lanes() != lanes {
+            self.lane_choice = Some(lanes);
             self.placed.clear();
             self.fit(cx);
         }
@@ -397,8 +558,39 @@ impl FleetView {
         });
     }
 
+    /// Open a task manager project's studio, on the machine its run is on.
+    fn open_project_studio(
+        &self,
+        provider: &str,
+        group: &str,
+        title: &str,
+        collected: &collect::Collected,
+        cx: &mut Context<Self>,
+    ) {
+        let machine = collected.run_machines.get(group).cloned();
+        let centre = okena_core::project_studio::StudioCentre {
+            provider: provider.to_string(),
+            group_id: group.to_string(),
+            title: title.to_string(),
+            url: None,
+        };
+        let connection_id = machine.filter(|m| m != LOCAL_DAEMON_CONNECTION_ID);
+        self.leave_for("", cx);
+        self.request_broker.update(cx, |broker, cx| {
+            broker.push_overlay_request(
+                OverlayRequest::ProjectStudio {
+                    connection_id,
+                    centre,
+                },
+                cx,
+            );
+        });
+    }
+
     /// Open what a topic is about: a project's studio, a change's studio, the
-    /// agent studio of a ticket's agent, a repository's main checkout.
+    /// agent studio of a ticket's agent, a repository's main checkout. A
+    /// curated topic: its project's studio, else its first agent's studio,
+    /// else its first link in the browser.
     fn open_topic(&self, key: &TopicKey, cx: &mut Context<Self>) {
         let (graph, collected, _) = self.model(cx);
         let Some(topic) = graph.topics.iter().find(|t| &t.key == key) else {
@@ -407,24 +599,35 @@ impl FleetView {
         let first = topic.rows.first().map(|r| r.session_id.clone());
         match key {
             TopicKey::Project { provider, group } => {
-                let machine = collected.run_machines.get(group).cloned();
-                let centre = okena_core::project_studio::StudioCentre {
-                    provider: provider.clone(),
-                    group_id: group.clone(),
-                    title: topic.title.clone(),
-                    url: None,
-                };
-                let connection_id = machine.filter(|m| m != LOCAL_DAEMON_CONNECTION_ID);
-                self.leave_for("", cx);
-                self.request_broker.update(cx, |broker, cx| {
-                    broker.push_overlay_request(
-                        OverlayRequest::ProjectStudio {
-                            connection_id,
-                            centre,
-                        },
-                        cx,
-                    );
+                self.open_project_studio(provider, group, &topic.title, &collected, cx);
+            }
+            TopicKey::Curated { .. } => {
+                let links = topic
+                    .curated
+                    .as_ref()
+                    .map(|c| c.links.clone())
+                    .unwrap_or_default();
+                let project = links.iter().find_map(|l| match l {
+                    okena_core::fleet_map::TopicLink::Project { provider, id, name } => {
+                        Some((provider.clone(), id.clone(), name.clone()))
+                    }
+                    _ => None,
                 });
+                let on_change = links
+                    .iter()
+                    .any(|l| matches!(l, okena_core::fleet_map::TopicLink::Change { .. }));
+                if let Some((provider, id, name)) = project {
+                    let title = if name.is_empty() {
+                        topic.title.clone()
+                    } else {
+                        name
+                    };
+                    self.open_project_studio(&provider, &id, &title, &collected, cx);
+                } else if let Some(id) = first {
+                    self.open_studio(&id, on_change, cx);
+                } else if let Some(url) = links.iter().find_map(|l| l.url()) {
+                    cx.open_url(url);
+                }
             }
             TopicKey::Change { .. } => {
                 if let Some(id) = first {
@@ -533,7 +736,8 @@ impl FleetView {
     /// Move the selection, and bring its card into sight.
     fn move_selection(&mut self, step: Step, cx: &mut Context<Self>) {
         let (graph, _, at) = self.model(cx);
-        let Some(next) = okena_core::fleet::step(&graph, self.lanes, self.selected.as_ref(), step)
+        let Some(next) =
+            okena_core::fleet::step(&graph, self.lanes(), self.selected.as_ref(), step)
         else {
             return;
         };
@@ -557,7 +761,7 @@ impl FleetView {
 
     // ─── Answering ──────────────────────────────────────────────────────────
 
-    /// Open (or shut) the answer box under `session`'s item in the rail.
+    /// Open (or shut) the answer box for `session`.
     fn toggle_answer(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.answering.as_ref().is_some_and(|(s, _)| s == session) {
             self.answering = None;

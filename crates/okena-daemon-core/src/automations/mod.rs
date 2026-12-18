@@ -13,6 +13,7 @@
 
 mod approve;
 mod chores;
+mod fleet;
 pub(crate) mod gh;
 mod intake;
 pub mod integrations;
@@ -101,6 +102,19 @@ pub enum Request {
     },
     OrchestratorOpen(oneshot::Sender<Result<serde_json::Value, String>>),
     OrchestratorStatus(oneshot::Sender<serde_json::Value>),
+    /// Sort this snapshot into the fleet map (start or tell the curator).
+    FleetSort {
+        snapshot: okena_core::fleet_map::FleetSnapshot,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    FleetMapGet(oneshot::Sender<serde_json::Value>),
+    /// A tool call from the agent in `terminal_id`, the curator's only.
+    FleetCuratorTool {
+        terminal_id: String,
+        tool: String,
+        args: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
     /// Start a project run; replies with it, then runs its first minute.
     ProjectRunStart {
         spec: okena_core::project_run::ProjectRunSpec,
@@ -271,6 +285,8 @@ impl Engine {
     async fn minute(&mut self) {
         // Claims made by hand are followed whether or not automations run.
         crate::claims::tick(&self.workspace).await;
+        // So is the fleet curator: it has its own switch, checked on ask.
+        self.deliver_fleet().await;
         let config = self.config();
         if !config.enabled {
             return;
@@ -397,6 +413,20 @@ impl Engine {
             }
             Request::OrchestratorStatus(reply) => {
                 let _ = reply.send(self.orchestrator_status(&config));
+            }
+            Request::FleetSort { snapshot, reply } => {
+                let _ = reply.send(self.fleet_sort(&config, snapshot).await);
+            }
+            Request::FleetMapGet(reply) => {
+                let _ = reply.send(self.fleet_map_get(&config));
+            }
+            Request::FleetCuratorTool {
+                terminal_id,
+                tool,
+                args,
+                reply,
+            } => {
+                let _ = reply.send(self.fleet_curator_tool(&terminal_id, &tool, &args));
             }
             Request::ProjectRunStart { spec, reply } => {
                 match self.project_run_start(&config, spec).await {

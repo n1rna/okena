@@ -63,6 +63,13 @@ fn goal_field(brief: Option<SessionBrief>) -> GoalField {
             hint: "Anything the orchestrator should know from the start. Optional.",
             required: false,
         },
+        // Started by the Fleet view; listed for the same reason.
+        Some(SessionBrief::FleetCurator) => GoalField {
+            label: "Note",
+            placeholder: "",
+            hint: "How you want the fleet sorted. Optional.",
+            required: false,
+        },
     }
 }
 

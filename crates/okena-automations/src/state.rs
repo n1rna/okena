@@ -24,6 +24,9 @@ pub struct AutomationsState {
     pub reviewer_rotation: usize,
     /// This machine's orchestrator session and the wakes sessions set.
     pub orchestrator: crate::orchestrator::OrchestratorState,
+    /// The fleet curator's session, the map it published and the snapshot
+    /// it was last asked to sort.
+    pub fleet: crate::fleet::FleetState,
     /// Project runs: active ones, then the newest that ended.
     pub runs: Vec<okena_core::project_run::ProjectRun>,
 }

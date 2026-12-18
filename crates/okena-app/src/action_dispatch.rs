@@ -2228,6 +2228,9 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::OrchestratorTool { .. }
         | ActionRequest::OrchestratorOpen
         | ActionRequest::OrchestratorStatus
+        | ActionRequest::FleetSort { .. }
+        | ActionRequest::FleetMapGet
+        | ActionRequest::FleetCuratorTool { .. }
         | ActionRequest::AgentHandover { .. }
         | ActionRequest::AgentHandoverUpload { .. }
         | ActionRequest::AgentHandoverReceive { .. }

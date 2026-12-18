@@ -7,15 +7,15 @@ blocked-by: [] # follows sprint-2026-12-17-fleet-view
 # 05 — Fleet view, later phases
 
 **Summary.** What the [fleet view sprint](../archive/sprint-2026-12-17-fleet-view.md)
-left out: acting on work from the fleet, topics you make yourself, parked
+left out: acting on work from the fleet, moving a session by hand, parked
 work, saved layout, and other clients.
 
 ## Problem
 
 Phase 1 is for seeing work and jumping into it. Every action still happens
-in a terminal or a studio. Work that does not fit the automatic topics
-cannot be grouped, and Linear projects or spec changes with no agent are
-not on the fleet at all.
+in a terminal or a studio. The fleet curator groups the work, but a session
+it placed wrong can only be fixed by telling it, and Linear projects or spec
+changes nobody has touched are not on the fleet at all.
 
 ## Approach / acceptance
 
@@ -25,10 +25,9 @@ not on the fleet at all.
     Note, the same as in the project studio.
   - **New agent** on a topic, which starts a session briefed with the
     topic's project, change or ticket.
-- **Your own topics (phase 3):**
-  - A named topic that holds any sessions. It is kept on the daemon, so every
-    client sees it, through a new action pair.
-  - A session in a topic you made leaves its automatic topic.
+- **Moving a session by hand:** dragging an agent row onto another topic
+  tells the fleet curator, which keeps it there on later sorts. (Topics
+  themselves are the curator's; you steer it from its session.)
 - **Parked work (phase 3):** Linear projects and spec changes with no live
   session, shown as faded cards with **Start agent**. They are read from the
   task provider and the spec stores.

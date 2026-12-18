@@ -1226,6 +1226,32 @@ fn session_tool_definitions() -> Value {
                 "required": ["session"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "okena_fleet_snapshot",
+            "description":
+                "The fleet to sort: every agent session the person's desktop sees in the \
+                 active space, on every machine (`snapshot`), the map you published last \
+                 (`map`) and why you are asked (`reason`). Fleet curator only.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "okena_fleet_publish",
+            "description":
+                "Publish the whole fleet map: `areas` (id, title, summary?), `topics` (id, \
+                 area, title, summary, state: needs_you | in_progress | blocked | waiting | \
+                 to_finish | done, next?, sessions: snapshot ids, links) and `headline`. \
+                 Replaces the last map; a mistake is refused with what to fix. Fleet \
+                 curator only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "headline": { "type": "string" },
+                    "areas": { "type": "array", "items": { "type": "object" } },
+                    "topics": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["areas", "topics"]
+            }
         }
     ])
 }
@@ -1309,6 +1335,7 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         | "okena_settle_session"
         | "okena_start_session"
         | "okena_loop_session" => orchestrator_tool(name, &args),
+        "okena_fleet_snapshot" | "okena_fleet_publish" => fleet_tool(name, &args),
         other => {
             return Err(rpc_error(
                 METHOD_NOT_FOUND,
@@ -1341,6 +1368,17 @@ fn orchestrator_body(name: &str, args: &Value, terminal_id: &str) -> Value {
 fn orchestrator_tool(name: &str, args: &Value) -> Result<Value, String> {
     let terminal_id = session_terminal(std::env::var("OKENA_TERMINAL_ID").ok())?;
     action(&orchestrator_body(name, args, &terminal_id))
+}
+
+/// A fleet curator tool: the daemon checks the caller is the curator.
+fn fleet_tool(name: &str, args: &Value) -> Result<Value, String> {
+    let terminal_id = session_terminal(std::env::var("OKENA_TERMINAL_ID").ok())?;
+    action(&json!({
+        "action": "fleet_curator_tool",
+        "terminal_id": terminal_id,
+        "tool": name,
+        "args": args,
+    }))
 }
 
 // ─── Session identity ────────────────────────────────────────────────────────
@@ -3297,6 +3335,8 @@ mod tests {
                 "okena_extension_action",
                 "okena_extension_query",
                 "okena_extension_tools",
+                "okena_fleet_publish",
+                "okena_fleet_snapshot",
                 "okena_get_task",
                 "okena_list_containers",
                 "okena_list_projects",

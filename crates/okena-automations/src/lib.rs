@@ -9,6 +9,7 @@ pub mod chores;
 pub mod claims;
 pub mod config;
 pub mod cron;
+pub mod fleet;
 pub mod github;
 pub mod intake;
 pub mod loops;

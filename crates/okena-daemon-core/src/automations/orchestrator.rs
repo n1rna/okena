@@ -237,29 +237,7 @@ impl Engine {
                 _ => self.state.orchestrator.wakes.retain(|w| w.session != id),
             }
         }
-        let (home_id, home_path) = if oc.project.trim().is_empty() {
-            let ws = self.workspace.lock();
-            let candidates: Vec<_> = ws
-                .projects()
-                .iter()
-                .filter(|p| !p.is_any_agent_session() && p.worktree_info.is_none())
-                .collect();
-            // A git checkout first: the home folder (a box's "Default" project) makes
-            // Claude ask to trust it on every start, and nobody is there to answer.
-            let home = std::env::var("HOME").ok();
-            candidates
-                .iter()
-                .find(|p| {
-                    home.as_deref() != Some(p.path.trim_end_matches('/'))
-                        && std::path::Path::new(&p.path).join(".git").exists()
-                })
-                .or_else(|| candidates.first())
-                .map(|p| (p.id.clone(), p.path.clone()))
-                .ok_or("there is no project on this machine for the orchestrator to run in")?
-        } else {
-            self.resolve_project(&oc.project)
-                .ok_or_else(|| format!("no project `{}` on this machine", oc.project))?
-        };
+        let (home_id, home_path) = self.standing_project(&oc.project, "orchestrator")?;
         let mut start = json!({
             "action": "agent_start_session",
             "goal": "",
@@ -282,6 +260,39 @@ impl Engine {
         self.state.orchestrator.session = Some(id.clone());
         self.save();
         Ok(json!({ "project_id": id, "started": true }))
+    }
+
+    /// Where a standing agent of this machine (the orchestrator, the fleet
+    /// curator) runs: the project `configured` names, else the first git
+    /// checkout that is not a worktree, else the first such project.
+    pub(super) fn standing_project(
+        &self,
+        configured: &str,
+        who: &str,
+    ) -> Result<(String, String), String> {
+        if !configured.trim().is_empty() {
+            return self
+                .resolve_project(configured)
+                .ok_or_else(|| format!("no project `{configured}` on this machine"));
+        }
+        let ws = self.workspace.lock();
+        let candidates: Vec<_> = ws
+            .projects()
+            .iter()
+            .filter(|p| !p.is_any_agent_session() && p.worktree_info.is_none())
+            .collect();
+        // A git checkout first: the home folder (a box's "Default" project) makes
+        // Claude ask to trust it on every start, and nobody is there to answer.
+        let home = std::env::var("HOME").ok();
+        candidates
+            .iter()
+            .find(|p| {
+                home.as_deref() != Some(p.path.trim_end_matches('/'))
+                    && std::path::Path::new(&p.path).join(".git").exists()
+            })
+            .or_else(|| candidates.first())
+            .map(|p| (p.id.clone(), p.path.clone()))
+            .ok_or_else(|| format!("there is no project on this machine for the {who} to run in"))
     }
 
     pub fn orchestrator_status(&self, config: &AutomationsConfig) -> Value {
@@ -382,7 +393,7 @@ impl Engine {
     }
 
     /// The session whose layout holds `terminal_id`.
-    fn session_of_terminal(&self, terminal_id: &str) -> Option<String> {
+    pub(super) fn session_of_terminal(&self, terminal_id: &str) -> Option<String> {
         let terminal_id = terminal_id.trim();
         if terminal_id.is_empty() {
             return None;
@@ -399,7 +410,7 @@ impl Engine {
             .map(|p| p.id.clone())
     }
 
-    fn activity_of(&self, project: &ProjectData) -> Option<AgentActivity> {
+    pub(super) fn activity_of(&self, project: &ProjectData) -> Option<AgentActivity> {
         let terminal = project.layout.as_ref()?.agent_terminal_id()?;
         self.activity.activities().get(&terminal).copied()
     }
@@ -430,6 +441,15 @@ impl Engine {
             .cloned()
             .collect();
         if let Some(p) = sessions.iter().find(|p| p.id == spec) {
+            return Ok(p.clone());
+        }
+        // A desktop's id for it (`remote:<connection>:<id>`, as the fleet
+        // snapshot names sessions): the id is its last part.
+        if let Some(id) = spec
+            .strip_prefix("remote:")
+            .and_then(|r| r.rsplit(':').next())
+            && let Some(p) = sessions.iter().find(|p| p.id == id)
+        {
             return Ok(p.clone());
         }
         let matches = |pred: &dyn Fn(&ProjectData) -> bool| -> Vec<&ProjectData> {
@@ -1001,7 +1021,7 @@ fn branch_exists(path: &str, branch: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::trim_screen;
     use crate::automations::Engine;
     use okena_automations::AutomationsConfig;
@@ -1045,7 +1065,7 @@ mod tests {
 
     /// An engine over a workspace with a repo, the orchestrator and one
     /// worker session; the receiving end of its bridge, to see what it sent.
-    fn engine() -> (Engine, BridgeReceiver) {
+    pub(in crate::automations) fn engine() -> (Engine, BridgeReceiver) {
         let mut data = crate::test_support::empty_workspace_data();
         data.projects = vec![
             project("repo", "/work/repo", Some("t-repo"), false),
@@ -1083,7 +1103,7 @@ mod tests {
 
     /// Answer every action the engine sends with `Ok`, and hand back what
     /// was sent.
-    fn answer_all(rx: BridgeReceiver) -> Arc<Mutex<Vec<ActionRequest>>> {
+    pub(in crate::automations) fn answer_all(rx: BridgeReceiver) -> Arc<Mutex<Vec<ActionRequest>>> {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let seen = sent.clone();
         tokio::spawn(async move {

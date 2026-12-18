@@ -1,5 +1,5 @@
 //! Drawing the fleet: lane headers and topic cards on the canvas, a toolbar
-//! that does not move with it, and the needs-you rail beside it.
+//! that does not move with it, and the answer box over the canvas.
 
 use super::{DOTS_BELOW_ZOOM, FleetView, fitted};
 use crate::theme::theme;
@@ -8,16 +8,13 @@ use crate::views::canvas_kit::{Rect, View, muted, toolbar_button};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
-use okena_core::agent_studio::Urgency;
 use okena_core::fleet::{
-    CARD_HEADER_H, FleetGraph, FleetRow, Heat, LANE_HEADER_H, LaneBy, NeedItem, ROW_H, Topic,
-    TopicKey, lanes, topic_size,
+    Curated, FleetGraph, FleetRow, Heat, LANE_HEADER_H, LaneBy, ROW_H, Topic, TopicKey, header_h,
+    lanes, topic_size,
 };
+use okena_core::fleet_map::{TopicLink, TopicState};
 use okena_core::theme::ThemeColors;
 use std::time::Instant;
-
-/// The rail's width, in pixels.
-const RAIL_W: f32 = 300.0;
 
 fn heat_color(heat: Heat, t: &ThemeColors) -> u32 {
     match heat {
@@ -28,19 +25,28 @@ fn heat_color(heat: Heat, t: &ThemeColors) -> u32 {
     }
 }
 
-fn urgency_color(urgency: Urgency, t: &ThemeColors) -> u32 {
-    match urgency {
-        Urgency::Blocking => t.error,
-        Urgency::Failing => t.warning,
-        Urgency::Review => t.term_magenta,
+fn state_color(state: TopicState, t: &ThemeColors) -> u32 {
+    match state {
+        TopicState::NeedsYou => t.error,
+        TopicState::InProgress => t.term_blue,
+        TopicState::Blocked => t.term_magenta,
+        TopicState::Waiting => t.warning,
+        TopicState::ToFinish => t.term_cyan,
+        TopicState::Done => t.success,
     }
 }
 
-fn urgency_label(urgency: Urgency) -> &'static str {
-    match urgency {
-        Urgency::Blocking => "Blocking",
-        Urgency::Failing => "Failing",
-        Urgency::Review => "Your turn",
+/// How long ago `at` (unix seconds) was, in a few words.
+fn ago(at: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(at);
+    match (now - at).max(0) {
+        s if s < 60 => "just now".to_string(),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s if s < 86_400 => format!("{} h ago", s / 3600),
+        s => format!("{} d ago", s / 86_400),
     }
 }
 
@@ -116,12 +122,13 @@ impl Render for FleetView {
             }))
             .child(capture);
 
-        for (column, lane) in lanes(&graph, self.lanes).iter().enumerate() {
+        for (column, lane) in lanes(&graph, self.lanes()).iter().enumerate() {
             let x = column as f32 * (okena_core::fleet::CARD_W + okena_core::fleet::GAP);
             let (sx, sy) = view.to_screen((x, 0.0));
-            let label = match lane.heat {
-                Some(_) => lane.label.clone(),
-                None => crate::views::host_route::host_name(&lane.label, cx),
+            let label = if self.lanes() == LaneBy::Machine {
+                crate::views::host_route::host_name(&lane.label, cx)
+            } else {
+                lane.label.clone()
             };
             let color = lane.heat.map_or(t.text_muted, |h| heat_color(h, &t));
             layer = layer.child(
@@ -171,7 +178,9 @@ impl Render for FleetView {
                     .child("No agents in this space. Agents you start show up here, under what they work on."),
             );
         }
-        let layer = layer.child(self.render_toolbar(&graph, view, &t, cx));
+        let layer = layer
+            .child(self.render_toolbar(&graph, view, &t, cx))
+            .children(self.render_answer(&graph, &t, cx));
 
         h_flex()
             .size_full()
@@ -184,7 +193,6 @@ impl Render for FleetView {
                 }
             }))
             .child(layer)
-            .child(self.render_rail(&graph, &t, cx))
     }
 }
 
@@ -256,12 +264,32 @@ impl FleetView {
             );
         }
 
-        let mut eyebrow = h_flex().justify_between().items_center().child(
-            div()
-                .text_size(text(10.0))
-                .text_color(rgb(t.text_muted))
-                .child(topic.key.kind_label().to_uppercase()),
-        );
+        let mut eyebrow = h_flex()
+            .justify_between()
+            .items_center()
+            .child(match &topic.curated {
+                Some(c) => h_flex()
+                    .gap(px(5.0 * z))
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(7.0 * z))
+                            .rounded_full()
+                            .bg(rgb(state_color(c.state, t))),
+                    )
+                    .child(
+                        div()
+                            .text_size(text(10.0))
+                            .text_color(rgb(state_color(c.state, t)))
+                            .child(c.state.label().to_uppercase()),
+                    ),
+                None => h_flex().child(
+                    div()
+                        .text_size(text(10.0))
+                        .text_color(rgb(t.text_muted))
+                        .child(topic.key.kind_label().to_uppercase()),
+                ),
+            });
         if topic.needs > 0 {
             eyebrow = eyebrow.child(
                 div()
@@ -275,7 +303,7 @@ impl FleetView {
         }
 
         let header = v_flex()
-            .h(px(CARD_HEADER_H * z))
+            .h(px(header_h(topic) * z))
             .px(px(12.0 * z))
             .py(px(9.0 * z))
             .gap(px(2.0 * z))
@@ -286,6 +314,13 @@ impl FleetView {
                     .text_size(text(14.0))
                     .text_color(rgb(t.text_primary))
                     .child(topic.title.clone()),
+            )
+            .children(
+                topic
+                    .curated
+                    .as_ref()
+                    .filter(|_| !dots)
+                    .map(|c| self.render_write_up(c, z, t)),
             )
             .child(if dots {
                 h_flex()
@@ -300,7 +335,7 @@ impl FleetView {
                 meta
             });
 
-        let folded = topic.heat == Heat::Quiet;
+        let folded = topic.heat == Heat::Quiet && topic.curated.is_none();
         let mut card = v_flex()
             .id(topic_id("card", &topic.key))
             .absolute()
@@ -350,8 +385,66 @@ impl FleetView {
         .into_any_element()
     }
 
+    /// What the curator wrote of a topic: its summary, what is next, and its
+    /// links as chips (a click opens a ticket or a PR in the browser).
+    fn render_write_up(&self, c: &Curated, z: f32, t: &ThemeColors) -> AnyElement {
+        let text = |size: f32| px((size * z).max(5.0));
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(4.0 * z))
+            .pt(px(2.0 * z))
+            .child(
+                div()
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .text_size(text(11.5))
+                    .text_color(rgb(t.text_secondary))
+                    .child(c.summary.clone()),
+            )
+            .children(c.next.clone().map(|next| {
+                div()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_size(text(11.0))
+                    .text_color(rgb(t.text_primary))
+                    .child(format!("Next: {next}"))
+            }))
+            .child(h_flex().gap(px(4.0 * z)).overflow_hidden().children(
+                c.links.iter().take(5).enumerate().map(|(i, link)| {
+                    let url = link.url().map(str::to_string);
+                    div()
+                        .id(SharedString::from(format!(
+                            "fleet-link-{i}-{}",
+                            link.label()
+                        )))
+                        .flex_shrink_0()
+                        .px(px(5.0 * z))
+                        .rounded(px(4.0 * z))
+                        .border_1()
+                        .border_color(rgb(t.border))
+                        .text_size(text(10.0))
+                        .text_color(rgb(t.text_muted))
+                        .when(url.is_some(), |chip| {
+                            chip.cursor_pointer().hover(|s| s.bg(rgb(t.bg_hover)))
+                        })
+                        .child(match link {
+                            TopicLink::Pr { .. } => format!("PR {}", link.label()),
+                            _ => link.label(),
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            if let Some(url) = &url {
+                                cx.stop_propagation();
+                                cx.open_url(url);
+                            }
+                        })
+                }),
+            ))
+            .into_any_element()
+    }
+
     /// One agent on a topic card. Clicking it opens its terminal; **Studio**
-    /// opens its studio.
+    /// opens its studio, **Answer** (when it waits on you) a box to answer it.
     fn render_row(
         &self,
         topic: &Topic,
@@ -363,6 +456,7 @@ impl FleetView {
         let text = |size: f32| px((size * z).max(5.0));
         let session = row.session_id.clone();
         let studio = row.session_id.clone();
+        let answer = row.session_id.clone();
         let mut name = h_flex().gap(px(6.0 * z)).items_center().child(
             div()
                 .truncate()
@@ -442,6 +536,29 @@ impl FleetView {
                         }),
                     ),
             )
+            .when(row.heat == Heat::NeedsYou, |r| {
+                r.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "fleet-answer-{}",
+                            row.session_id
+                        )))
+                        .flex_shrink_0()
+                        .px(px(6.0 * z))
+                        .rounded(px(4.0 * z))
+                        .bg(rgb(t.error))
+                        .text_size(text(10.5))
+                        .text_color(rgb(t.bg_primary))
+                        .child("Answer")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_answer(&answer, window, cx);
+                            }),
+                        ),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -469,11 +586,25 @@ impl FleetView {
             .count();
         let lanes_button =
             |id: &'static str, label: &'static str, lanes: LaneBy, cx: &mut Context<Self>| {
-                let on = self.lanes == lanes;
+                let on = self.lanes() == lanes;
                 toolbar_button(id, label, t, cx)
                     .when(on, |b| b.border_color(rgb(t.border_active)))
                     .on_click(cx.listener(move |this, _, _window, cx| this.set_lanes(lanes, cx)))
             };
+        let status = self.fetched.curator.as_ref();
+        let sorted = match status {
+            None => None,
+            Some(c) if !c.enabled => Some("Curator off".to_string()),
+            Some(c) if c.sorting || self.asking => Some(match &c.map {
+                Some(_) => "Sorting again…".to_string(),
+                None => "The curator is sorting the fleet…".to_string(),
+            }),
+            Some(c) => c
+                .map
+                .as_ref()
+                .map(|m| format!("Sorted {}", ago((m.published_at / 1000) as i64))),
+        };
+        let curator_on = status.is_some_and(|c| c.enabled);
         h_flex()
             .absolute()
             .top(px(8.0))
@@ -482,15 +613,46 @@ impl FleetView {
             .gap(px(6.0))
             .items_center()
             .flex_wrap()
-            .child(muted(
-                format!(
-                    "{} topics · {agents} agents · {working} working",
-                    graph.topics.len()
-                ),
-                t,
-                cx,
-            ))
-            .child(div().flex_1())
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .children(graph.headline.clone().map(|h| {
+                        div()
+                            .truncate()
+                            .text_size(ui_text_md(cx))
+                            .text_color(rgb(t.text_primary))
+                            .child(h)
+                    }))
+                    .child(muted(
+                        [
+                            Some(format!(
+                                "{} topics · {agents} agents · {working} working",
+                                graph.topics.len()
+                            )),
+                            sorted,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                        t,
+                        cx,
+                    )),
+            )
+            .when(curator_on, |bar| {
+                bar.child(
+                    toolbar_button("fleet-resort", "Re-sort", t, cx).on_click(
+                        cx.listener(|this, _, _window, cx| this.sort_if_changed(true, cx)),
+                    ),
+                )
+                .when(self.curator_session().is_some(), |bar| {
+                    bar.child(
+                        toolbar_button("fleet-curator", "Curator", t, cx)
+                            .on_click(cx.listener(|this, _, _window, cx| this.open_curator(cx))),
+                    )
+                })
+            })
             .child(
                 div()
                     .w(px(240.0))
@@ -504,6 +666,27 @@ impl FleetView {
                         ),
                     ),
             )
+            .when(self.map().is_some(), |bar| {
+                bar.child(lanes_button(
+                    "fleet-lanes-area",
+                    "By area",
+                    LaneBy::Area,
+                    cx,
+                ))
+                .child(
+                    toolbar_button(
+                        "fleet-done",
+                        if self.show_done {
+                            "Hide done"
+                        } else {
+                            "Show done"
+                        },
+                        t,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| this.toggle_done(cx))),
+                )
+            })
             .child(lanes_button(
                 "fleet-lanes-heat",
                 "By state",
@@ -529,186 +712,81 @@ impl FleetView {
             .into_any_element()
     }
 
-    /// What needs you, across every topic, most urgent first.
-    fn render_rail(
+    /// The box an answer is typed in, at the bottom of the canvas while
+    /// open: whom it goes to and what they asked.
+    fn render_answer(
         &self,
         graph: &FleetGraph,
         t: &ThemeColors,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let title_of = |key: &TopicKey| {
-            graph
-                .topics
-                .iter()
-                .find(|topic| &topic.key == key)
-                .map(|topic| topic.title.clone())
-                .unwrap_or_default()
-        };
-        let mut rail = v_flex()
-            .id("fleet-rail")
-            .w(px(RAIL_W))
-            .flex_shrink_0()
-            .h_full()
-            .overflow_y_scroll()
-            .border_l_1()
-            .border_color(rgb(t.border))
-            .bg(rgb(t.bg_secondary))
-            .p(px(12.0))
-            .gap(px(8.0))
-            .child(
-                h_flex()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(ui_text_md(cx))
-                            .text_color(rgb(t.text_primary))
-                            .child("Needs you"),
-                    )
-                    .child(muted(graph.needs.len().to_string(), t, cx)),
-            );
-        if graph.needs.is_empty() {
-            rail = rail.child(muted("Nothing waits on you.", t, cx));
-        } else {
-            rail = rail.child(muted(
-                "1–9 opens one · ↑↓←→ Enter for topics · / filters",
-                t,
-                cx,
-            ));
-        }
-        for (i, need) in graph.needs.iter().enumerate() {
-            rail = rail.child(self.render_need(i, need, title_of(&need.topic), t, cx));
-        }
-        rail.into_any_element()
-    }
-
-    fn render_need(
-        &self,
-        i: usize,
-        need: &NeedItem,
-        topic: String,
-        t: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let color = urgency_color(need.urgency, t);
-        let session = need.session_id.clone();
-        let studio = need.session_id.clone();
-        let answer = need.session_id.clone();
-        let input = self
-            .answering
-            .as_ref()
-            .filter(|(s, _)| s == &need.session_id)
-            .map(|(_, input)| input.clone());
-        v_flex()
-            .id(SharedString::from(format!(
-                "fleet-need-{}",
-                need.session_id
-            )))
-            .p(px(9.0))
-            .gap(px(4.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgb(color))
-            .bg(rgb(t.bg_primary))
-            .child(
-                h_flex()
-                    .gap(px(6.0))
-                    .items_center()
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .rounded(px(3.0))
-                            .bg(rgb(color))
-                            .text_size(ui_text_sm(cx))
-                            .text_color(rgb(t.bg_primary))
-                            .child((i + 1).to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_sm(cx))
-                            .text_color(rgb(t.text_muted))
-                            .child(urgency_label(need.urgency).to_uppercase()),
-                    ),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_primary))
-                    .child(format!("{} · {topic}", need.name)),
-            )
-            .children(need.doing.clone().map(|doing| {
-                div()
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.text_secondary))
-                    .child(doing)
-            }))
-            .child(
-                h_flex()
-                    .gap(px(6.0))
-                    .child(
-                        toolbar_button(
-                            SharedString::from(format!("fleet-need-open-{i}")),
-                            "Terminal",
-                            t,
-                            cx,
+    ) -> Option<AnyElement> {
+        let (session, input) = self.answering.clone()?;
+        let row = graph
+            .topics
+            .iter()
+            .flat_map(|topic| &topic.rows)
+            .find(|r| r.session_id == session);
+        let name = row.map(|r| r.name.clone()).unwrap_or_default();
+        let asked = row.and_then(|r| r.doing.clone());
+        Some(
+            div()
+                .absolute()
+                .bottom(px(24.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    v_flex()
+                        .w(px(560.0))
+                        .gap(px(8.0))
+                        .p(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(rgb(t.bg_secondary))
+                        .border_2()
+                        .border_color(rgb(t.error))
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .text_size(ui_text_sm(cx))
+                                .text_color(rgb(t.text_muted))
+                                .child(format!("ANSWER {}", name.to_uppercase())),
                         )
-                        .on_click(cx.listener(
-                            move |this, _, _window, cx| {
-                                this.open_session(&session, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        toolbar_button(
-                            SharedString::from(format!("fleet-need-studio-{i}")),
-                            "Studio",
-                            t,
-                            cx,
+                        .children(asked.map(|q| {
+                            div()
+                                .text_size(ui_text_ms(cx))
+                                .text_color(rgb(t.text_primary))
+                                .child(q)
+                        }))
+                        .child(
+                            okena_ui::input::input_container(t, Some(true))
+                                .on_key_down(cx.listener(
+                                    |this, event: &KeyDownEvent, window, cx| {
+                                        match event.keystroke.key.as_str() {
+                                            "enter" => {
+                                                cx.stop_propagation();
+                                                this.submit_answer(cx);
+                                            }
+                                            "escape" => {
+                                                cx.stop_propagation();
+                                                this.answering = None;
+                                                window.focus(&this.focus_handle, cx);
+                                                cx.notify();
+                                            }
+                                            _ => {}
+                                        }
+                                    },
+                                ))
+                                .child(
+                                    okena_ui::simple_input::SimpleInput::new(&input)
+                                        .text_size(ui_text_md(cx)),
+                                )
+                                .when(self.sending, |b| b.opacity(0.6)),
                         )
-                        .on_click(cx.listener(
-                            move |this, _, _window, cx| {
-                                this.open_studio(&studio, false, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        toolbar_button(
-                            SharedString::from(format!("fleet-need-answer-{i}")),
-                            "Answer",
-                            t,
-                            cx,
-                        )
-                        .when(input.is_some(), |b| b.border_color(rgb(t.border_active)))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.toggle_answer(&answer, window, cx);
-                            },
-                        )),
-                    ),
-            )
-            .children(input.map(|input| {
-                okena_ui::input::input_container(t, Some(true))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        match event.keystroke.key.as_str() {
-                            "enter" => {
-                                cx.stop_propagation();
-                                this.submit_answer(cx);
-                            }
-                            "escape" => {
-                                cx.stop_propagation();
-                                this.answering = None;
-                                window.focus(&this.focus_handle, cx);
-                                cx.notify();
-                            }
-                            _ => {}
-                        }
-                    }))
-                    .child(
-                        okena_ui::simple_input::SimpleInput::new(&input).text_size(ui_text_ms(cx)),
-                    )
-                    .when(self.sending, |box_| box_.opacity(0.6))
-            }))
-            .into_any_element()
+                        .child(muted("Enter sends · Esc closes", t, cx)),
+                )
+                .into_any_element(),
+        )
     }
 }
