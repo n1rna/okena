@@ -434,10 +434,11 @@ the task tracker.
 "automations": {
   "orchestrator": {
     "enabled": true,
-    "mode": "act",            // observe | nudge | act
-    "model": "fable",         // optional; else the agent CLI's default
-    "agent_command": null,    // optional; else harness.agent_command, else claude
-    "project": ""             // where its session runs; empty: the first git checkout that is not a worktree or the home folder
+    "mode": "act",              // observe | nudge | act
+    "remote_access": "observe", // off | observe | nudge | act (what other machines' agents may do here)
+    "model": "fable",           // optional; else the agent CLI's default
+    "agent_command": null,      // optional; else harness.agent_command, else claude
+    "project": ""               // where its session runs; empty: the first git checkout that is not a worktree or the home folder
   }
 }
 ```
@@ -450,17 +451,41 @@ needs. The mode is the daemon's to enforce, not the prompt's.
 
 | Mode | Tools |
 |---|---|
-| `observe` | `okena_list_sessions { include_closed?, mine?, finished? }` (id, name, project, machine, branch, task, activity, reported state and question, PRs, loop, who started it, whether it is `finished` and why, the [OpenSpec change](specs.md#spec-work) it is on; `mine` keeps the caller's own sessions), `okena_read_session` (the same, plus path, worktrees, suggestions, its pending wake and the last lines of its agent's screen) |
-| `nudge` | the above, `okena_message_session`, `okena_settle_session { session, settle? }` (out of the person's "Needs you", `AgentSettle`), `okena_wake_me { in_minutes \| at, reason }`, `okena_notify { title?, text }` |
-| `act` | the above, `okena_answer_question` (only to a session waiting on a question), `okena_stop_session { close?, remove_worktrees? }` (with `close`, as `okena_close_sessions` closes one), `okena_close_sessions { sessions \| which: finished, remove_worktrees? }`, `okena_start_session { project, goal, branch?, name?, model? }` (with `branch`, on a new worktree of it); the new session is listed under the session that started it, `okena_loop_session { session, goal: reviewed \| merged \| off }` |
+| `observe` | `okena_list_sessions { include_closed?, mine?, finished?, machine? }` (id, name, project, machine, branch, task, activity, reported state and question, PRs, loop, who started it, whether it is `finished` and why, the [OpenSpec change](specs.md#spec-work) it is on; `mine` keeps the caller's own sessions; `machine` is a connected machine's name or `"all"`), `okena_read_session { session, lines?, machine? }` (the same, plus path, worktrees, suggestions, its pending wake and the last lines of its agent's screen) |
+| `nudge` | the above, `okena_message_session { session, text, machine? }`, `okena_start_agent { session, machine? }` (resumes a stopped agent in its same pane and conversation via `AgentRestart`; no-op if already running), `okena_settle_session { session, settle? }` (out of the person's "Needs you", `AgentSettle`), `okena_wake_me { in_minutes \| at, reason }`, `okena_notify { title?, text }` |
+| `act` | the above, `okena_answer_question { session, answer, machine? }` (only to a session waiting on a question), `okena_stop_session { close?, remove_worktrees? }` (with `close`, as `okena_close_sessions` closes one), `okena_close_sessions { sessions \| which: finished, remove_worktrees? }`, `okena_start_session { project, goal, branch?, name?, model? }` (with `branch`, on a new worktree of it); the new session is listed under the session that started it, `okena_loop_session { session, goal: reviewed \| merged \| off, machine? }` |
 
 Any session, whatever the mode, may also use `okena_message_session`,
-`okena_answer_question`, `okena_settle_session`, `okena_loop_session`,
-`okena_stop_session` and `okena_close_sessions` on the sessions it started,
-and on theirs (by `started_by`, as the agents list nests them): a parent
-steers and cleans up the agents it started with `okena_start_work`. Starting
-sessions stays the orchestrator's. The orchestrator in a lower mode keeps
-the same reach over its own.
+`okena_start_agent`, `okena_answer_question`, `okena_settle_session`,
+`okena_loop_session`, `okena_stop_session` and `okena_close_sessions` on the
+sessions it started, and on theirs (by `started_by`, as the agents list nests
+them): a parent steers and cleans up the agents it started with
+`okena_start_work`. Starting sessions stays the orchestrator's. The
+orchestrator in a lower mode keeps the same reach over its own.
+
+**Sessions on other machines.** The daemon talks directly to other daemons
+through the saved remote connections (`remote_connections`, the same connections
+[handover](handover.md) uses), so it works even with the desktop closed:
+
+- `okena_list_sessions { machine: "all" }` (or a machine's name) queries every
+  connected machine in parallel with a short per-machine timeout. Unreachable or
+  older daemons never fail the reply: `machines: [{ name, reachable, error? }]`
+  reports every machine tried.
+- `okena_read_session`, `okena_message_session`, `okena_start_agent`,
+  `okena_answer_question` and `okena_loop_session` look up a session locally
+  first and, when not found here, on every connected machine (or directly on
+  `machine` when given). A match on more than one machine is refused listing
+  every match; when nothing matches and the argument is a ticket claimed on an
+  unconnected machine, the error says which machine holds the claim.
+- The receiving machine decides what other machines' agents may do to it through
+  `automations.orchestrator.remote_access` (Settings → Automations →
+  Orchestrator → **From other machines**): `off`, `observe` (default: list and
+  read only), `nudge` (plus message and `okena_start_agent`) or `act` (plus
+  answer and loop). Starting new sessions, stopping and closing remain
+  local-only.
+- A project run's lead may steer only sessions working on tickets of its own
+  run — enforced on the receiving machine as well as locally. Messages and
+  answers delivered from another machine are prefixed `[from <agent> on <machine>]`.
 
 **Finished sessions and closing them.** A session is *finished*
 (`okena_state::session_cleanup::finished`) when its agent reported `done`,

@@ -8,71 +8,29 @@
 use super::{AGENT_COMMANDS, AgentSessionInfo};
 use crate::theme::ThemeColors;
 use okena_core::agents::command_name;
-use okena_ui::agent_launcher::{LaunchOption, LauncherSession};
-
-/// An agent okena knows how to start and recognize.
-struct KnownAgent {
-    command: &'static str,
-    label: &'static str,
-    icon: &'static str,
-    /// The agent's own colour rather than a theme colour, so it is recognized
-    /// by it. Drawn over a faint wash of itself, which reads on light and dark
-    /// themes alike.
-    accent: u32,
-}
-
-const KNOWN_AGENTS: &[KnownAgent] = &[
-    KnownAgent {
-        command: "claude",
-        label: "Claude",
-        icon: "icons/agent-claude.svg",
-        accent: 0xD97757,
-    },
-    KnownAgent {
-        command: "copilot",
-        label: "Copilot",
-        icon: "icons/agent-copilot.svg",
-        accent: 0x8B7CF6,
-    },
-    KnownAgent {
-        command: "codex",
-        label: "Codex",
-        icon: "icons/agent-codex.svg",
-        accent: 0x10A37F,
-    },
-    KnownAgent {
-        command: "opencode",
-        label: "OpenCode",
-        icon: "icons/agent-opencode.svg",
-        accent: 0x4F8EF7,
-    },
-    KnownAgent {
-        command: "agy",
-        label: "Antigravity",
-        icon: "icons/agent-agy.svg",
-        accent: 0x5B8DEF,
-    },
-];
+use okena_ui::agent_launcher::{LaunchOption, LauncherSession, known_agent_style};
 
 /// The option for `command`: the known agent's look — matched by program
 /// name, so `/opt/bin/claude` is Claude — or a generic agent named after its
 /// program for a command okena does not know. The command itself is kept, so
 /// the path configured is the path started.
 pub fn launch_option(command: &str, t: &ThemeColors) -> LaunchOption {
-    let name = command_name(command);
-    match KNOWN_AGENTS.iter().find(|a| a.command == name) {
+    match known_agent_style(command) {
         Some(agent) => LaunchOption {
             command: command.to_string().into(),
             label: agent.label.into(),
             icon: agent.icon.into(),
             accent: agent.accent,
         },
-        None => LaunchOption {
-            command: command.to_string().into(),
-            label: okena_core::agents::display_name(&name).into(),
-            icon: "icons/bot.svg".into(),
-            accent: t.text_secondary,
-        },
+        None => {
+            let name = command_name(command);
+            LaunchOption {
+                command: command.to_string().into(),
+                label: okena_core::agents::display_name(&name).into(),
+                icon: "icons/bot.svg".into(),
+                accent: t.text_secondary,
+            }
+        }
     }
 }
 
@@ -136,7 +94,8 @@ pub fn launcher_session(info: &AgentSessionInfo, t: &ThemeColors) -> LauncherSes
 
 #[cfg(test)]
 mod tests {
-    use super::{AGENT_COMMANDS, KNOWN_AGENTS, offered_commands};
+    use super::{AGENT_COMMANDS, offered_commands};
+    use okena_ui::agent_launcher::KNOWN_AGENTS;
 
     #[test]
     fn every_detected_agent_has_a_look_and_every_look_is_detected() {

@@ -22,6 +22,62 @@ use okena_core::agent_model::{self, AgentModels};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// Brand styling for a coding agent okena knows how to start and recognize.
+///
+/// One table for every surface (launchers, sidebar cards, sub-agent lines) so
+/// Claude, OpenCode, Codex, Copilot and Antigravity carry the same icon and
+/// accent everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownAgent {
+    pub command: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+    /// The agent's own colour rather than a theme colour, so it is recognized
+    /// by it on light and dark themes alike.
+    pub accent: u32,
+}
+
+pub const KNOWN_AGENTS: &[KnownAgent] = &[
+    KnownAgent {
+        command: "claude",
+        label: "Claude",
+        icon: "icons/agent-claude.svg",
+        accent: 0xD97757,
+    },
+    KnownAgent {
+        command: "copilot",
+        label: "Copilot",
+        icon: "icons/agent-copilot.svg",
+        accent: 0x8B7CF6,
+    },
+    KnownAgent {
+        command: "codex",
+        label: "Codex",
+        icon: "icons/agent-codex.svg",
+        accent: 0x10A37F,
+    },
+    KnownAgent {
+        command: "opencode",
+        label: "OpenCode",
+        icon: "icons/agent-opencode.svg",
+        accent: 0x4F8EF7,
+    },
+    KnownAgent {
+        command: "agy",
+        label: "Antigravity",
+        icon: "icons/agent-agy.svg",
+        accent: 0x5B8DEF,
+    },
+];
+
+/// Brand styling for `command` (by basename / alias), or `None` for an unknown
+/// agent command.
+pub fn known_agent_style(command: &str) -> Option<&'static KnownAgent> {
+    let name = okena_core::agents::command_name(command);
+    let canonical = okena_core::agents::known_agent(&name)?;
+    KNOWN_AGENTS.iter().find(|a| a.command == canonical)
+}
+
 /// One way to start: an agent, or deliberately none.
 #[derive(Clone, Debug)]
 pub struct LaunchOption {

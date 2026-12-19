@@ -910,6 +910,12 @@ pub struct ApiProject {
     /// terminals running an agent appear.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub agent_activity: std::collections::HashMap<String, crate::agent_activity::AgentActivity>,
+    /// Which coding agent runs in each of this project's terminals (`claude`,
+    /// `opencode`, `codex`, `copilot`, `agy`, or a configured command), keyed
+    /// by terminal id. Decided by the daemon from launch command, foreground
+    /// process and `OSC 9001` identity; omitted when unknown.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub terminal_agents: std::collections::HashMap<String, String>,
     /// The OpenSpec change a spec session is drafting. A directory name, which
     /// means the same thing on either side, so it crosses unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1440,6 +1446,36 @@ pub struct StartPage {
 }
 
 /// POST /v1/actions request body (tagged enum)
+/// Who is asking for a session tool from another okena machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerCaller {
+    /// The calling machine's name (hostname).
+    pub machine: String,
+    /// The calling agent session's name, shown on messages delivered to the
+    /// target so the agent and user can see who sent it.
+    pub name: String,
+    /// What role the caller holds on its own machine.
+    pub role: PeerCallerRole,
+    /// For a project run lead: the ticket keys (e.g. `ENG-123`) and provider
+    /// ids of its run. Enforced on the receiving machine so a run lead may
+    /// steer only sessions working on tickets of its own run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_tickets: Vec<String>,
+}
+
+/// The role of an agent calling across machines via
+/// [`ActionRequest::OrchestratorPeerTool`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerCallerRole {
+    /// The calling machine's orchestrator session.
+    Orchestrator,
+    /// The lead of an active project run on the calling machine.
+    RunLead,
+    /// Any other session on the calling machine (read-only across machines).
+    Session,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ActionRequest {
@@ -3345,6 +3381,17 @@ pub enum ActionRequest {
         #[serde(default)]
         args: serde_json::Value,
     },
+    /// A session tool (`list_sessions`, `read_session`, `message_session`,
+    /// `start_agent`, `loop_session`, `answer_question`) forwarded from an
+    /// agent on another okena machine. The receiving daemon checks its own
+    /// `automations.orchestrator.remote_access` setting and (for a run lead)
+    /// that the target works on one of `caller.run_tickets` before acting.
+    OrchestratorPeerTool {
+        caller: PeerCaller,
+        tool: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
     /// Start this machine's orchestrator session, or hand back the one that
     /// is open. Replies `{project_id, started}`.
     OrchestratorOpen,
@@ -4488,6 +4535,7 @@ mod tests {
                 started_by: None,
                 agent: None,
                 agent_activity: Default::default(),
+                terminal_agents: Default::default(),
                 spec_change: None,
                 knowledge_root: None,
                 project_scan: None,

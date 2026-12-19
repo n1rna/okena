@@ -986,12 +986,17 @@ fn session_tool_definitions() -> Value {
         {
             "name": "okena_list_sessions",
             "description":
-                "List the agent sessions on this machine: id, name, project, branch, \
-                 task, what the agent is doing (`activity`), what it last reported \
-                 (`state`, `status`, `question`), its pull requests, its loop, who \
-                 started it and whether it is `finished` (why, or null). Open sessions \
-                 only unless `include_closed`. A parent passes `mine` to see only the \
-                 sessions it started (and the ones they started). Any session may call it.",
+                "List the agent sessions on this machine, or across connected machines \
+                 when `machine` is given (`\"all\"` or a machine's name): id, name, \
+                 project, machine, branch, task, what the agent is doing (`activity`), \
+                 what it last reported (`state`, `status`, `question`), its pull \
+                 requests, its loop, who started it and whether it is `finished` (why, \
+                 or null). Open sessions only unless `include_closed`. A parent passes \
+                 `mine` to see only the sessions it started (and the ones they \
+                 started); a run lead passing `mine` with `machine` also sees its \
+                 run's tickets on other machines. When `machine` is given, `machines` \
+                 lists every machine tried and whether it was reachable. Any session \
+                 may call it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1008,6 +1013,12 @@ fn session_tool_definitions() -> Value {
                         "description":
                             "Only finished ones: the agent reported done, or all its pull \
                              requests are merged or closed while it is not working."
+                    },
+                    "machine": {
+                        "type": "string",
+                        "description":
+                            "A connected machine's name, or `\"all\"` for this machine and \
+                             every connected machine. Left out: this machine only."
                     }
                 },
                 "additionalProperties": false
@@ -1018,7 +1029,9 @@ fn session_tool_definitions() -> Value {
             "description":
                 "One session in full: what okena_list_sessions shows, plus its path, \
                  worktrees, suggested next steps, pending wake and the last lines of \
-                 its agent's screen. Any session may call it.",
+                 its agent's screen. Searches this machine first, then connected \
+                 machines when not found here (pass `machine` to target one directly). \
+                 Any session may call it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1026,7 +1039,8 @@ fn session_tool_definitions() -> Value {
                     "lines": {
                         "type": "integer",
                         "description": "Screen lines to return (default 60, at most 200)."
-                    }
+                    },
+                    "machine": { "type": "string", "description": MACHINE_ARG }
                 },
                 "required": ["session"],
                 "additionalProperties": false
@@ -1037,15 +1051,38 @@ fn session_tool_definitions() -> Value {
             "description":
                 "Type a message into another session's agent and submit it, as if the \
                  person had. Be specific: the PR, the failing check, what to do and \
-                 where to stop. For the sessions you started (and the ones they \
-                 started); the orchestrator, with autonomy `nudge`, for any session.",
+                 where to stop. Reaches sessions on connected machines too (gated by \
+                 that machine's cross-machine access setting). For the sessions you \
+                 started (and the ones they started); the orchestrator or a run lead \
+                 (for its run's tickets), with autonomy `nudge`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session": { "type": "string", "description": SESSION_ARG },
-                    "text": { "type": "string", "description": "The message." }
+                    "text": { "type": "string", "description": "The message." },
+                    "machine": { "type": "string", "description": MACHINE_ARG }
                 },
                 "required": ["session", "text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_start_agent",
+            "description":
+                "Start a stopped session's agent again in the same pane, resuming its \
+                 conversation (`AgentRestart`). No-op if its agent is already running. \
+                 Reaches sessions on connected machines too (gated by that machine's \
+                 cross-machine access setting). Same rights as okena_message_session: \
+                 for the sessions you started (and the ones they started); the \
+                 orchestrator or a run lead (for its run's tickets), with autonomy \
+                 `nudge`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": SESSION_ARG },
+                    "machine": { "type": "string", "description": MACHINE_ARG }
+                },
+                "required": ["session"],
                 "additionalProperties": false
             }
         },
@@ -1105,14 +1142,17 @@ fn session_tool_definitions() -> Value {
             "name": "okena_answer_question",
             "description":
                 "Answer a session that is waiting on a question (its `activity` or \
-                 `state` is `needs_input`). Refused when it is not waiting. For the \
-                 sessions you started (and the ones they started); the orchestrator, \
-                 with autonomy `act`, for any session.",
+                 `state` is `needs_input`). Refused when it is not waiting. Reaches \
+                 sessions on connected machines too (gated by that machine's \
+                 cross-machine access setting). For the sessions you started (and the \
+                 ones they started); the orchestrator or a run lead (for its run's \
+                 tickets), with autonomy `act`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session": { "type": "string", "description": SESSION_ARG },
-                    "answer": { "type": "string", "description": "The answer, as you would type it." }
+                    "answer": { "type": "string", "description": "The answer, as you would type it." },
+                    "machine": { "type": "string", "description": MACHINE_ARG }
                 },
                 "required": ["session", "answer"],
                 "additionalProperties": false
@@ -1224,8 +1264,10 @@ fn session_tool_definitions() -> Value {
                 "Loop a session: okena wakes its agent whenever its pull request has \
                  something new for it (CI failed, review threads, conflicts) until the \
                  PR is `reviewed` (approved, green, no open threads) or `merged`. \
-                 `off` stops the loop. For the sessions you started (and the ones they \
-                 started); the orchestrator, with autonomy `act`, for any session.",
+                 `off` stops the loop. Reaches sessions on connected machines too \
+                 (gated by that machine's cross-machine access setting). For the \
+                 sessions you started (and the ones they started); the orchestrator or \
+                 a run lead (for its run's tickets), with autonomy `act`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1234,7 +1276,8 @@ fn session_tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["reviewed", "merged", "off"],
                         "description": "Left out: the machine's default goal."
-                    }
+                    },
+                    "machine": { "type": "string", "description": MACHINE_ARG }
                 },
                 "required": ["session"],
                 "additionalProperties": false
@@ -1272,6 +1315,10 @@ fn session_tool_definitions() -> Value {
 /// How the session tools name a session.
 const SESSION_ARG: &str =
     "The session's id (from okena_list_sessions), its name, its task key or its branch.";
+
+/// Optional machine disambiguator for cross-machine session tools.
+const MACHINE_ARG: &str =
+    "Machine name, to target a specific machine when the same name or branch exists on more than one.";
 
 /// Wrap a payload in MCP's tool-result envelope.
 ///
@@ -1340,6 +1387,7 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         "okena_list_sessions"
         | "okena_read_session"
         | "okena_message_session"
+        | "okena_start_agent"
         | "okena_wake_me"
         | "okena_notify"
         | "okena_answer_question"
@@ -3380,6 +3428,7 @@ mod tests {
                 "okena_set_task_state",
                 "okena_set_title",
                 "okena_settle_session",
+                "okena_start_agent",
                 "okena_start_session",
                 "okena_start_work",
                 "okena_stop_session",

@@ -24,6 +24,7 @@ struct SidebarAgentInfo {
     project_id: String,
     display_name: String,
     project_name: String,
+    agent: Option<String>,
     status: AgentStatus,
 }
 
@@ -104,12 +105,23 @@ impl Sidebar {
                 let Some(status) = term.agent_status() else {
                     continue;
                 };
-                let display_name = project.terminal_display_name(&tid, term.title());
+                let title = term.title();
+                let agent = workspace
+                    .terminal_agent(&project.id, &tid)
+                    .map(str::to_string)
+                    .or_else(|| project.terminal_agent(&tid, title.as_deref()))
+                    .or_else(|| {
+                        term.agent_session()
+                            .and_then(|s| okena_core::agents::normalize_reported_agent(&s.agent))
+                    })
+                    .filter(|name| name != "agent");
+                let display_name = project.terminal_display_name(&tid, title);
                 agents.push(SidebarAgentInfo {
                     terminal_id: tid,
                     project_id: project.id.clone(),
                     display_name,
                     project_name: project.name.clone(),
+                    agent,
                     status,
                 });
             }
@@ -170,11 +182,16 @@ impl Sidebar {
             Some(c) => format!("{title} · {c}"),
             None => title.clone(),
         };
-        // Second line: "project" or "project · custom status".
-        let subtitle = match &custom {
-            Some(c) => format!("{} · {c}", agent.project_name),
-            None => agent.project_name.clone(),
-        };
+        // Second line: "[agent · ]project[ · custom status]".
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(cmd) = &agent.agent {
+            parts.push(cmd.clone());
+        }
+        parts.push(agent.project_name.clone());
+        if let Some(c) = &custom {
+            parts.push(c.clone());
+        }
+        let subtitle = parts.join(" · ");
 
         div()
             .id(ElementId::Name(
@@ -260,6 +277,7 @@ mod tests {
             project_id: "p1".to_string(),
             display_name: name.to_string(),
             project_name: project.to_string(),
+            agent: None,
             status: AgentStatus::new(lifecycle),
         }
     }

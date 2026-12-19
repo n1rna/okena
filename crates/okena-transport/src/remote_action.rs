@@ -85,6 +85,7 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         // Answered by the automations loop, which may be in the middle of
         // its minute; a tool call may start a session or cut a worktree.
         ActionRequest::OrchestratorTool { .. }
+        | ActionRequest::OrchestratorPeerTool { .. }
         | ActionRequest::OrchestratorOpen
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }
@@ -316,6 +317,19 @@ impl RemoteActionClient {
             Err(error) => return Err(error.clone()),
         };
         post_action_inner(client, url, &self.inner.token, action)
+    }
+
+    /// Post an action with an explicit request timeout, bypassing the cached
+    /// per-kind client buckets. Used for cross-machine peer probes where one
+    /// slow or down machine must fail fast rather than blocking the caller.
+    pub fn post_action_with_timeout(
+        &self,
+        action: ActionRequest,
+        timeout: std::time::Duration,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let (client, url) =
+            crate::remote_http::blocking_client_and_url(&self.inner.config, ACTIONS_PATH, timeout)?;
+        post_action_inner(&client, &url, &self.inner.token, action)
     }
 
     pub fn connection_id(&self) -> &str {

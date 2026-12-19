@@ -25,6 +25,9 @@ pub struct OrchestratorConfig {
     /// The project its session runs in: id, name or path. Empty is the first
     /// project that is not a worktree.
     pub project: String,
+    /// What agents on other connected machines may do to sessions on this
+    /// machine. Default: `Observe`.
+    pub remote_access: RemoteAccess,
 }
 
 impl Default for OrchestratorConfig {
@@ -36,6 +39,68 @@ impl Default for OrchestratorConfig {
             model: None,
             agent_command: None,
             project: String::new(),
+            remote_access: RemoteAccess::Observe,
+        }
+    }
+}
+
+/// What agents on other connected machines may do to sessions on this machine.
+///
+/// Ordered: each level allows everything before it. Defaults to `Observe` so
+/// connecting machines lets an orchestrator or run lead see what runs here
+/// without letting another machine steer agents until opted in.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteAccess {
+    /// Other machines cannot list, read or steer sessions here.
+    Off,
+    /// Other machines may list and read sessions here, not steer them.
+    #[default]
+    Observe,
+    /// Also message sessions and start stopped agents.
+    Nudge,
+    /// Also answer questions and loop sessions.
+    Act,
+}
+
+impl RemoteAccess {
+    pub const ALL: [RemoteAccess; 4] = [
+        RemoteAccess::Off,
+        RemoteAccess::Observe,
+        RemoteAccess::Nudge,
+        RemoteAccess::Act,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            RemoteAccess::Off => "off",
+            RemoteAccess::Observe => "observe",
+            RemoteAccess::Nudge => "nudge",
+            RemoteAccess::Act => "act",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            RemoteAccess::Off => "Off",
+            RemoteAccess::Observe => "Observe",
+            RemoteAccess::Nudge => "Nudge",
+            RemoteAccess::Act => "Act",
+        }
+    }
+
+    pub const fn rule(self) -> &'static str {
+        match self {
+            RemoteAccess::Off => "other machines cannot see or steer sessions here",
+            RemoteAccess::Observe => "other machines may list and read sessions here, not steer them",
+            RemoteAccess::Nudge => {
+                "other machines may list, read, message sessions and start stopped agents here"
+            }
+            RemoteAccess::Act => {
+                "other machines may list, read, message, start stopped agents, answer questions and loop sessions here"
+            }
         }
     }
 }
@@ -82,11 +147,13 @@ impl Mode {
                 "you may look at sessions, but not message, start, answer or stop them"
             }
             Mode::Nudge => {
-                "you may look at sessions, message and settle them, set your own wake-up and notify \
-                 the user, but not answer their questions, start, loop, stop or close them"
+                "you may look at sessions, message, start stopped agents and settle them, set your \
+                 own wake-up and notify the user, but not answer their questions, start new \
+                 sessions, loop, stop or close them"
             }
             Mode::Act => {
-                "you may use every tool: look, message, settle, answer, start, loop, stop and close"
+                "you may use every tool: look, message, start stopped agents, settle, answer, \
+                 start, loop, stop and close"
             }
         }
     }
@@ -98,6 +165,7 @@ pub enum Tool {
     ListSessions,
     ReadSession,
     MessageSession,
+    StartAgent,
     WakeMe,
     Notify,
     AnswerQuestion,
@@ -109,10 +177,11 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 12] = [
         Tool::ListSessions,
         Tool::ReadSession,
         Tool::MessageSession,
+        Tool::StartAgent,
         Tool::WakeMe,
         Tool::Notify,
         Tool::AnswerQuestion,
@@ -129,6 +198,7 @@ impl Tool {
             Tool::ListSessions => "list_sessions",
             Tool::ReadSession => "read_session",
             Tool::MessageSession => "message_session",
+            Tool::StartAgent => "start_agent",
             Tool::WakeMe => "wake_me",
             Tool::Notify => "notify",
             Tool::AnswerQuestion => "answer_question",
@@ -160,6 +230,7 @@ impl Tool {
         matches!(
             self,
             Tool::MessageSession
+                | Tool::StartAgent
                 | Tool::AnswerQuestion
                 | Tool::StopSession
                 | Tool::LoopSession
@@ -172,13 +243,64 @@ impl Tool {
     pub const fn mode(self) -> Mode {
         match self {
             Tool::ListSessions | Tool::ReadSession => Mode::Observe,
-            Tool::MessageSession | Tool::WakeMe | Tool::Notify | Tool::SettleSession => Mode::Nudge,
+            Tool::MessageSession
+            | Tool::StartAgent
+            | Tool::WakeMe
+            | Tool::Notify
+            | Tool::SettleSession => Mode::Nudge,
             Tool::AnswerQuestion
             | Tool::StopSession
             | Tool::StartSession
             | Tool::LoopSession
             | Tool::CloseSessions => Mode::Act,
         }
+    }
+
+    /// The lowest [`RemoteAccess`] level that allows `self` when called from
+    /// another connected machine, or `None` when the tool is local-only.
+    pub const fn remote_access(self) -> Option<RemoteAccess> {
+        match self {
+            Tool::ListSessions | Tool::ReadSession => Some(RemoteAccess::Observe),
+            Tool::MessageSession | Tool::StartAgent => Some(RemoteAccess::Nudge),
+            Tool::AnswerQuestion | Tool::LoopSession => Some(RemoteAccess::Act),
+            Tool::WakeMe
+            | Tool::Notify
+            | Tool::StopSession
+            | Tool::StartSession
+            | Tool::CloseSessions
+            | Tool::SettleSession => None,
+        }
+    }
+}
+
+/// Whether a caller from another machine may run `tool` on a machine whose
+/// cross-machine access setting is `access`.
+pub fn permit_remote(access: RemoteAccess, tool: Tool) -> Result<(), String> {
+    let Some(needed) = tool.remote_access() else {
+        return Err(format!(
+            "okena_{} is not allowed from another machine. Nothing was done.",
+            tool.name()
+        ));
+    };
+    if access == RemoteAccess::Off {
+        return Err(format!(
+            "okena_{} from another machine is refused because this machine's cross-machine \
+             access is `off`. Nothing was done. The user can raise it in Settings → Automations \
+             → Orchestrator.",
+            tool.name()
+        ));
+    }
+    if access >= needed {
+        Ok(())
+    } else {
+        Err(format!(
+            "okena_{} from another machine needs cross-machine access to be `{}` or higher on \
+             this machine; it is `{}`. Nothing was done. The user can raise it in Settings → \
+             Automations → Orchestrator.",
+            tool.name(),
+            needed.id(),
+            access.id(),
+        ))
     }
 }
 
@@ -388,6 +510,7 @@ mod tests {
             own,
             vec![
                 Tool::MessageSession,
+                Tool::StartAgent,
                 Tool::AnswerQuestion,
                 Tool::StopSession,
                 Tool::LoopSession,
@@ -397,6 +520,37 @@ mod tests {
         );
         let refusal = permit(Caller::Session, Tool::MessageSession).unwrap_err();
         assert!(refusal.contains("sessions you started"), "{refusal}");
+        assert!(permit(Caller::Orchestrator(Mode::Nudge), Tool::StartAgent).is_ok());
+        assert!(permit(Caller::Orchestrator(Mode::Observe), Tool::StartAgent).is_err());
+    }
+
+    #[test]
+    fn remote_access_defaults_to_observe_and_gates_each_tier() {
+        let c: OrchestratorConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.remote_access, RemoteAccess::Observe);
+        let c: OrchestratorConfig = serde_json::from_str(r#"{"remote_access":"nudge"}"#).unwrap();
+        assert_eq!(c.remote_access, RemoteAccess::Nudge);
+
+        assert!(permit_remote(RemoteAccess::Off, Tool::ListSessions).is_err());
+        assert!(permit_remote(RemoteAccess::Observe, Tool::ListSessions).is_ok());
+        assert!(permit_remote(RemoteAccess::Observe, Tool::ReadSession).is_ok());
+        assert!(permit_remote(RemoteAccess::Observe, Tool::MessageSession).is_err());
+        assert!(permit_remote(RemoteAccess::Observe, Tool::StartAgent).is_err());
+
+        assert!(permit_remote(RemoteAccess::Nudge, Tool::MessageSession).is_ok());
+        assert!(permit_remote(RemoteAccess::Nudge, Tool::StartAgent).is_ok());
+        assert!(permit_remote(RemoteAccess::Nudge, Tool::AnswerQuestion).is_err());
+        assert!(permit_remote(RemoteAccess::Nudge, Tool::LoopSession).is_err());
+
+        assert!(permit_remote(RemoteAccess::Act, Tool::AnswerQuestion).is_ok());
+        assert!(permit_remote(RemoteAccess::Act, Tool::LoopSession).is_ok());
+        // Local-only tools are never permitted from another machine.
+        assert!(permit_remote(RemoteAccess::Act, Tool::StartSession).is_err());
+        assert!(permit_remote(RemoteAccess::Act, Tool::StopSession).is_err());
+        assert!(permit_remote(RemoteAccess::Act, Tool::CloseSessions).is_err());
+        assert!(permit_remote(RemoteAccess::Act, Tool::SettleSession).is_err());
+        assert!(permit_remote(RemoteAccess::Act, Tool::WakeMe).is_err());
+        assert!(permit_remote(RemoteAccess::Act, Tool::Notify).is_err());
     }
 
     #[test]

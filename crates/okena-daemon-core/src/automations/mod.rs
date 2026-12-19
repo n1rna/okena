@@ -93,6 +93,14 @@ pub enum Request {
         args: serde_json::Value,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
+    /// A session tool call forwarded from an agent on another connected
+    /// machine, checked against `automations.orchestrator.remote_access`.
+    OrchestratorPeerTool {
+        caller: okena_core::api::PeerCaller,
+        tool: String,
+        args: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
     /// Close sessions the person chose, worktrees and all when that loses
     /// nothing (`ActionRequest::AgentCloseSessions`).
     CloseSessions {
@@ -397,6 +405,17 @@ impl Engine {
             } => {
                 let result = self
                     .orchestrator_tool(&config, &terminal_id, &tool, &args)
+                    .await;
+                let _ = reply.send(result);
+            }
+            Request::OrchestratorPeerTool {
+                caller,
+                tool,
+                args,
+                reply,
+            } => {
+                let result = self
+                    .orchestrator_peer_tool(&config, &caller, &tool, &args)
                     .await;
                 let _ = reply.send(result);
             }

@@ -153,10 +153,35 @@ export function commandName(path: string): string {
   return base.endsWith(".exe") ? base.slice(0, -4) : base;
 }
 
+const PLAIN_SHELLS = new Set([
+  "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "pwsh", "powershell", "cmd", "wsl",
+]);
+
+function shellAgent(shell: ShellType | null | undefined): string | null {
+  if (!shell || (shell.type !== "Custom" && shell.type !== "Program")) return null;
+  const base = commandName(shell.path);
+  if (!base || PLAIN_SHELLS.has(base)) return null;
+  return base === "antigravity" ? "agy" : base;
+}
+
 /** The agent command a session launches ("claude"), or `null` for a plain shell. */
 export function agentCommand(p: ApiProject): string | null {
-  const shell = p.default_shell;
-  return shell?.type === "Custom" ? commandName(shell.path) : null;
+  return shellAgent(p.default_shell);
+}
+
+/** The coding agent running in a session ("claude", "opencode", "codex", …), or `null`. */
+export function sessionAgent(p: ApiProject): string | null {
+  const pane = agentPane(p.layout);
+  if (pane?.terminal_id && p.terminal_agents?.[pane.terminal_id]) {
+    return p.terminal_agents[pane.terminal_id];
+  }
+  const paneCmd = shellAgent(pane?.shell_type);
+  if (paneCmd) return paneCmd;
+  for (const tid of collectTerminalIds(p.layout)) {
+    const detected = p.terminal_agents?.[tid];
+    if (detected) return detected;
+  }
+  return agentCommand(p);
 }
 
 function sessionIdOf(args: readonly string[]): string | null {

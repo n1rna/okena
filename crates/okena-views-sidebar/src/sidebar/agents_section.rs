@@ -29,6 +29,34 @@ use okena_workspace::state::AgentRole;
 use okena_workspace::state::agent_order::{self, AgentDrop, OrderedAgent};
 use std::collections::HashMap;
 
+/// Compact chip showing which coding agent runs a session or pane (`claude`,
+/// `opencode`, `codex`, `copilot`, `agy`, or a configured command), with its
+/// brand icon and accent when known.
+pub(super) fn render_coding_agent_chip(agent: &str, fallback_color: u32, cx: &App) -> AnyElement {
+    let style = okena_ui::agent_launcher::known_agent_style(agent);
+    let color = style.map(|s| s.accent).unwrap_or(fallback_color);
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(3.0))
+        .children(style.map(|s| {
+            svg()
+                .path(s.icon)
+                .flex_shrink_0()
+                .size(px(10.5))
+                .text_color(rgb(color))
+        }))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(ui_text_ms(cx))
+                .font_family("monospace")
+                .text_color(rgb(color))
+                .child(agent.to_string()),
+        )
+        .into_any_element()
+}
+
 /// Colour for a role's badge.
 ///
 /// Distinct hues rather than shades of one, so the kinds are told apart at a
@@ -87,6 +115,9 @@ pub fn is_system(
 pub(super) struct SessionRow {
     pub(super) info: SidebarProjectInfo,
     pub(super) role: AgentRole,
+    /// Coding agent running in this session (`claude`, `opencode`, `codex`, …),
+    /// if detected.
+    pub(super) agent: Option<String>,
     /// How deep the ticket hierarchy puts it. Filled in after sorting.
     pub(super) depth: usize,
     /// Whether it is in the pinned tier: a pinned top-level agent, or a
@@ -150,6 +181,9 @@ pub(super) struct PaneRow {
     pub(super) terminal_id: String,
     /// The pane's name: the one the user gave it, else its title.
     pub(super) name: String,
+    /// Coding agent running in this pane (`claude`, `opencode`, `codex`, …), if
+    /// known.
+    pub(super) agent: Option<String>,
     pub(super) card: CardState,
     /// What it last reported, if it did.
     pub(super) status: Option<String>,
@@ -178,6 +212,9 @@ struct ProjectBucket {
 pub(super) struct ClosedRow {
     pub(super) info: SidebarProjectInfo,
     pub(super) role: AgentRole,
+    /// Coding agent the session launched (`claude`, `opencode`, `codex`, …), if
+    /// known.
+    pub(super) agent: Option<String>,
     pub(super) subtitle: Option<String>,
     /// "closed 3h ago".
     pub(super) when: String,
@@ -264,11 +301,29 @@ impl Sidebar {
         // rows; what each agent is doing, from the daemon. The card is the
         // session's own agent's; agents opened in its other panes are lines
         // of their own.
-        let (running, activity, panes) = {
+        let (running, activity, agent, panes) = {
             let registry = self.terminals.lock();
             let split = p.pane_split(|tid| {
                 registry.contains_key(tid) && workspace.agent_activity(&p.id, tid).is_some()
             });
+            let detect_terminal = |tid: &str, title: Option<&str>| -> Option<String> {
+                workspace
+                    .terminal_agent(&p.id, tid)
+                    .map(str::to_string)
+                    .or_else(|| p.terminal_agent(tid, title))
+                    .or_else(|| {
+                        registry
+                            .get(tid)
+                            .and_then(|t| t.agent_session())
+                            .and_then(|s| okena_core::agents::normalize_reported_agent(&s.agent))
+                    })
+                    .or_else(|| {
+                        p.agent_sessions
+                            .get(tid)
+                            .and_then(|s| okena_core::agents::normalize_reported_agent(&s.agent))
+                    })
+                    .filter(|name| name != "agent")
+            };
             let has_agent_pane = p
                 .layout
                 .as_ref()
@@ -284,16 +339,26 @@ impl Sidebar {
                 .lead
                 .as_deref()
                 .and_then(|lead| workspace.agent_activity(&p.id, lead));
+            let agent = split
+                .lead
+                .as_deref()
+                .and_then(|lead| {
+                    let title = registry.get(lead).and_then(|t| t.title());
+                    detect_terminal(lead, title.as_deref())
+                })
+                .or_else(|| p.session_agent());
             let panes: Vec<PaneRow> = split
                 .others
                 .iter()
                 .map(|tid| {
                     let title = registry.get(tid).and_then(|t| t.title());
+                    let pane_agent = detect_terminal(tid, title.as_deref());
                     let report = p.agent.as_ref().and_then(|a| a.panes.get(tid));
                     PaneRow {
                         project_id: p.id.clone(),
                         terminal_id: tid.clone(),
                         name: p.terminal_display_name(tid, title),
+                        agent: pane_agent,
                         card: card_state(true, workspace.agent_activity(&p.id, tid)),
                         status: report
                             .and_then(|r| r.status.clone())
@@ -301,7 +366,7 @@ impl Sidebar {
                     }
                 })
                 .collect();
-            (running, activity, panes)
+            (running, activity, agent, panes)
         };
         let status = p
             .agent
@@ -327,6 +392,7 @@ impl Sidebar {
             finished,
             info,
             role,
+            agent,
             depth: 0,
             pinned: false,
             focused: focused_id == Some(p.id.as_str()),
@@ -372,6 +438,7 @@ impl Sidebar {
         ClosedRow {
             info,
             role,
+            agent: p.session_agent(),
             subtitle,
             when,
             focused: focused_id == Some(p.id.as_str()),
@@ -430,6 +497,15 @@ impl Sidebar {
     /// The card's badge: its ticket's key when it works on one, its kind
     /// otherwise. More tickets add a "+N" whose tooltip lists them all; the
     /// key alone shows the ticket's title on hover.
+    /// Whether the card's primary badge is already the coding agent itself
+    /// (free-form custom session with no ticket), so Line 2 should not repeat it.
+    fn badge_is_coding_agent(row: &SessionRow) -> bool {
+        !row.orchestrator
+            && row.tickets.is_empty()
+            && row.role == AgentRole::Custom
+            && row.agent.is_some()
+    }
+
     fn render_agent_badge(
         &self,
         row: &SessionRow,
@@ -457,6 +533,11 @@ impl Sidebar {
                 .into_any_element();
         }
         let Some((key, _)) = row.tickets.first() else {
+            if row.role == AgentRole::Custom
+                && let Some(agent) = row.agent.as_deref()
+            {
+                return render_coding_agent_chip(agent, kind_color, cx);
+            }
             return chip(row.role.badge().to_string()).into_any_element();
         };
         let tip: SharedString = row
@@ -600,6 +681,11 @@ impl Sidebar {
                     .child(title)
                     .into_any_element()
             })
+            .children(
+                row.agent
+                    .as_deref()
+                    .map(|agent| render_coding_agent_chip(agent, t.text_muted, cx)),
+            )
             .child(
                 div()
                     .flex_shrink_0()
@@ -660,6 +746,25 @@ impl Sidebar {
         .into();
         let project_id = pane.project_id.clone();
         let terminal_id = pane.terminal_id.clone();
+        let pane_style = pane
+            .agent
+            .as_deref()
+            .and_then(okena_ui::agent_launcher::known_agent_style);
+        let pane_agent_chip = pane.agent.as_deref().and_then(|agent| {
+            let matches_name = pane.name.eq_ignore_ascii_case(agent)
+                || pane
+                    .name
+                    .eq_ignore_ascii_case(&okena_core::agents::display_name(agent));
+            (!matches_name).then(|| {
+                let color = pane_style.map(|s| s.accent).unwrap_or(t.text_muted);
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_text_ms(cx))
+                    .font_family("monospace")
+                    .text_color(rgb(color))
+                    .child(agent.to_string())
+            })
+        });
         h_flex()
             // By the selector, like an agent line: one pane agent can be in
             // the strip and under its card at once.
@@ -690,10 +795,10 @@ impl Sidebar {
             )
             .child(
                 svg()
-                    .path("icons/terminal.svg")
+                    .path(pane_style.map_or("icons/terminal.svg", |s| s.icon))
                     .flex_shrink_0()
-                    .size(px(10.0))
-                    .text_color(rgb(t.text_muted)),
+                    .size(px(10.5))
+                    .text_color(rgb(pane_style.map_or(t.text_muted, |s| s.accent))),
             )
             .child(
                 div()
@@ -708,6 +813,7 @@ impl Sidebar {
                     }))
                     .child(pane.name.clone()),
             )
+            .children(pane_agent_chip)
             .child(
                 div()
                     .flex_shrink_0()
@@ -829,6 +935,9 @@ impl Sidebar {
                 lines.push(text.clone());
             }
             let mut facts: Vec<String> = Vec::new();
+            if let Some(agent) = &row.agent {
+                facts.push(okena_core::agents::display_name(agent));
+            }
             if let Some(change) = &row.spec {
                 facts.push(format!("spec {change}"));
             }
@@ -926,7 +1035,7 @@ impl Sidebar {
                                     .child(ago)
                             })),
                     )
-                    // Line 2: ticket or kind, change, state, and what it said.
+                    // Line 2: ticket or kind, coding agent, change, state, and what it said.
                     .child(
                         h_flex()
                             .w_full()
@@ -935,6 +1044,19 @@ impl Sidebar {
                             .gap(px(5.0))
                             .text_size(ui_text_ms(cx))
                             .child(self.render_agent_badge(row, kind_color, cx))
+                            .children(
+                                (!Self::badge_is_coding_agent(row))
+                                    .then(|| row.agent.as_deref())
+                                    .flatten()
+                                    .map(|agent| {
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .child(dot())
+                                            .child(render_coding_agent_chip(agent, t.text_muted, cx))
+                                    }),
+                            )
                             .children(row.spec.as_ref().map(|change| {
                                 div()
                                     .flex_shrink_1()
@@ -2421,6 +2543,7 @@ impl Sidebar {
         let ClosedRow {
             info,
             role,
+            agent,
             subtitle,
             when: closed,
             focused,
@@ -2430,6 +2553,18 @@ impl Sidebar {
         let renaming = is_renaming(&self.project_rename, &id);
         let name = info.name.clone();
         let kind_color = role_color(role, &t);
+        let (badge_label, badge_color, badge_icon, extra_agent) = match (role, agent.as_deref()) {
+            (AgentRole::Custom, Some(cmd)) => {
+                let style = okena_ui::agent_launcher::known_agent_style(cmd);
+                (
+                    cmd.to_string(),
+                    style.map(|s| s.accent).unwrap_or(kind_color),
+                    style.map(|s| s.icon),
+                    None,
+                )
+            }
+            (_, other) => (role.badge().to_string(), kind_color, None, other),
+        };
         v_flex()
             .id(SharedString::from(format!("closed-agent-{id}")))
             .cursor_pointer()
@@ -2460,14 +2595,26 @@ impl Sidebar {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        div()
+                        h_flex()
                             .flex_shrink_0()
+                            .items_center()
+                            .gap(px(3.0))
                             .px(px(5.0))
                             .rounded(px(3.0))
-                            .bg(okena_ui::theme::with_alpha(kind_color, 0.15))
+                            .bg(okena_ui::theme::with_alpha(badge_color, 0.15))
                             .text_size(ui_text_ms(cx))
-                            .text_color(rgb(kind_color))
-                            .child(role.badge()),
+                            .text_color(rgb(badge_color))
+                            .children(badge_icon.map(|icon| {
+                                svg()
+                                    .path(icon)
+                                    .flex_shrink_0()
+                                    .size(px(10.0))
+                                    .text_color(rgb(badge_color))
+                            }))
+                            .child(badge_label),
+                    )
+                    .children(
+                        extra_agent.map(|cmd| render_coding_agent_chip(cmd, t.text_muted, cx)),
                     )
                     .child(if renaming {
                         sidebar_rename_input(

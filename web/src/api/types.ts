@@ -101,6 +101,7 @@ export interface ApiProject {
   verification_runs?: VerificationRun[];
   /** What the agent in each terminal is doing, as the daemon decided it. Agent terminals only. */
   agent_activity?: Record<string, AgentActivity>;
+  terminal_agents?: Record<string, string>;
   spec_change?: string;
   knowledge_root?: string;
   project_scan?: string;
@@ -381,6 +382,7 @@ export type FolderColor =
 
 export type ShellType =
   | { type: "Default" }
+  | { type: "Program"; path: string; args?: string[] }
   | { type: "Custom"; path: string; args?: string[] }
   | { type: "Cmd" }
   | { type: "PowerShell"; core?: boolean }

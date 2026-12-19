@@ -1318,6 +1318,7 @@ mod tests {
             cwd_missing: false,
             agent: None,
             agent_activity: Default::default(),
+            terminal_agents: Default::default(),
             pinned: false,
             snoozed_until: None,
             last_activity_at: None,

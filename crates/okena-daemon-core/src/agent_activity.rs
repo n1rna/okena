@@ -58,6 +58,9 @@ pub struct AgentActivityTracker {
     /// (`AgentSessionState::settled`). Automations read `published`, so they
     /// never take a settled permission prompt for an idle agent.
     shown: Mutex<HashMap<String, AgentActivity>>,
+    /// Terminal id → detected coding agent command (`claude`, `opencode`,
+    /// `codex`, …), excluding the generic `"agent"` placeholder.
+    agents: Mutex<HashMap<String, String>>,
     /// Wakes the poll when a hook event arrives, so it shows without waiting
     /// for the next tick.
     wake: Notify,
@@ -96,6 +99,12 @@ impl AgentActivityTracker {
     /// Terminal id → activity as clients show it: settled agents waiting.
     pub fn shown_activities(&self) -> HashMap<String, AgentActivity> {
         self.shown.lock().clone()
+    }
+
+    /// Terminal id → detected coding agent command (`claude`, `opencode`,
+    /// `codex`, …).
+    pub fn terminal_agents(&self) -> HashMap<String, String> {
+        self.agents.lock().clone()
     }
 
     /// Settle the agent in `terminal_id` of `project_id` (the session's own
@@ -188,6 +197,7 @@ impl AgentActivityTracker {
         let foreground = self.foreground.lock().clone();
         let mut next = HashMap::new();
         let mut next_shown = HashMap::new();
+        let mut next_agents = HashMap::new();
         // Settles that no longer hold, or whose pane is gone: (project, terminal).
         let mut unsettled: Vec<(String, String)> = Vec::new();
         // Sessions whose own report was answered, and panes whose pane
@@ -230,22 +240,27 @@ impl AgentActivityTracker {
                     };
                     let title = terminal.title();
                     let by_launch = project.terminal_agent(terminal_id, title.as_deref());
-                    let command = if session && !layout.is_agent_terminal(terminal_id) {
+                    let command = if by_launch.is_some() {
+                        by_launch
+                    } else if session {
                         let reported = project
                             .agent_sessions
                             .get(terminal_id)
                             .map(|s| s.agent.clone())
                             .or_else(|| terminal.agent_session().map(|s| s.agent));
                         okena_core::agents::detect_pane_agent(&okena_core::agents::PaneSignals {
-                            by_launch: by_launch.as_deref(),
+                            by_launch: None,
                             foreground: foreground.get(terminal_id).map(String::as_str),
                             reported_agent: reported.as_deref(),
                             has_status: terminal.agent_status().is_some(),
                         })
                     } else {
-                        by_launch
+                        None
                     };
                     if let Some(command) = command {
+                        if command != "agent" {
+                            next_agents.insert(terminal_id.clone(), command.clone());
+                        }
                         commands.insert(terminal_id.clone(), command);
                     }
                 }
@@ -408,12 +423,15 @@ impl AgentActivityTracker {
             ws.notify_data(cx);
         }
 
+        let mut agents = self.agents.lock();
+        let agents_changed = *agents != next_agents;
+        *agents = next_agents;
         let mut shown = self.shown.lock();
         let shown_changed = *shown != next_shown;
         *shown = next_shown;
         let mut published = self.published.lock();
         if *published == next {
-            shown_changed
+            shown_changed || agents_changed
         } else {
             *published = next;
             true
@@ -476,20 +494,25 @@ pub async fn run_agent_activity_poll(
 /// How often the foreground processes of session panes are probed.
 const FOREGROUND_INTERVAL: Duration = Duration::from_secs(2);
 
-/// The panes of agent sessions that are not their session's agent pane: where
-/// someone may have opened an agent of their own.
+/// The panes of agent sessions whose launch command does not already name an
+/// agent: non-agent panes where someone may have opened an agent of their own,
+/// plus an agent pane launched as a plain shell.
 fn pane_candidates(ws: &Workspace) -> Vec<String> {
     ws.projects()
         .iter()
         .filter(|p| p.is_any_agent_session() && !p.is_closed())
-        .filter_map(|p| p.layout.as_ref())
-        .flat_map(|layout| {
-            layout
-                .collect_terminal_ids()
-                .into_iter()
-                .filter(|t| !layout.is_agent_terminal(t))
-                .collect::<Vec<_>>()
+        .filter_map(|p| {
+            let layout = p.layout.as_ref()?;
+            let agent_known = p.agent_pane_agent().is_some();
+            Some(
+                layout
+                    .collect_terminal_ids()
+                    .into_iter()
+                    .filter(move |t| !agent_known || !layout.is_agent_terminal(t))
+                    .collect::<Vec<_>>(),
+            )
         })
+        .flatten()
         .collect()
 }
 
@@ -967,5 +990,15 @@ mod tests {
         let f = Fixture::new(project);
         f.refresh();
         assert!(f.agent().expect("agent").panes.is_empty());
+    }
+
+    #[test]
+    fn terminal_agents_publishes_detected_coding_agent() {
+        let f = Fixture::new(session("/opt/homebrew/bin/opencode"));
+        f.refresh();
+        assert_eq!(
+            f.tracker.terminal_agents().get("t1").map(String::as_str),
+            Some("opencode")
+        );
     }
 }

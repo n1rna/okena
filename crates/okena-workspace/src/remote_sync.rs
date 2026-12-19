@@ -21,6 +21,9 @@ pub struct RemoteProjectSnapshot {
     /// What the agent in each terminal is doing, keyed by (prefixed) terminal
     /// id, as the daemon decided it.
     pub agent_activity: HashMap<String, okena_core::agent_activity::AgentActivity>,
+    /// Which coding agent runs in each terminal (`claude`, `opencode`,
+    /// `codex`, …), keyed by (prefixed) terminal id, as the daemon detected it.
+    pub terminal_agents: HashMap<String, String>,
     /// Whether a closed session's working directory is gone from the daemon's
     /// disk, so it cannot be reopened. The daemon's answer: this client may
     /// not share its filesystem.

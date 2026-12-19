@@ -436,6 +436,11 @@ pub fn apply_remote_snapshot(
                     .iter()
                     .map(|(tid, activity)| (format!("remote:{}:{}", conn_id, tid), *activity))
                     .collect();
+                snapshot.terminal_agents = api_project
+                    .terminal_agents
+                    .iter()
+                    .map(|(tid, agent)| (format!("remote:{}:{}", conn_id, tid), agent.clone()))
+                    .collect();
             }
 
             // Sync remote folders and project_order into workspace
@@ -794,6 +799,7 @@ mod tests {
             cwd_missing: false,
             agent: None,
             agent_activity: Default::default(),
+            terminal_agents: Default::default(),
             pinned: false,
             snoozed_until: None,
             last_activity_at: None,

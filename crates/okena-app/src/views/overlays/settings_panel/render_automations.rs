@@ -28,7 +28,7 @@ use crate::views::host_route;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
-use okena_automations::orchestrator::Mode;
+use okena_automations::orchestrator::{Mode, RemoteAccess};
 use okena_automations::{
     AutomationsConfig, GithubWatch, IntakeTrigger, Job, JobRun, LoopGoal, MergeMethod, OnConflict,
     Trigger,
@@ -1409,6 +1409,26 @@ impl SettingsPanel {
                 }
             });
         };
+        let remote_panel = cx.entity().downgrade();
+        let remote_segments = RemoteAccess::ALL
+            .iter()
+            .map(|r| Segment {
+                id: r.id().into(),
+                label: r.label(),
+                selected: *r == config.orchestrator.remote_access,
+                disabled: false,
+                tooltip: None,
+            })
+            .collect::<Vec<_>>();
+        let on_remote_access = move |index: usize, _: &mut Window, cx: &mut App| {
+            let access = RemoteAccess::ALL[index.min(RemoteAccess::ALL.len() - 1)];
+            let _ = remote_panel.update(cx, |this, cx| {
+                if let Some(mut config) = this.automations.config.clone() {
+                    config.orchestrator.remote_access = access;
+                    this.apply_automations(config, "Saved", cx);
+                }
+            });
+        };
         section_container(&t)
             .child(self.toggle_row(
                 "automations-orchestrator",
@@ -1433,6 +1453,23 @@ impl SettingsPanel {
                     &t,
                     cx,
                     on_mode,
+                )),
+            )
+            .child(
+                settings_row_with_desc(
+                    "automations-orchestrator-remote-access",
+                    "From other machines",
+                    config.orchestrator.remote_access.rule(),
+                    &t,
+                    cx,
+                    true,
+                )
+                .child(segmented_control(
+                    "automations-orchestrator-remote-access-pick",
+                    &remote_segments,
+                    &t,
+                    cx,
+                    on_remote_access,
                 )),
             )
             .child(field(

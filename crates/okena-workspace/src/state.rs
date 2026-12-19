@@ -2513,6 +2513,16 @@ impl Workspace {
             .copied()
     }
 
+    /// Which coding agent runs in `terminal_id` (`claude`, `opencode`,
+    /// `codex`, …), as the daemon detected it from launch command, foreground
+    /// process or `OSC 9001` identity.
+    pub fn terminal_agent(&self, project_id: &str, terminal_id: &str) -> Option<&str> {
+        self.remote_snapshot(project_id)?
+            .terminal_agents
+            .get(terminal_id)
+            .map(String::as_str)
+    }
+
     /// The status board a project's status ids refer to when the project
     /// comes from the daemon behind `connection_id`, as that daemon's latest
     /// snapshot carried it. `None` for the desktop's own daemon (its board is
@@ -3605,6 +3615,7 @@ mod workspace_tests {
                     started_by: None,
                     agent: None,
                     agent_activity: Default::default(),
+                    terminal_agents: Default::default(),
                     spec_change: None,
                     knowledge_root: None,
                     project_scan: None,
@@ -5586,6 +5597,7 @@ mod gpui_tests {
                         started_by: None,
                         agent: None,
                         agent_activity: Default::default(),
+                    terminal_agents: Default::default(),
                         spec_change: None,
                         knowledge_root: None,
                         project_scan: None,

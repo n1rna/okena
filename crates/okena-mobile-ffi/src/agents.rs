@@ -201,7 +201,7 @@ fn session_rows(p: &ApiProject, depth: u32) -> Vec<AgentRow> {
             agent_pane.and_then(Option::clone).or_else(|| terminals.first().cloned())
         }),
         name: listed_name(p).to_string(),
-        badge: badge(p).unwrap_or("agent").to_string(),
+        badge: session_badge(p, split.lead.as_deref()),
         tickets: p
             .task_ref
             .iter()
@@ -245,7 +245,11 @@ fn session_rows(p: &ApiProject, depth: u32) -> Vec<AgentRow> {
                 .filter(|n| !n.trim().is_empty())
                 .cloned()
                 .unwrap_or_else(|| "Pane agent".to_string()),
-            badge: "pane".to_string(),
+            badge: p
+                .terminal_agents
+                .get(tid)
+                .cloned()
+                .unwrap_or_else(|| "pane".to_string()),
             tickets: Vec::new(),
             spec: None,
             activity: activity_name(activity).to_string(),
@@ -271,6 +275,49 @@ fn card_activity(running: bool, activity: Option<AgentActivity>) -> AgentActivit
         return AgentActivity::Stopped;
     }
     activity.unwrap_or(AgentActivity::Working)
+}
+
+/// The coding agent running in `p` (`claude`, `opencode`, `codex`, …), if
+/// detected from the daemon's `terminal_agents`, the agent pane's shell, or
+/// the session's `default_shell`.
+fn session_agent(p: &ApiProject, lead: Option<&str>) -> Option<String> {
+    if let Some(agent) = lead.and_then(|tid| p.terminal_agents.get(tid)) {
+        return Some(agent.clone());
+    }
+    if let Some(shell) = p.layout.as_ref().and_then(agent_pane_shell)
+        && let Some(agent) = okena_core::agents::detect_session_agent(shell, None, true)
+    {
+        return Some(agent);
+    }
+    p.default_shell
+        .as_ref()
+        .and_then(|shell| okena_core::agents::detect_session_agent(shell, None, true))
+}
+
+fn agent_pane_shell(node: &ApiLayoutNode) -> Option<&okena_core::shell::ShellType> {
+    match node {
+        ApiLayoutNode::Terminal {
+            agent: true,
+            shell_type,
+            ..
+        } => Some(shell_type),
+        ApiLayoutNode::Terminal { .. } => None,
+        ApiLayoutNode::Split { children, .. } | ApiLayoutNode::Tabs { children, .. } => {
+            children.iter().find_map(agent_pane_shell)
+        }
+    }
+}
+
+/// The badge a session row displays: for a free-form `agent` session, prefer
+/// the detected coding agent (`claude`, `opencode`, `codex`, …) over `"agent"`.
+fn session_badge(p: &ApiProject, lead: Option<&str>) -> String {
+    let role = badge(p).unwrap_or("agent");
+    if role == "agent"
+        && let Some(agent) = session_agent(p, lead)
+    {
+        return agent;
+    }
+    role.to_string()
 }
 
 /// The badge of an agent session, `None` for a plain project. The desktop's
@@ -443,6 +490,29 @@ mod tests {
         assert_eq!(row.folder, "okena");
         // Running with nothing reported yet reads as working.
         assert_eq!(row.activity, "working");
+    }
+
+    #[test]
+    fn custom_session_badge_shows_detected_coding_agent() {
+        let s = state(vec![
+            project(json!({
+                "id": "a", "name": "Build", "custom_session": "x",
+                "layout": pane("t1", true),
+                "terminal_agents": { "t1": "opencode" }
+            })),
+            project(json!({
+                "id": "b", "name": "Review", "custom_session": "y",
+                "layout": pane("t2", true),
+                "default_shell": { "type": "Custom", "path": "/usr/local/bin/codex", "args": [] }
+            })),
+        ]);
+        let groups = agent_groups(&s, 0);
+        let badges: Vec<(&str, &str)> = groups
+            .iter()
+            .map(|g| (g.members[0].name.as_str(), g.members[0].badge.as_str()))
+            .collect();
+        assert!(badges.contains(&("Build", "opencode")), "{badges:?}");
+        assert!(badges.contains(&("Review", "codex")), "{badges:?}");
     }
 
     #[test]

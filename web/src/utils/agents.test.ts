@@ -5,6 +5,7 @@ import {
   buildAgentsModel,
   resumable,
   sessionActivity,
+  sessionAgent,
   sessionRepos,
   subtreeSummary,
 } from "./agents";
@@ -47,6 +48,37 @@ describe("agentRole", () => {
     expect(agentRole(project("s", { custom_session: "break down", task_ref: task("a") }))).toBe("task");
     expect(agentRole(project("s", { custom_session: "x", agent_purpose: { kind: "spec_edit", root: "r", path: "p" } }))).toBe("spec");
     expect(agentRole(project("s", { knowledge_root: "k" }))).toBe("knowledge");
+  });
+});
+
+describe("sessionAgent", () => {
+  test("reads terminal_agents first, then agent pane shell, then default_shell", () => {
+    expect(
+      sessionAgent(
+        project("s", {
+          custom_session: "do it",
+          layout: pane("t1"),
+          terminal_agents: { t1: "opencode" },
+          default_shell: { type: "Custom", path: "/usr/bin/claude" },
+        }),
+      ),
+    ).toBe("opencode");
+    expect(
+      sessionAgent(
+        project("s", {
+          custom_session: "do it",
+          default_shell: { type: "Custom", path: "/opt/homebrew/bin/codex" },
+        }),
+      ),
+    ).toBe("codex");
+    expect(
+      sessionAgent(
+        project("s", {
+          custom_session: "do it",
+          default_shell: { type: "Custom", path: "/bin/zsh" },
+        }),
+      ),
+    ).toBeNull();
   });
 });
 

@@ -116,7 +116,11 @@ impl ProjectData {
     pub fn agent_command(&self) -> Option<&str> {
         self.agent_role()?;
         match &self.default_shell {
-            Some(ShellType::Custom { path, .. }) if !path.trim().is_empty() => Some(path.as_str()),
+            Some(ShellType::Custom { path, .. } | ShellType::Program { path, .. })
+                if !path.trim().is_empty() =>
+            {
+                Some(path.as_str())
+            }
             _ => None,
         }
     }
@@ -299,6 +303,18 @@ impl ProjectData {
             explicit => explicit.clone(),
         };
         okena_core::agents::detect_session_agent(&shell, None, true)
+    }
+
+    /// The coding agent this session launches (`claude`, `opencode`, `codex`,
+    /// `copilot`, `agy`, or a custom command), known even when the session is
+    /// stopped or closed without a layout.
+    pub fn session_agent(&self) -> Option<String> {
+        if let Some(agent) = self.agent_pane_agent() {
+            return Some(agent);
+        }
+        self.default_shell
+            .as_ref()
+            .and_then(|shell| okena_core::agents::detect_session_agent(shell, None, true))
     }
 
     /// The agent `terminal_id` runs, if okena can tell: a known agent by its
@@ -3035,6 +3051,21 @@ mod agent_role_tests {
         badges.sort_unstable();
         badges.dedup();
         assert_eq!(badges.len(), roles.len(), "two roles share a badge");
+    }
+
+    #[test]
+    fn session_agent_reads_layout_or_default_shell_when_closed() {
+        let closed = project(serde_json::json!({
+            "custom_session": "x",
+            "closed_at": 10,
+            "default_shell": { "type": "Custom", "path": "/opt/homebrew/bin/opencode", "args": [] }
+        }));
+        assert_eq!(closed.session_agent().as_deref(), Some("opencode"));
+        let plain = project(serde_json::json!({
+            "custom_session": "x",
+            "default_shell": { "type": "Custom", "path": "/bin/zsh", "args": [] }
+        }));
+        assert_eq!(plain.session_agent(), None);
     }
 }
 

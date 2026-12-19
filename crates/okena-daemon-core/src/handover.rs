@@ -144,8 +144,19 @@ fn program(command: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Build a [`RemoteActionClient`] for a saved connection config, failing when
+/// it has no pairing token.
+pub(crate) fn remote_client_from_config(
+    config: okena_transport::RemoteConnectionConfig,
+) -> Result<RemoteActionClient, String> {
+    let token = config
+        .effective_auth_token()
+        .ok_or_else(|| format!("{} is not paired", config.name))?;
+    Ok(RemoteActionClient::new(config, token))
+}
+
 /// The client for the remote connection named or numbered `to`.
-fn connection(to: &str) -> Result<RemoteActionClient, String> {
+pub(crate) fn connection(to: &str) -> Result<RemoteActionClient, String> {
     let settings = okena_workspace::settings::load_settings();
     let to = to.trim();
     let config = settings
@@ -168,10 +179,7 @@ fn connection(to: &str) -> Result<RemoteActionClient, String> {
                 }
             )
         })?;
-    let token = config
-        .effective_auth_token()
-        .ok_or_else(|| format!("{} is not paired", config.name))?;
-    Ok(RemoteActionClient::new(config, token))
+    remote_client_from_config(config)
 }
 
 async fn send(ctx: &Context, project_id: String, to: String) -> Result<serde_json::Value, String> {

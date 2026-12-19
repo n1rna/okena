@@ -45,7 +45,9 @@ pub fn api_project_visibility(project_id: &str, hidden_project_ids: &HashSet<Str
 /// * `hidden_project_ids` — per-window hidden set driving `show_in_overview`.
 /// * `size_map` — terminal id → `(cols, rows)` for `layout.to_api_with_sizes`.
 /// * `agent_activity` — terminal id → what the agent in it is doing.
+/// * `terminal_agents` — terminal id → detected coding agent command.
 /// * `agent_statuses` — terminal id → current runtime-only agent status.
+#[allow(clippy::too_many_arguments)]
 pub fn build_api_project(
     p: &ProjectData,
     git_statuses: &HashMap<String, ApiGitStatus>,
@@ -53,6 +55,7 @@ pub fn build_api_project(
     hidden_project_ids: &HashSet<String>,
     size_map: &HashMap<String, (u16, u16)>,
     agent_activity: &HashMap<String, AgentActivity>,
+    terminal_agents: &HashMap<String, String>,
     agent_statuses: &HashMap<String, okena_core::agent_status::AgentStatus>,
 ) -> ApiProject {
     ApiProject {
@@ -65,6 +68,17 @@ pub fn build_api_project(
                     .collect_terminal_ids()
                     .into_iter()
                     .filter_map(|tid| agent_activity.get(&tid).map(|a| (tid, *a)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        terminal_agents: p
+            .layout
+            .as_ref()
+            .map(|layout| {
+                layout
+                    .collect_terminal_ids()
+                    .into_iter()
+                    .filter_map(|tid| terminal_agents.get(&tid).map(|a| (tid, a.clone())))
                     .collect()
             })
             .unwrap_or_default(),
@@ -141,6 +155,7 @@ pub fn build_api_project(
 /// in `project_order`, if it names a folder expand its `project_ids` in order,
 /// otherwise treat it as a project id; a `seen` set dedupes so a project listed
 /// both directly and via a folder appears once.
+#[allow(clippy::too_many_arguments)]
 pub fn build_api_projects(
     data: &WorkspaceData,
     git_statuses: &HashMap<String, ApiGitStatus>,
@@ -148,6 +163,7 @@ pub fn build_api_projects(
     hidden_project_ids: &HashSet<String>,
     size_map: &HashMap<String, (u16, u16)>,
     agent_activity: &HashMap<String, AgentActivity>,
+    terminal_agents: &HashMap<String, String>,
     agent_statuses: &HashMap<String, okena_core::agent_status::AgentStatus>,
 ) -> Vec<ApiProject> {
     let project_map: HashMap<&str, &ProjectData> =
@@ -164,6 +180,7 @@ pub fn build_api_projects(
             hidden_project_ids,
             size_map,
             agent_activity,
+            terminal_agents,
             agent_statuses,
         ));
     };
@@ -224,6 +241,7 @@ pub fn build_state_response(
     hidden_project_ids: &HashSet<String>,
     size_map: &HashMap<String, (u16, u16)>,
     agent_activity: &HashMap<String, AgentActivity>,
+    terminal_agents: &HashMap<String, String>,
     agent_statuses: &HashMap<String, okena_core::agent_status::AgentStatus>,
     windows: Vec<ApiWindow>,
     hooks: Vec<ApiHookExecution>,
@@ -235,6 +253,7 @@ pub fn build_state_response(
         hidden_project_ids,
         size_map,
         agent_activity,
+        terminal_agents,
         agent_statuses,
     );
     let folders = build_folders(&data.folders);
@@ -344,6 +363,7 @@ mod worktree_wire_tests {
             &Default::default(),
             &Default::default(),
             &Default::default(),
+            &Default::default(),
         );
         assert_eq!(
             api.worktree_info.expect("worktree info").branch_name,
@@ -362,6 +382,7 @@ mod worktree_wire_tests {
             p.closed_at = closed_at;
             super::build_api_project(
                 &p,
+                &Default::default(),
                 &Default::default(),
                 &Default::default(),
                 &Default::default(),
@@ -396,6 +417,7 @@ mod worktree_wire_tests {
             p.agent_usage = usage;
             super::build_api_project(
                 &p,
+                &Default::default(),
                 &Default::default(),
                 &Default::default(),
                 &Default::default(),

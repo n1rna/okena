@@ -70,10 +70,10 @@ pub fn command_name(path: &str) -> String {
 /// Returns the matched command name so the UI can label the row ("claude")
 /// rather than asserting a vendor.
 pub fn detect_agent(shell: &ShellType, title: Option<&str>) -> Option<String> {
-    // A custom shell records the command okena launched, which is the strongest
-    // signal available — it is what okena itself ran, not what the process
-    // later claimed via an escape sequence.
-    if let ShellType::Custom { path, .. } = shell
+    // A custom shell or direct program records the command okena launched,
+    // which is the strongest signal available — it is what okena itself ran,
+    // not what the process later claimed via an escape sequence.
+    if let ShellType::Custom { path, .. } | ShellType::Program { path, .. } = shell
         && let Some(cmd) = known_agent(&command_name(path))
     {
         return Some(cmd.to_string());
@@ -103,12 +103,31 @@ pub fn detect_session_agent(
         return Some(agent);
     }
     match shell {
-        ShellType::Custom { path, .. } if session => {
+        ShellType::Custom { path, .. } | ShellType::Program { path, .. } if session => {
             let base = command_name(path);
             (!base.is_empty() && !PLAIN_SHELLS.contains(&base.as_str())).then_some(base)
         }
         _ => None,
     }
+}
+
+/// Normalize a harness id an agent reported over `OSC 9001` (such as
+/// `"claude-code"`, `"opencode"`, `"codex"`, `"antigravity"`) into the command
+/// name okena displays (`"claude"`, `"opencode"`, `"codex"`, `"agy"`).
+/// Returns `None` for empty strings or the generic placeholder `"agent"`.
+pub fn normalize_reported_agent(agent: &str) -> Option<String> {
+    let trimmed = agent.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("claude-code") {
+        return Some("claude".to_string());
+    }
+    let name = command_name(trimmed);
+    if name.is_empty() || name == "agent" {
+        return None;
+    }
+    Some(known_agent(&name).map(str::to_string).unwrap_or(name))
 }
 
 /// What okena can see of a pane that is not its session's agent pane, to
@@ -153,10 +172,7 @@ pub fn detect_pane_agent(signals: &PaneSignals) -> Option<String> {
     Some(
         signals
             .reported_agent
-            .map(|agent| match agent {
-                "claude-code" => "claude".to_string(),
-                other => command_name(other),
-            })
+            .and_then(normalize_reported_agent)
             .unwrap_or_else(|| "agent".to_string()),
     )
 }
@@ -352,5 +368,26 @@ mod tests {
         };
         assert_eq!(detect_pane_agent(&pane).as_deref(), Some("agy"));
         assert_eq!(display_name("agy"), "Antigravity");
+    }
+
+    #[test]
+    fn normalize_reported_agent_maps_harnesses_and_rejects_generic() {
+        use super::normalize_reported_agent;
+        assert_eq!(normalize_reported_agent("claude-code").as_deref(), Some("claude"));
+        assert_eq!(normalize_reported_agent("opencode").as_deref(), Some("opencode"));
+        assert_eq!(normalize_reported_agent("antigravity").as_deref(), Some("agy"));
+        assert_eq!(normalize_reported_agent("/opt/bin/codex").as_deref(), Some("codex"));
+        assert_eq!(normalize_reported_agent("agent"), None);
+        assert_eq!(normalize_reported_agent("  "), None);
+    }
+
+    #[test]
+    fn detects_agent_from_program_shell() {
+        let shell = ShellType::Program {
+            path: "/opt/homebrew/bin/opencode".into(),
+            args: vec![],
+        };
+        assert_eq!(detect_agent(&shell, None).as_deref(), Some("opencode"));
+        assert_eq!(detect_session_agent(&shell, None, true).as_deref(), Some("opencode"));
     }
 }

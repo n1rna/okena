@@ -142,13 +142,26 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let (info, role, focused) = match row {
-            ProjectAgentRow::Live(r) => (&r.info, r.role, r.focused),
-            ProjectAgentRow::Closed(r) => (&r.info, r.role, r.focused),
+        let (info, role, agent, focused) = match row {
+            ProjectAgentRow::Live(r) => (&r.info, r.role, r.agent.as_deref(), r.focused),
+            ProjectAgentRow::Closed(r) => (&r.info, r.role, r.agent.as_deref(), r.focused),
         };
         let closed = matches!(row, ProjectAgentRow::Closed(_));
         let pinned = matches!(row, ProjectAgentRow::Live(r) if r.pinned);
         let kind_color = role_color(role, &t);
+        let (badge_label, badge_color, badge_icon, extra_agent) =
+            match (role, agent) {
+                (okena_workspace::state::AgentRole::Custom, Some(cmd)) => {
+                    let style = okena_ui::agent_launcher::known_agent_style(cmd);
+                    (
+                        cmd.to_string(),
+                        style.map(|s| s.accent).unwrap_or(kind_color),
+                        style.map(|s| s.icon),
+                        None,
+                    )
+                }
+                (_, other) => (role.badge().to_string(), kind_color, None, other),
+            };
         // The state, coloured as the card colours it; a closed agent says
         // when instead, in the muted colour of history.
         let (dot, trailing, trailing_color, attention) = match row {
@@ -218,14 +231,23 @@ impl Sidebar {
                     }),
             )
             .child(
-                div()
+                h_flex()
                     .flex_shrink_0()
+                    .items_center()
+                    .gap(px(3.0))
                     .px(px(4.0))
                     .rounded(px(3.0))
-                    .bg(okena_ui::theme::with_alpha(kind_color, 0.15))
+                    .bg(okena_ui::theme::with_alpha(badge_color, 0.15))
                     .text_size(ui_text_ms(cx))
-                    .text_color(rgb(kind_color))
-                    .child(role.badge()),
+                    .text_color(rgb(badge_color))
+                    .children(badge_icon.map(|icon| {
+                        svg()
+                            .path(icon)
+                            .flex_shrink_0()
+                            .size(px(10.0))
+                            .text_color(rgb(badge_color))
+                    }))
+                    .child(badge_label),
             )
             .child(
                 crate::item_widgets::sidebar_name_label(
@@ -237,6 +259,9 @@ impl Sidebar {
                 .when(closed, |d| d.text_color(rgb(t.text_secondary)))
                 .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD)),
             )
+            .children(extra_agent.map(|cmd| {
+                super::agents_section::render_coding_agent_chip(cmd, t.text_muted, cx)
+            }))
             // Pinned in the Agents list, which is why it leads here too.
             .when(pinned, |d| {
                 d.child(

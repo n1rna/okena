@@ -3029,6 +3029,7 @@ pub async fn daemon_command_loop(
                 | ActionRequest::PrReviewCandidates { .. }
                 | ActionRequest::PrRequestReview { .. }
                 | ActionRequest::OrchestratorTool { .. }
+                | ActionRequest::OrchestratorPeerTool { .. }
                 | ActionRequest::AgentCloseSessions { .. }
                 | ActionRequest::OrchestratorOpen
                 | ActionRequest::OrchestratorStatus
@@ -3114,6 +3115,16 @@ pub async fn daemon_command_loop(
                         })
                         .await
                         .and_then(|r| r),
+                        ActionRequest::OrchestratorPeerTool { caller, tool, args } => {
+                            ask(|reply| Request::OrchestratorPeerTool {
+                                caller,
+                                tool,
+                                args,
+                                reply,
+                            })
+                            .await
+                            .and_then(|r| r)
+                        }
                         ActionRequest::AgentCloseSessions {
                             project_ids,
                             remove_worktrees,
@@ -6046,6 +6057,7 @@ pub async fn daemon_command_loop(
                     hidden_project_ids,
                     &size_map,
                     &agent_activity.shown_activities(),
+                    &agent_activity.terminal_agents(),
                     &agent_statuses,
                     windows,
                     hooks,

@@ -2230,6 +2230,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::PullRequestsMine
         | ActionRequest::LoopStatus
         | ActionRequest::OrchestratorTool { .. }
+        | ActionRequest::OrchestratorPeerTool { .. }
         | ActionRequest::OrchestratorOpen
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }

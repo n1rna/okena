@@ -1329,6 +1329,7 @@ mod tests {
             agent: None,
             verification_runs: vec![],
             agent_activity: HashMap::new(),
+            terminal_agents: HashMap::new(),
             spec_change: None,
             knowledge_root: None,
             project_scan: None,

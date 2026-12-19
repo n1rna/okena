@@ -10,6 +10,7 @@ import {
   linkedTasks,
   rowWantsAttention,
   sessionActivity,
+  sessionAgent,
   sessionGoal,
   sessionTitle,
   subtreeSummary,
@@ -349,6 +350,7 @@ function SubAgents({ rows, depth, ...props }: { rows: AgentRow[]; depth: number 
 function SubAgentLine({ row, depth, selectedId, openSession, openMenu }: { row: AgentRow; depth: number } & CardProps) {
   const { project, activity } = row;
   const key = project.task_ref?.display_key;
+  const agent = sessionAgent(project);
   const title = sessionTitle(project);
   return (
     <button
@@ -365,6 +367,7 @@ function SubAgentLine({ row, depth, selectedId, openSession, openMenu }: { row: 
       <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ backgroundColor: ACTIVITY_COLOR[activity] }} />
       {key && <span className="flex-shrink-0 text-[10px] text-[var(--ok-text-muted)]">{key}</span>}
       <span className="min-w-0 flex-1 truncate">{title}</span>
+      {agent && <span className="flex-shrink-0 font-mono text-[10px] text-[var(--ok-text-muted)]">{agent}</span>}
       <span className="flex-shrink-0 text-[10px]" style={{ color: ACTIVITY_COLOR[activity] }}>
         {ACTIVITY_LABEL[activity]}
       </span>
@@ -377,7 +380,11 @@ function AgentCard({ row, selectedId, openSession, openMenu }: { row: AgentRow }
   const selected = project.id === selectedId;
   const attention = wantsAttention(activity);
   const tasks = linkedTasks(project);
-  const badge = row.orchestrator ? "orchestrator" : (tasks[0]?.display_key ?? ROLE_BADGE[row.role]);
+  const agent = sessionAgent(project);
+  const badge = row.orchestrator
+    ? "orchestrator"
+    : (tasks[0]?.display_key ?? (row.role === "custom" && agent ? agent : ROLE_BADGE[row.role]));
+  const extraAgent = agent && badge !== agent ? agent : null;
   const body = project.agent?.status?.trim() || sessionGoal(project) || (tasks[0] && tasks[0].title !== sessionTitle(project) ? tasks[0].title : "");
   const tokens = project.agent_usage?.tokens;
   const question = attention ? project.agent?.question?.trim() : undefined;
@@ -407,6 +414,11 @@ function AgentCard({ row, selectedId, openSession, openMenu }: { row: AgentRow }
           {badge}
           {tasks.length > 1 && <span className="text-[var(--ok-text-muted)]"> +{tasks.length - 1}</span>}
         </span>
+        {extraAgent && (
+          <span className="flex-shrink-0 font-mono text-[10px] text-[var(--ok-text-muted)]">
+            {extraAgent}
+          </span>
+        )}
         <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-[var(--ok-text)]">
           {sessionTitle(project)}
         </span>
