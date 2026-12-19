@@ -68,6 +68,11 @@ pub struct LoopState {
     pub reviewer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_requested_at: Option<i64>,
+    /// The head commit the reviewer was last asked (or found asked) on. A
+    /// reviewer who left the request list is asked again only on a newer
+    /// head: once per push, never once a minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_sha: Option<String>,
     pub reminded: bool,
     pub escalated: bool,
     /// Since when the agent has been idle at its prompt, as seen by the ticks.
@@ -278,7 +283,9 @@ pub fn decide(
     let Some(pr) = &observed.pr else {
         state.phase = LoopPhase::Implementing;
         state.waiting_on = Some("agent".into());
-        let missing = vec!["no pull request is open for this work yet".to_string()];
+        let missing = vec![
+            "no pull request is open for this work yet: run the checks that cover what you changed, commit, push and open one".to_string(),
+        ];
         let base = BTreeMap::from([
             ("pr", "this session's pull request".to_string()),
             ("number", String::new()),
@@ -405,12 +412,25 @@ pub fn decide(
         state.armed_sha = Some(pr.head_sha.clone());
     }
     if !pr.approved && !draft {
+        // Ready for the reviewer to look again: green, nothing open, and a
+        // "changes requested" answered by a push since it was told.
+        let ready_again = ci_green
+            && pr.pending == 0
+            && pr.unresolved_threads == 0
+            && !conflicting
+            && (!changes_requested
+                || state
+                    .nudged
+                    .changes_requested
+                    .as_deref()
+                    .is_some_and(|told| told != pr.head_sha));
         reviewer_ladder(
             state,
             config,
             pr,
             rotation,
             for_agent.is_empty(),
+            ready_again,
             now,
             &mut out,
         );
@@ -436,13 +456,18 @@ pub fn decide(
     out
 }
 
-/// Ask a reviewer once CI allows, remind, then tell a person.
+/// Ask a reviewer once CI allows, remind, then tell a person. A reviewer
+/// who has left the request list without approving (they reviewed, or a
+/// push dismissed their approval) is asked again once the PR is
+/// `ready_again` on a newer head than the one they were asked on.
+#[allow(clippy::too_many_arguments)]
 fn reviewer_ladder(
     state: &mut LoopState,
     config: &LoopsConfig,
     pr: &PrFacts,
     rotation: &mut usize,
     nothing_for_agent: bool,
+    ready_again: bool,
     now: i64,
     out: &mut Vec<LoopAction>,
 ) {
@@ -454,6 +479,7 @@ fn reviewer_ladder(
             if let Some(login) = pr.requested_reviewers.first() {
                 state.reviewer = Some(login.clone());
                 state.review_requested_at = Some(now);
+                state.asked_sha = Some(pr.head_sha.clone());
                 return;
             }
             let ci_ready = matches!(pr.ci, None | Some(CiStatus::Success)) && pr.pending == 0;
@@ -467,6 +493,23 @@ fn reviewer_ladder(
             out.push(LoopAction::RequestReviewer(login.clone()));
             state.reviewer = Some(login);
             state.review_requested_at = Some(now);
+            state.asked_sha = Some(pr.head_sha.clone());
+        }
+        (Some(login), Some(_))
+            if ready_again
+                && !pr
+                    .requested_reviewers
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(login))
+                && state.asked_sha.as_deref() != Some(pr.head_sha.as_str()) =>
+        {
+            let login = login.clone();
+            out.push(LoopAction::RequestReviewer(login.clone()));
+            state.asked_sha = Some(pr.head_sha.clone());
+            state.review_requested_at = Some(now);
+            state.reminded = false;
+            state.escalated = false;
+            state.detail = format!("review asked again from @{login}");
         }
         (Some(login), Some(at)) => {
             // Only while the PR is truly waiting on them: a red PR or open
@@ -1537,5 +1580,76 @@ mod tests {
         }
         assert_eq!(seen, [LoopAction::RemindReviewer("carol".into())]);
         assert_eq!(t.rotation, 0, "the rotation was not used");
+    }
+
+    fn asks(actions: &[LoopAction]) -> Vec<String> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                LoopAction::RequestReviewer(login) => Some(login.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_push_that_dismisses_the_approval_asks_the_reviewer_again_once() {
+        let mut t = Timeline::new(LoopGoal::Merged);
+        let mut p = pr();
+        green(&mut p);
+        assert_eq!(asks(&t.tick(idle(), Some(&p))), ["alice"]);
+        p.requested_reviewers = vec!["alice".into()];
+        t.tick(idle(), Some(&p));
+
+        // alice approves; then a push dismisses it and CI runs again.
+        p.approved = true;
+        p.requested_reviewers.clear();
+        assert!(asks(&t.tick(idle(), Some(&p))).is_empty());
+        p.approved = false;
+        p.head_sha = "a2".into();
+        p.ci = Some(CiStatus::Pending);
+        p.pending = 2;
+        assert!(asks(&t.tick(idle(), Some(&p))).is_empty(), "CI running");
+
+        green(&mut p);
+        assert_eq!(asks(&t.tick(idle(), Some(&p))), ["alice"]);
+        for _ in 0..5 {
+            assert!(asks(&t.tick(idle(), Some(&p))).is_empty(), "once per head");
+        }
+        assert_eq!(t.state.nudges, 0);
+    }
+
+    #[test]
+    fn a_reviewer_who_commented_is_asked_again_only_after_a_push() {
+        let mut t = Timeline::new(LoopGoal::Reviewed);
+        let mut p = pr();
+        green(&mut p);
+        assert_eq!(asks(&t.tick(idle(), Some(&p))), ["alice"]);
+        // alice leaves a comment without approving: off the request list,
+        // same head.
+        for _ in 0..5 {
+            assert!(asks(&t.tick(idle(), Some(&p))).is_empty());
+        }
+        p.head_sha = "a2".into();
+        assert_eq!(asks(&t.tick(idle(), Some(&p))), ["alice"]);
+    }
+
+    #[test]
+    fn requested_changes_are_asked_again_only_once_answered_by_a_push() {
+        let mut t = Timeline::new(LoopGoal::Reviewed);
+        let mut p = pr();
+        green(&mut p);
+        assert_eq!(asks(&t.tick(idle(), Some(&p))), ["alice"]);
+        p.review_decision = Some(ReviewDecision::ChangesRequested);
+        p.unresolved_threads = 1;
+        let a = t.tick(idle(), Some(&p));
+        assert_eq!(nudges(&a), [NudgeKind::Review]);
+        assert!(asks(&a).is_empty());
+
+        // Threads resolved, but nothing pushed yet.
+        p.unresolved_threads = 0;
+        assert!(asks(&t.tick(working(), Some(&p))).is_empty());
+        p.head_sha = "a2".into();
+        assert_eq!(asks(&t.tick(working(), Some(&p))), ["alice"]);
     }
 }
