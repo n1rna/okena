@@ -43,5 +43,6 @@ gpui::actions!(
         JumpToNextFailedCommand,
         AnnotateSelection,
         ToggleUnread,
+        SendAndNextAgent,
     ]
 );

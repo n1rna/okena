@@ -166,6 +166,7 @@ fn project(session: bool, default_shell: Option<ShellType>, layout: LayoutNode) 
         default_shell,
         hook_terminals: HashMap::new(),
         pinned: false,
+        snoozed_until: None,
         last_activity_at: None,
         is_creating: false,
         is_closing: false,

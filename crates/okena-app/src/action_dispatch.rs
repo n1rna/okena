@@ -2086,6 +2086,10 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         ActionRequest::ToggleProjectPinned { project_id } => ActionRequest::ToggleProjectPinned {
             project_id: s(&project_id),
         },
+        ActionRequest::AgentSnooze { project_id, until } => ActionRequest::AgentSnooze {
+            project_id: s(&project_id),
+            until,
+        },
         ActionRequest::WireframeRegister {
             project_id,
             wireframe,

@@ -1312,11 +1312,18 @@ impl Sidebar {
         &self,
         workspace: &okena_workspace::state::Workspace,
     ) -> Vec<OrderedAgent> {
+        let now = okena_ui::ago::now_millis();
         let live: Vec<&okena_workspace::state::ProjectData> = workspace
             .projects_in_active_space()
             // Closed sessions are the history's, behind the header's button;
-            // okena's own agents are the System row's.
-            .filter(|p| p.agent_role().is_some() && !p.is_closed() && !is_system(workspace, p))
+            // okena's own agents are the System row's; snoozed ones wait in
+            // the Snoozed section below the list.
+            .filter(|p| {
+                p.agent_role().is_some()
+                    && !p.is_closed()
+                    && !is_system(workspace, p)
+                    && !p.is_snoozed(now)
+            })
             .collect();
         let sort_mode = workspace
             .data()
@@ -1454,49 +1461,61 @@ impl Sidebar {
         Some(order[next as usize].clone())
     }
 
-    /// The live agents in list order; with `waiting_only`, just the ones
-    /// whose card wants you.
+    /// The live agents in the order the Agents list draws them, the ones it
+    /// shows; with `waiting_only`, just the ones that wait on you, folded
+    /// away or not (a folded group still shows them).
     pub(super) fn agent_step_order(&self, waiting_only: bool, cx: &App) -> Vec<String> {
-        let workspace = self.workspace.read(cx);
-        // The Active view steps in the order it shows.
-        let order: Vec<String> = if self.agent_list_view(cx).is_active()
-            && !self.active_agents_order.is_empty()
-        {
-            self.active_agents_step_order(cx)
-        } else {
-            self.live_agent_order(workspace)
-                .into_iter()
-                .map(|placed| placed.id)
-                .collect()
-        };
-        order
+        self.agent_outline(cx)
             .into_iter()
-            .filter(|id| {
-                !waiting_only
-                    || workspace
-                        .project(id)
-                        .and_then(|p| Some((p, p.agent_role()?)))
-                        .is_some_and(|(p, role)| {
-                            // Its own agent, or one in its panes: the stop
-                            // is the session, whose window holds both. A
-                            // review its running parent takes is no stop.
-                            let parent_takes = p
-                                .started_by
-                                .as_deref()
-                                .and_then(|id| workspace.project(id))
-                                .filter(|parent| !parent.is_closed())
-                                .and_then(|parent| Some((parent, parent.agent_role()?)))
-                                .is_some_and(|(parent, role)| {
-                                    agent_groups::parent_takes_reports(
-                                        self.live_session_row(parent, role, workspace, None).card,
-                                    )
-                                });
-                            self.live_session_row(p, role, workspace, None)
-                                .tier_for_you(parent_takes)
-                                == AgentTier::NeedsYou
-                        })
-            })
+            .filter(|row| if waiting_only { row.needs_you } else { row.shown })
+            .map(|row| row.id)
             .collect()
+    }
+
+    /// The session on screen: the focused project, else the focused
+    /// terminal's.
+    pub(super) fn current_session(&self, cx: &App) -> Option<String> {
+        let fm = self.focus_manager.read(cx);
+        fm.focused_project_id()
+            .cloned()
+            .or_else(|| fm.focused_terminal_state().map(|state| state.project_id))
+    }
+
+    /// The order a step from `current` walks: the list's, or while a run of
+    /// steps continues from where the last one landed, that run's — less what
+    /// has left it, plus what has joined at the end. The session on screen
+    /// stays in, so the step knows where it is even once it no longer waits.
+    pub(super) fn run_order(
+        &self,
+        waiting_only: bool,
+        current: Option<&str>,
+        cx: &App,
+    ) -> Vec<String> {
+        let fresh = self.agent_step_order(waiting_only, cx);
+        let Some(run) = self
+            .step_run
+            .as_ref()
+            .filter(|run| run.waiting_only == waiting_only && Some(run.at.as_str()) == current)
+        else {
+            return fresh;
+        };
+        let mut order: Vec<String> = run
+            .order
+            .iter()
+            .filter(|id| fresh.contains(id) || Some(id.as_str()) == current)
+            .cloned()
+            .collect();
+        order.extend(fresh.into_iter().filter(|id| !run.order.contains(id)));
+        order
+    }
+
+    /// Remember a step's run: it walked `order` and landed on `at`.
+    pub(super) fn remember_step(&mut self, waiting_only: bool, order: Vec<String>, at: String) {
+        self.step_run = Some(super::StepRun {
+            waiting_only,
+            order,
+            at,
+        });
     }
 
     /// Go to the next (`delta` 1) or previous (-1) agent session in the
@@ -1504,18 +1523,53 @@ impl Sidebar {
     /// `waiting_only`, only agents waiting on you are stops. Returns whether
     /// there was one to go to.
     pub fn step_agent(&mut self, delta: isize, waiting_only: bool, cx: &mut Context<Self>) -> bool {
-        let order = self.agent_step_order(waiting_only, cx);
-        let current = {
-            let fm = self.focus_manager.read(cx);
-            fm.focused_project_id()
-                .cloned()
-                .or_else(|| fm.focused_terminal_state().map(|state| state.project_id))
-        };
+        let current = self.current_session(cx);
+        let order = self.run_order(waiting_only, current.as_deref(), cx);
         let Some(next) = Self::step_through(&order, current.as_deref(), delta) else {
             return false;
         };
+        self.remember_step(waiting_only, order, next.clone());
         self.focus_project_from_sidebar(next, true, cx);
         true
+    }
+
+    /// Settle the agent session on screen — take it out of Needs you, you
+    /// have seen it — and go to the next one waiting on you after it in the
+    /// list. Returns `(settled, moved)`: whether there was a session to
+    /// settle, and whether there was another to go to.
+    pub fn settle_and_step(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
+        let current = self.current_session(cx);
+        // Before the settle: it mirrors back from the daemon later, and the
+        // session on screen is where the step starts from either way.
+        let order = self.run_order(true, current.as_deref(), cx);
+        let next = Self::step_through(&order, current.as_deref(), 1)
+            .filter(|next| Some(next) != current.as_ref());
+        let settled = current
+            .as_ref()
+            .filter(|id| {
+                self.workspace
+                    .read(cx)
+                    .project(id)
+                    .is_some_and(|p| p.agent_role().is_some())
+            })
+            .cloned();
+        if let Some(id) = &settled {
+            self.dispatch_action_for_project(
+                id,
+                ActionRequest::AgentSettle {
+                    project_id: id.clone(),
+                    terminal_id: None,
+                    settle: true,
+                },
+                cx,
+            );
+        }
+        let moved = next.is_some();
+        if let Some(next) = next {
+            self.remember_step(true, order, next.clone());
+            self.focus_project_from_sidebar(next, true, cx);
+        }
+        (settled.is_some(), moved)
     }
 
     /// Fold or unfold the sub-agents under the agent `id`. Kept in the
@@ -2171,6 +2225,44 @@ impl Sidebar {
                         }),
                     ),
             );
+        }
+        // Out of the way for a while, or back now.
+        let snoozed = self
+            .workspace
+            .read(cx)
+            .project(&id)
+            .is_some_and(|p| p.is_snoozed(okena_ui::ago::now_millis()));
+        if snoozed {
+            let for_wake = id.clone();
+            panel = panel.child(
+                okena_ui::menu::menu_item("agent-menu-wake", "icons/play.svg", "Wake now", &t)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.agent_menu = None;
+                            this.snooze_agent(&for_wake, None, cx);
+                        }),
+                    ),
+            );
+        } else {
+            for (label, ms) in super::snoozed_section::SNOOZE_CHOICES {
+                let for_snooze = id.clone();
+                panel = panel.child(
+                    okena_ui::menu::menu_item(
+                        SharedString::from(format!("agent-menu-snooze-{ms}")),
+                        "icons/clock.svg",
+                        label,
+                        &t,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.agent_menu = None;
+                            this.snooze_agent(&for_snooze, Some(ms), cx);
+                        }),
+                    ),
+                );
+            }
         }
         // Another agent on the same work, grouped with this one.
         let start_label = {

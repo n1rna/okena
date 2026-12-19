@@ -6,7 +6,7 @@ use crate::actions::{
     ExportTerminalBuffer, FocusDown, FocusLeft, FocusNextTerminal, FocusPrevTerminal, FocusRight,
     FocusUp, FullscreenNextTerminal, FullscreenPrevTerminal, JumpToNextFailedCommand,
     JumpToNextPrompt, JumpToPreviousFailedCommand, JumpToPreviousPrompt, MinimizeTerminal, Paste,
-    ResetZoom, ScrollDown, ScrollUp, Search, SearchNext, SearchPrev, SendBacktab, SendEscape,
+    ResetZoom, ScrollDown, ScrollUp, Search, SearchNext, SearchPrev, SendAndNextAgent, SendBacktab, SendEscape,
     SendTab, SplitHorizontal, SplitVertical, ToggleFullscreen, ToggleUnread, ZoomIn, ZoomOut,
 };
 use crate::layout::navigation::NavigationDirection;
@@ -271,6 +271,14 @@ impl<D: ActionDispatch + Send + Sync> Render for TerminalPane<D> {
                 if let Some(ref terminal) = this.terminal {
                     terminal.send_escape();
                 }
+            }))
+            // Send what is typed, then let the window move on to the next
+            // agent waiting on you: answer one and go to the next.
+            .on_action(cx.listener(|this, _: &SendAndNextAgent, _window, cx| {
+                if let Some(ref terminal) = this.terminal {
+                    terminal.send_input("\r");
+                }
+                cx.propagate();
             }))
             .on_action(cx.listener(|this, _: &ScrollUp, _window, cx| {
                 this.content

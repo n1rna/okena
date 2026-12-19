@@ -776,6 +776,7 @@ mod tests {
             agent_sessions: Default::default(),
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,

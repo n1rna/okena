@@ -857,6 +857,9 @@ pub fn execute_action(
         ActionRequest::ToggleProjectPinned { project_id } => {
             project::toggle_project_pinned(ws, project_id, cx)
         }
+        ActionRequest::AgentSnooze { project_id, until } => {
+            project::snooze_agent(ws, project_id, until, cx)
+        }
         ActionRequest::AgentSetStartedBy {
             project_id,
             started_by,
@@ -3040,6 +3043,7 @@ mod reconnect_shell_tests {
             default_shell,
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,

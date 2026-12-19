@@ -698,9 +698,14 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `ShowLibrary` | `Cmd+K Cmd+L` / `Ctrl+K Ctrl+L` | Open the Library |
 | `NextView` | `Cmd+Alt+]` / `Ctrl+Alt+]` | Step to the next view in the sidebar's list (Home, Agents, Projects, Tasks, Library), wrapping. A focused project counts as the overview it was opened from. |
 | `PreviousView` | `Cmd+Alt+[` / `Ctrl+Alt+[` | Step to the previous view in the sidebar's list |
-| `NextAgent` | `Cmd+Alt+N` / `Ctrl+Alt+N` | Go to the next live agent session, in the Agents list's order, wrapping |
+| `NextAgent` | `Cmd+Alt+N` / `Ctrl+Alt+N` | Go to the next live agent session the Agents list shows, in the order it draws them (either view; folded groups and projects, and snoozed sessions, are skipped), wrapping |
 | `PreviousAgent` | `Cmd+Alt+P` / `Ctrl+Alt+P` | Go to the previous live agent session |
 | `NextWaitingAgent` | `Cmd+Alt+A` / `Ctrl+Alt+A` | Go to the next agent session that is waiting on you; a toast says so when none is |
+| `SettleAndNextAgent` | `Cmd+Alt+D` / `Ctrl+Alt+D` | [Settle](agent-status.md#settling-an-agent) the agent on screen and go to the next one waiting on you |
+| `SnoozeAndNextAgent` | `Cmd+Alt+Z` / `Ctrl+Alt+Z` | [Snooze](agent-status.md#snoozing-an-agent) the agent on screen for an hour and go to the next one waiting on you |
+| `SendAndNextAgent` | `Cmd+Enter` / `Ctrl+Alt+Enter` (terminal) | Send Enter to the focused terminal, then go to the next agent waiting on you: answer one, move on |
+| `SwitchRecentSession` | `Ctrl+Tab` | Back to the session or project you were in before, like switching windows: hold the modifier and press again to go further back, let go to switch. The list is this run's focus order, then last activity. |
+| `SwitchRecentSessionBack` | `Ctrl+Shift+Tab` | The recent-session switcher, moving the other way |
 | `ToggleActiveAgents` | `Cmd+K Cmd+V` / `Ctrl+K Ctrl+V` | Switch the sidebar's Agents list between the Active view and the list grouped by project; opens a closed sidebar on the Active view ([agent-status.md](agent-status.md#the-active-view)) |
 | `RestartAgentSession` | `Cmd+Alt+R` / `Ctrl+Alt+R` | Get the focused session's agent going again: reopen a closed session, resume a stopped agent, restart a running one. An agent okena cannot resume starts from its brief instead, unless it is running. |
 | `StartAgentSessionFresh` | `Cmd+Alt+Shift+R` / `Ctrl+Alt+Shift+R` | Start the focused session's agent on a new conversation from its brief. Only for a stopped or closed session. |
@@ -714,7 +719,7 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `ShowWhatsNew` | *(none)* | Open What's New with the release notes of recent versions |
 | `ShowThemeSelector` | `Cmd+K Cmd+T` / `Ctrl+K Ctrl+T` | Open theme selector |
 | `ShowSessionManager` | `Cmd+K Cmd+W` / `Ctrl+K Ctrl+W` | Open session manager |
-| `ShowQuickSwitcher` | `Cmd+P` / `Ctrl+P` | Switch to an agent session or project in the active space. Lists the live sessions, then the projects, then the closed sessions; typing narrows them and Enter goes to the selected one. Every word of the query must appear in the row — its name, tickets, goal, last status, path or branch — as typed rather than fuzzily. |
+| `ShowQuickSwitcher` | `Cmd+P` / `Ctrl+P` | Switch to an agent session or project in the active space. Lists the live sessions in the order and under the headings the sidebar's Agents list draws them (Open and its projects, or in the Active view Needs you / Open / Recent), sub-agents indented, then System, Snoozed, Projects and Closed. It opens on the next session after the one on screen that waits on you, so Cmd+P then Enter answers the next one. Typing narrows the list to a ranked one without headings; every word of the query must appear in the row — its name, tickets, goal, last status, path or branch — as typed rather than fuzzily. |
 | `ShowFileSearch` | unbound | File search. A query that matches an agent session in the active space (its name, tickets, goal, last status or projects) lists the session above the files; Enter goes to it. Every word of the query must appear in the session, as typed rather than fuzzily. |
 | `ShowProjectSwitcher` | `Cmd+E` / `Ctrl+E` | Switch between projects |
 | `SplitVertical` | `Cmd+D` / `Ctrl+Shift+D` | Split terminal vertically |
@@ -731,8 +736,8 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `ScrollUp` / `ScrollDown` | `Shift+PgUp` / `Shift+PgDn` | Scroll terminal output |
 | `ZoomIn` / `ZoomOut` | `Cmd+=` / `Cmd+-` | Zoom terminal font |
 | `ResetZoom` | `Cmd+0` (in terminal) | Reset terminal zoom |
-| `FocusNextTerminal` | `Cmd+Shift+]` / `Ctrl+Tab` | Focus next terminal |
-| `FocusPrevTerminal` | `Cmd+Shift+[` / `Ctrl+Shift+Tab` | Focus previous terminal |
+| `FocusNextTerminal` | `Cmd+Shift+]` / `Ctrl+Alt+PageDown` | Focus next terminal |
+| `FocusPrevTerminal` | `Cmd+Shift+[` / `Ctrl+Alt+PageUp` | Focus previous terminal |
 | `FocusLeft/Right/Up/Down` | `Cmd+Alt+Arrow` | Directional focus navigation |
 | `ToggleFullscreen` | `Shift+Escape` (in terminal) | Toggle terminal fullscreen |
 | `TogglePaneSwitcher` | `` Cmd+` `` / `` Ctrl+` `` | Quick pane switcher |

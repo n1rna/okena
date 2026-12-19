@@ -8,6 +8,8 @@
 //! - Organizing projects into collapsible folders
 
 mod active_agents_view;
+pub mod agent_outline;
+pub mod snoozed_section;
 mod agents_section;
 pub use agents_section::is_system as is_system_agent;
 mod bulk;
@@ -345,6 +347,25 @@ pub struct Sidebar {
     /// Groups whose "Finished" section is open, by top session id. Shut by
     /// default and a passing look, so not persisted.
     pub(super) finished_open: std::collections::HashSet<String>,
+    /// Whether the Snoozed section under the Agents list is unfolded. A
+    /// passing look, so not persisted.
+    pub(super) snoozed_open: bool,
+    /// When the redraw for the next snooze to run out is due, and its timer.
+    pub(super) snooze_wake_at: Option<u64>,
+    pub(super) snooze_wake: Option<Task<()>>,
+    /// The order the last Next Agent (or settle/snooze and next) stepped
+    /// through, and where it landed: the next step from there walks the same
+    /// order, so the list re-sorting under a step (the open group drawn on
+    /// top, a focused agent turning most recent) cannot send it back.
+    pub(super) step_run: Option<StepRun>,
+}
+
+/// See [`Sidebar::step_run`].
+#[derive(Clone, Debug)]
+pub(super) struct StepRun {
+    pub(super) waiting_only: bool,
+    pub(super) order: Vec<String>,
+    pub(super) at: String,
 }
 
 impl Sidebar {
@@ -479,6 +500,10 @@ impl Sidebar {
             needs_you_folded: false,
             system_agents_open: false,
             finished_open: Default::default(),
+            snoozed_open: false,
+            snooze_wake_at: None,
+            snooze_wake: None,
+            step_run: None,
         }
     }
 

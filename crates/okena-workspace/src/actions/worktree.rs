@@ -760,6 +760,7 @@ impl Workspace {
             default_shell: None,
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             // Set by the caller via mark_creating_project when this is an
             // optimistic (deferred-hooks) create still awaiting its checkout.
@@ -1022,6 +1023,7 @@ impl Workspace {
             agent_sessions: HashMap::new(),
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,
@@ -2855,6 +2857,7 @@ mod worktree_parent_tests {
             agent_sessions: Default::default(),
             hook_terminals: Default::default(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,

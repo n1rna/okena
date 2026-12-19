@@ -964,6 +964,10 @@ pub struct ApiProject {
     /// and stable pinned-tier ordering.
     #[serde(default)]
     pub pinned: bool,
+    /// An agent session snoozed until this Unix-millis time
+    /// (`ActionRequest::AgentSnooze`); `None` or a passed time is awake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<u64>,
     /// Unix-millis timestamp of last meaningful activity, driving the
     /// activity-sorted sidebar order. Without it daemon-client projects would
     /// all sort as "no activity".
@@ -3127,6 +3131,14 @@ pub enum ActionRequest {
     ToggleProjectPinned {
         project_id: String,
     },
+    /// Put an agent session out of the way until `until` (Unix millis): the
+    /// Agents list keeps it in its Snoozed section, out of Needs you and out
+    /// of Next Agent, until then. `until: None` wakes it now.
+    AgentSnooze {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
+    },
     /// Nest an agent session under the session that started it, or, with
     /// `None`, stand it on its own. For links okena could not see being made:
     /// sessions brought in from another tool, or started outside okena.
@@ -4491,6 +4503,7 @@ mod tests {
                 }),
                 cwd_missing: true,
                 pinned: true,
+                snoozed_until: None,
                 last_activity_at: Some(1_700_000_000_000),
                 default_shell: Some(ShellType::Default),
                 hook_terminals: vec![ApiHookTerminalEntry {
@@ -5256,6 +5269,10 @@ mod tests {
             },
             ActionRequest::ToggleProjectPinned {
                 project_id: "p1".into(),
+            },
+            ActionRequest::AgentSnooze {
+                project_id: "p1".into(),
+                until: Some(1_700_000_000_000),
             },
             ActionRequest::AgentSetStartedBy {
                 project_id: "p1".into(),

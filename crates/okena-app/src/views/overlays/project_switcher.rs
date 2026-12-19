@@ -840,6 +840,7 @@ mod tests {
             default_shell: None::<ShellType>,
             hook_terminals: HashMap::<String, HookTerminalEntry>::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,

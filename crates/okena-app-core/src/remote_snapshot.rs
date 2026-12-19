@@ -119,6 +119,7 @@ pub fn build_api_project(
         agent: p.agent.clone(),
         verification_runs: p.verification_runs.clone(),
         pinned: p.pinned,
+        snoozed_until: p.snoozed_until,
         last_activity_at: p.last_activity_at,
         default_shell: p.default_shell.clone(),
         hook_terminals: p

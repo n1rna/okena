@@ -46,12 +46,12 @@ impl Global for GlobalFleetMap {}
 /// An agent in the Active view's "Needs you" strip.
 pub(super) struct NeedsYouLine {
     /// The group it is in, by its top session.
-    group: String,
+    pub(super) group: String,
     /// Its session.
-    session: String,
+    pub(super) session: String,
     /// The pane's terminal, for an agent in a pane of the session's window.
-    pane: Option<String>,
-    last_activity_at: Option<u64>,
+    pub(super) pane: Option<String>,
+    pub(super) last_activity_at: Option<u64>,
 }
 
 impl Sidebar {
@@ -96,33 +96,9 @@ impl Sidebar {
         self.set_agent_list_view(AgentListView::Active, cx);
     }
 
-    /// The Active view's agents, in the order last drawn: each group's top
-    /// session, then the rest of its group. What Next Agent steps through
-    /// while the view is on, so the shortcut and the list agree.
-    pub(super) fn active_agents_step_order(&self, cx: &App) -> Vec<String> {
-        let workspace = self.workspace.read(cx);
-        let rows: Vec<(String, usize)> = self
-            .live_agent_order(workspace)
-            .into_iter()
-            .map(|placed| (placed.id, placed.depth))
-            .collect();
-        let groups = agent_groups::groups_of(&rows);
-        self.active_agents_order
-            .iter()
-            .flat_map(|(_, root)| {
-                let members: Vec<String> = groups
-                    .iter()
-                    .find(|g| &g.root == root)
-                    .map(|g| g.members.iter().map(|(id, _)| id.clone()).collect())
-                    .unwrap_or_default();
-                std::iter::once(root.clone()).chain(members)
-            })
-            .collect()
-    }
-
     /// Gather every live group of the space showing — its rows in list
     /// order, the top session first — plus the Active ordering of the groups.
-    fn collect_active_agents(
+    pub(super) fn collect_active_agents(
         &self,
         now: u64,
         cx: &App,

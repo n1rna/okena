@@ -1465,6 +1465,32 @@ impl Render for WindowView {
                 },
             ))
             .on_action(cx.listener(
+                |this, _: &crate::keybindings::SettleAndNextAgent, _window, cx| {
+                    this.settle_and_next_agent(cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &crate::keybindings::SnoozeAndNextAgent, _window, cx| {
+                    this.snooze_and_next_agent(cx);
+                },
+            ))
+            // The terminal pane sent the Enter and let this through.
+            .on_action(cx.listener(
+                |this, _: &crate::keybindings::SendAndNextAgent, _window, cx| {
+                    this.step_agent(1, true, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &crate::keybindings::SwitchRecentSession, _window, cx| {
+                    this.switch_recent_session(1, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &crate::keybindings::SwitchRecentSessionBack, _window, cx| {
+                    this.switch_recent_session(-1, cx);
+                },
+            ))
+            .on_action(cx.listener(
                 |this, _: &crate::keybindings::ToggleActiveAgents, _window, cx| {
                     this.toggle_active_agents(cx);
                 },
@@ -1970,8 +1996,11 @@ impl Render for WindowView {
             }))
             .on_action(cx.listener({
                 let overlay_manager = overlay_manager.clone();
-                move |_this, _: &ShowQuickSwitcher, _window, cx| {
-                    overlay_manager.update(cx, |om, cx| om.toggle_quick_switcher(cx));
+                move |this, _: &ShowQuickSwitcher, _window, cx| {
+                    let outline = this.sidebar.read(cx).agent_outline(cx);
+                    let current = this.current_project_id(cx);
+                    overlay_manager
+                        .update(cx, |om, cx| om.toggle_quick_switcher(outline, current, cx));
                 }
             }))
             // Handle show file search action

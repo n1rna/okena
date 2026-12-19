@@ -454,6 +454,9 @@ pub struct OverlayManager {
     /// replaced can still emit a close (its view outlives the slot until the
     /// next frame), which must not close its successor.
     modal_owner: Option<EntityId>,
+    /// The recent-session switcher while it is open: pressing its shortcut
+    /// again moves its selection instead of opening another.
+    recent_switcher: Option<WeakEntity<FileSearchDialog>>,
 
     /// Detach closure for the active modal, if it supports detaching.
     detach_active_modal_fn: Option<DetachFn>,
@@ -495,6 +498,7 @@ impl OverlayManager {
             active_modal: None,
             modal_type_id: None,
             modal_owner: None,
+            recent_switcher: None,
             detach_active_modal_fn: None,
             active_project_inspector: None,
             cached_project_inspectors: std::collections::HashMap::new(),
@@ -2354,14 +2358,24 @@ impl OverlayManager {
     // ========================================================================
 
     /// Toggle the switcher: the agents and projects of the active space, and
-    /// nothing else.
-    pub fn toggle_quick_switcher(&mut self, cx: &mut Context<Self>) {
+    /// nothing else. `outline` is the sidebar's Agents list order, which the
+    /// switcher lists its agents in; `current` the session on screen.
+    pub fn toggle_quick_switcher(
+        &mut self,
+        outline: Vec<okena_views_sidebar::sidebar::agent_outline::OutlineRow>,
+        current: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_modal::<FileSearchDialog>() {
             self.close_modal(cx);
             return;
         }
-        let targets = crate::views::agent_jump::switch_targets(self.workspace.read(cx));
-        let dialog = cx.new(|cx| FileSearchDialog::switcher(targets, cx));
+        let (targets, selected) = crate::views::agent_jump::switch_targets(
+            self.workspace.read(cx),
+            &outline,
+            current.as_deref(),
+        );
+        let dialog = cx.new(|cx| FileSearchDialog::switcher(targets, selected, cx));
         cx.subscribe(
             &dialog,
             |this, emitter, event: &FileSearchDialogEvent, cx| match event {
@@ -2374,6 +2388,53 @@ impl OverlayManager {
                     cx.emit(OverlayManagerEvent::FocusProject(project_id));
                 }
                 // The switcher lists no files and has no file filters.
+                FileSearchDialogEvent::FileSelected(_)
+                | FileSearchDialogEvent::FiltersChanged { .. } => {}
+            },
+        )
+        .detach();
+        self.open_modal(dialog, cx);
+    }
+
+    /// The recent-session switcher's shortcut: open it on the session you
+    /// were in before this one, or with it open, move `delta` rows.
+    pub fn step_recent_switcher(
+        &mut self,
+        delta: isize,
+        current: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_modal::<FileSearchDialog>()
+            && let Some(dialog) = self.recent_switcher.as_ref().and_then(|d| d.upgrade())
+            && self.modal_owner == Some(dialog.entity_id())
+        {
+            dialog.update(cx, |dialog, cx| dialog.step(delta, cx));
+            return;
+        }
+        let targets =
+            crate::views::agent_jump::recent_targets(self.workspace.read(cx), current.as_deref());
+        if targets.len() < 2 {
+            return;
+        }
+        let dialog = cx.new(|cx| {
+            let mut dialog = FileSearchDialog::recent_switcher(targets, cx);
+            // Opened going back, it starts on the oldest.
+            if delta < 0 {
+                dialog.step(-2, cx);
+            }
+            dialog
+        });
+        self.recent_switcher = Some(dialog.downgrade());
+        cx.subscribe(
+            &dialog,
+            |this, emitter, event: &FileSearchDialogEvent, cx| match event {
+                FileSearchDialogEvent::Close => this.close_modal_from(emitter.entity_id(), cx),
+                FileSearchDialogEvent::JumpSelected(project_id) => {
+                    let project_id = project_id.clone();
+                    this.close_modal_from(emitter.entity_id(), cx);
+                    okena_workspace::harness_state::set_active_harness(this.window_id, None, cx);
+                    cx.emit(OverlayManagerEvent::FocusProject(project_id));
+                }
                 FileSearchDialogEvent::FileSelected(_)
                 | FileSearchDialogEvent::FiltersChanged { .. } => {}
             },

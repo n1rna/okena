@@ -2210,6 +2210,22 @@ impl Workspace {
         }
     }
 
+    /// Snooze `project_id` until `until` (Unix millis), or wake it with
+    /// `None`. No-op for an unknown project id. Persisted via `notify_data`.
+    pub fn set_project_snoozed_until(
+        &mut self,
+        project_id: &str,
+        until: Option<u64>,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if let Some(project) = self.project_mut(project_id)
+            && project.snoozed_until != until
+        {
+            project.snoozed_until = until;
+            self.notify_data(cx);
+        }
+    }
+
     /// Record which session started `project_id` (`None`: none did).
     /// The caller checks the link makes sense; see `ProjectData::started_by`.
     pub fn set_project_started_by(
@@ -3626,6 +3642,7 @@ mod workspace_tests {
                     worktree_info: None,
                     worktree_ids: Vec::new(),
                     pinned: false,
+                    snoozed_until: None,
                     last_activity_at: None,
                     default_shell: None,
                     hook_terminals: Vec::new(),
@@ -4121,6 +4138,7 @@ mod workspace_tests {
             default_shell: None,
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,
@@ -5350,6 +5368,7 @@ mod gpui_tests {
             default_shell: None,
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,
@@ -5552,6 +5571,7 @@ mod gpui_tests {
                         worktree_info: None,
                         worktree_ids: Vec::new(),
                         pinned: false,
+                        snoozed_until: None,
                         last_activity_at: None,
                         default_shell: None,
                         hook_terminals: Vec::new(),

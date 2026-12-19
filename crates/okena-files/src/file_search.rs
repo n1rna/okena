@@ -76,6 +76,13 @@ pub struct JumpTarget {
     pub kind: &'static str,
     /// The row's icon. Empty for an agent's.
     pub icon: &'static str,
+    /// The heading the switcher lists it under while nothing is typed, as
+    /// the sidebar heads it ("Needs you", a project's name). Consecutive
+    /// targets with the same section share one heading; empty for none.
+    pub section: String,
+    /// How far it is indented under the target above it: a sub-agent under
+    /// the agent that started it.
+    pub depth: usize,
 }
 
 impl JumpTarget {
@@ -124,6 +131,28 @@ fn filter_jumps(targets: &[JumpTarget], query: &str, all_when_empty: bool) -> Ve
     scored.into_iter().map(|(i, _)| i).collect()
 }
 
+/// Whether the recent switcher's shortcut is still held: Ctrl (Ctrl+Tab), or
+/// Alt for someone who rebound it there.
+fn held_switch_modifier(modifiers: &Modifiers) -> bool {
+    modifiers.control || modifiers.alt
+}
+
+/// How many headings the switcher draws above the row `row` of `filtered`
+/// (indices into `targets`): one per run of rows with the same non-empty
+/// section, counting the row's own.
+fn section_breaks(targets: &[JumpTarget], filtered: &[usize], row: usize) -> usize {
+    let mut breaks = 0;
+    let mut section: Option<&str> = None;
+    for &i in filtered.iter().take(row + 1) {
+        let this = targets[i].section.as_str();
+        if section != Some(this) {
+            section = Some(this);
+            breaks += usize::from(!this.is_empty());
+        }
+    }
+    breaks
+}
+
 /// File search dialog for finding files in a project
 pub struct FileSearchDialog {
     focus_handle: FocusHandle,
@@ -139,6 +168,19 @@ pub struct FileSearchDialog {
     jump_targets: Vec<JumpTarget>,
     filtered_jumps: Vec<usize>,
     selected_index: usize,
+    /// The switcher's list, which is not uniform (it has headings).
+    switcher_scroll: ScrollHandle,
+    /// Where the switcher's selection starts with nothing typed.
+    initial_index: usize,
+    /// Whether the switcher shows headings: only while nothing is typed, when
+    /// the list is in the sidebar's order. A query ranks the matches instead.
+    headed: bool,
+    /// The recent-session switcher: opened by a held shortcut, it switches
+    /// when the modifier is let go, like switching windows.
+    commit_on_release: bool,
+    /// Whether the first frame has looked at the modifiers yet: a shortcut
+    /// tapped and let go before the dialog had focus switches at once.
+    release_checked: bool,
     project_name: String,
     config: ListOverlayConfig,
     show_ignored: bool,
@@ -232,6 +274,11 @@ impl FileSearchDialog {
             jump_targets: Vec::new(),
             filtered_jumps: Vec::new(),
             selected_index: 0,
+            switcher_scroll: ScrollHandle::new(),
+            initial_index: 0,
+            headed: false,
+            commit_on_release: false,
+            release_checked: false,
             project_name,
             config,
             show_ignored,
@@ -243,9 +290,10 @@ impl FileSearchDialog {
     }
 
     /// The switcher: the dialog with no files in it, listing `targets` alone —
-    /// all of them until a query narrows them. Starts on an empty box each
-    /// time: where you were going last is not where you are going now.
-    pub fn switcher(targets: Vec<JumpTarget>, cx: &mut Context<Self>) -> Self {
+    /// all of them, under their sections' headings, until a query narrows
+    /// them. Starts on an empty box each time, with `selected` picked: where
+    /// you were going last is not where you are going now.
+    pub fn switcher(targets: Vec<JumpTarget>, selected: usize, cx: &mut Context<Self>) -> Self {
         let placeholder = "Switch to an agent or project...";
         let config = ListOverlayConfig::new("Switch To")
             .searchable(placeholder)
@@ -261,6 +309,9 @@ impl FileSearchDialog {
         )
         .detach();
         let filtered_jumps = (0..targets.len()).collect();
+        let initial_index = selected.min(targets.len().saturating_sub(1));
+        let switcher_scroll = ScrollHandle::new();
+        switcher_scroll.scroll_to_item(initial_index + section_breaks(&targets, &(0..targets.len()).collect::<Vec<_>>(), initial_index));
         Self {
             focus_handle: cx.focus_handle(),
             scroll_handle: UniformListScrollHandle::new(),
@@ -270,7 +321,12 @@ impl FileSearchDialog {
             filtered_files: vec![],
             jump_targets: targets,
             filtered_jumps,
-            selected_index: 0,
+            selected_index: initial_index,
+            switcher_scroll,
+            initial_index,
+            headed: true,
+            commit_on_release: false,
+            release_checked: false,
             project_name: String::new(),
             config,
             show_ignored: false,
@@ -279,6 +335,30 @@ impl FileSearchDialog {
             loading: false,
             error_message: None,
         }
+    }
+
+    /// The recent-session switcher: `targets` in the order you were last in
+    /// them, the one on screen first, starting on the one before it. Let go
+    /// of the shortcut's modifier to switch; press it again to go further.
+    pub fn recent_switcher(targets: Vec<JumpTarget>, cx: &mut Context<Self>) -> Self {
+        let selected = usize::from(targets.len() > 1);
+        let mut this = Self::switcher(targets, selected, cx);
+        this.config.title = "Recent".to_string();
+        this.headed = false;
+        this.commit_on_release = true;
+        this
+    }
+
+    /// Move the selection `delta` rows, wrapping: what pressing the recent
+    /// switcher's shortcut again does.
+    pub fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rows = self.row_count();
+        if rows == 0 {
+            return;
+        }
+        self.selected_index = (self.selected_index as isize + delta).rem_euclid(rows as isize) as usize;
+        self.scroll_switcher_to_selected();
+        cx.notify();
     }
 
     /// Whether this is the switcher: targets only, no files.
@@ -402,16 +482,43 @@ impl FileSearchDialog {
     }
 
     fn select_prev(&mut self) -> bool {
+        if self.is_switcher() {
+            if self.selected_index == 0 {
+                return false;
+            }
+            self.selected_index -= 1;
+            self.scroll_switcher_to_selected();
+            return true;
+        }
         crate::list_overlay::select_prev(&mut self.selected_index, &self.scroll_handle)
     }
 
     fn select_next(&mut self) -> bool {
         let rows = self.row_count();
+        if self.is_switcher() {
+            if self.selected_index + 1 >= rows {
+                return false;
+            }
+            self.selected_index += 1;
+            self.scroll_switcher_to_selected();
+            return true;
+        }
         crate::list_overlay::select_next(
             &mut self.selected_index,
             rows,
             &self.scroll_handle,
         )
+    }
+
+    /// Keep the switcher's selected row in view. Its list has a heading
+    /// before each section, so the row's child index counts them too.
+    fn scroll_switcher_to_selected(&self) {
+        let headings = if self.headed {
+            section_breaks(&self.jump_targets, &self.filtered_jumps, self.selected_index)
+        } else {
+            0
+        };
+        self.switcher_scroll.scroll_to_item(self.selected_index + headings);
     }
 
     /// Filter files based on the search query using fuzzy matching with scoring.
@@ -437,7 +544,17 @@ impl FileSearchDialog {
             self.filtered_files = scored.into_iter().map(|(i, _, pos)| (i, pos)).collect();
         }
 
-        self.selected_index = 0;
+        // With nothing typed the switcher starts where its host said; a query
+        // starts on its best match.
+        self.headed = self.is_switcher() && query.trim().is_empty();
+        self.selected_index = if self.headed {
+            self.initial_index
+        } else {
+            0
+        };
+        if self.is_switcher() {
+            self.scroll_switcher_to_selected();
+        }
     }
 
     /// Fuzzy match with scoring using nucleo-matcher. Returns (score, matched_byte_positions) or None.
@@ -556,6 +673,7 @@ impl FileSearchDialog {
             }),
         )
         .gap(px(8.0))
+        .pl(px(12.0 + 14.0 * target.depth.min(4) as f32))
         .child(
             svg()
                 .path(if target.icon.is_empty() {
@@ -704,6 +822,43 @@ impl FileSearchDialog {
         )
     }
 
+    /// The switcher's list: every matching target, and while nothing is
+    /// typed a heading above each section, as the sidebar heads it.
+    fn render_switcher_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let headed = self.headed;
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut section: Option<&str> = None;
+        for (row, &target) in self.filtered_jumps.iter().enumerate() {
+            let this_section = self.jump_targets[target].section.as_str();
+            if headed && section != Some(this_section) {
+                section = Some(this_section);
+                if !this_section.is_empty() {
+                    children.push(
+                        div()
+                            .px(px(12.0))
+                            .pt(px(if row == 0 { 4.0 } else { 10.0 }))
+                            .pb(px(2.0))
+                            .text_size(ui_text_ms(cx))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_muted))
+                            .child(this_section.to_uppercase())
+                            .into_any_element(),
+                    );
+                }
+            }
+            children.push(self.render_jump_row(row, target, cx));
+        }
+        div()
+            .id("switcher-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.switcher_scroll)
+            .children(children)
+            .into_any_element()
+    }
+
     fn render_filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let active_count = self.show_ignored as u8;
@@ -774,6 +929,20 @@ impl Render for FileSearchDialog {
         // Focus search input on first render
         crate::list_overlay::focus_input(&self.search_input, window, cx);
 
+        // The recent switcher switches when its modifier is let go; a tap
+        // that was over before this first frame switches now.
+        if self.commit_on_release && !self.release_checked {
+            self.release_checked = true;
+            if !held_switch_modifier(&window.modifiers()) {
+                cx.defer_in(window, |this, _window, cx| {
+                    if this.commit_on_release {
+                        this.commit_on_release = false;
+                        this.open_selected(cx);
+                    }
+                });
+            }
+        }
+
         modal_backdrop("file-search-backdrop", &t)
             .track_focus(&focus_handle)
             .key_context(self.config.key_context.as_str())
@@ -781,6 +950,12 @@ impl Render for FileSearchDialog {
             .pt(px(80.0))
             .on_action(cx.listener(|this, _: &Cancel, _window, cx| {
                 this.close(cx);
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _window, cx| {
+                if this.commit_on_release && !held_switch_modifier(&event.modifiers) {
+                    this.commit_on_release = false;
+                    this.open_selected(cx);
+                }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 match event.keystroke.key.as_str() {
@@ -850,6 +1025,8 @@ impl Render for FileSearchDialog {
                                 cx,
                             ))
                             .into_any_element()
+                    } else if self.is_switcher() {
+                        self.render_switcher_list(cx)
                     } else {
                         let filtered = self.filtered_files.clone();
                         let jumps = self.filtered_jumps.clone();
@@ -962,7 +1139,7 @@ impl Focusable for FileSearchDialog {
 
 #[cfg(test)]
 mod jump_tests {
-    use super::{JumpTarget, filter_jumps};
+    use super::{JumpTarget, filter_jumps, section_breaks};
 
     fn target(id: &str, title: &str, detail: &str, keywords: &str) -> JumpTarget {
         JumpTarget {
@@ -986,6 +1163,20 @@ mod jump_tests {
         let targets = [target("a", "Fix login", "", ""), target("b", "okena", "", "")];
         assert_eq!(filter_jumps(&targets, " ", true), [0, 1]);
         assert_eq!(filter_jumps(&targets, "oke", true), [1]);
+    }
+
+    #[test]
+    fn each_run_of_a_named_section_gets_one_heading() {
+        let at = |section: &str| JumpTarget {
+            section: section.into(),
+            ..Default::default()
+        };
+        let targets = [at(""), at("Needs you"), at("Needs you"), at("Working")];
+        let all = [0, 1, 2, 3];
+        // The unnamed top has no heading; each named run has one.
+        assert_eq!(section_breaks(&targets, &all, 0), 0);
+        assert_eq!(section_breaks(&targets, &all, 2), 1);
+        assert_eq!(section_breaks(&targets, &all, 3), 2);
     }
 
     #[test]

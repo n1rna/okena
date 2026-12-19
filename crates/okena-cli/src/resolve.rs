@@ -458,6 +458,7 @@ mod tests {
             agent: None,
             agent_activity: Default::default(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             default_shell: None,
             hook_terminals: vec![],

@@ -201,6 +201,12 @@ impl ProjectData {
         self.closed_at.is_some()
     }
 
+    /// Whether this session is snoozed at `now` (Unix millis): put out of
+    /// the way until a time still to come. See [`ProjectData::snoozed_until`].
+    pub fn is_snoozed(&self, now: u64) -> bool {
+        self.snoozed_until.is_some_and(|until| until > now)
+    }
+
     /// Whether this project is any kind of agent session.
     ///
     /// Both kinds are rooted above the repos rather than in one, so anything
@@ -729,6 +735,11 @@ pub struct ProjectData {
     /// holds in either of that list's sorts. See [`crate::agent_order`].
     #[serde(default)]
     pub pinned: bool,
+    /// An agent session put out of the way until this Unix-millis time:
+    /// listed under Snoozed, not in Needs you or Next Agent, until then.
+    /// `None`, or a time passed, is awake. See [`ProjectData::is_snoozed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<u64>,
     /// Unix-millis timestamp of the project's last meaningful activity
     /// (focus, a finished command, or a bell/notification from one of its
     /// terminals). Drives the ordering of the activity-sorted view. `None`
@@ -952,6 +963,7 @@ mod tests {
             default_shell: None,
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,
@@ -2783,6 +2795,7 @@ mod agent_session_tests {
             agent_sessions: HashMap::new(),
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,

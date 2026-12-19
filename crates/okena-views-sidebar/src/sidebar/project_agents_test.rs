@@ -432,3 +432,65 @@ fn next_agent_walks_the_live_sessions_in_list_order(cx: &mut TestAppContext) {
     assert!(!sidebar.update(cx, |s, cx| s.step_agent(1, true, cx)));
     assert_eq!(focused(cx).as_ref(), Some(&order[0]));
 }
+
+#[gpui::test]
+fn next_agent_follows_the_drawn_grouping_and_skips_folded_and_snoozed(cx: &mut TestAppContext) {
+    let mut data = workspace_data(true);
+    let later = okena_ui::ago::now_millis() + 3_600_000;
+    data.projects
+        .iter_mut()
+        .find(|p| p.id == "spec")
+        .unwrap()
+        .snoozed_until = Some(later);
+    let sidebar = sidebar_over(cx, data);
+    let outline = sidebar.update(cx, |s, cx| s.agent_outline(cx));
+
+    // Snoozed: listed last, for the switcher, but out of the list's view.
+    let last = outline.last().unwrap();
+    assert_eq!(
+        (last.id.as_str(), last.section.as_str(), last.shown),
+        ("spec", "Snoozed", false)
+    );
+    // The projects by name, the agents tied to none after them.
+    let sections: Vec<&str> = outline
+        .iter()
+        .filter(|row| row.section != "Snoozed")
+        .map(|row| row.section.as_str())
+        .collect();
+    if let Some(at) = sections.iter().position(|s| *s == "No project") {
+        assert!(sections[at..].iter().all(|s| *s == "No project"), "{sections:?}");
+    }
+    let coord = outline.iter().find(|row| row.id == "coord").unwrap();
+    assert_eq!(coord.section, "repo");
+
+    // Next Agent stops at exactly the rows in view, in the outline's order.
+    let shown = |outline: &[super::agent_outline::OutlineRow]| -> Vec<String> {
+        outline.iter().filter(|row| row.shown).map(|row| row.id.clone()).collect()
+    };
+    let step = sidebar.update(cx, |s, cx| s.agent_step_order(false, cx));
+    assert_eq!(step, shown(&outline));
+    assert!(!step.contains(&"spec".to_string()));
+
+    // A folded project heading hides its agents from the step, not the outline.
+    sidebar.update(cx, |s, cx| s.toggle_agent_group("project:repo", cx));
+    let outline = sidebar.update(cx, |s, cx| s.agent_outline(cx));
+    let step = sidebar.update(cx, |s, cx| s.agent_step_order(false, cx));
+    assert!(outline.iter().any(|row| row.id == "coord" && !row.shown));
+    assert!(!step.contains(&"coord".to_string()));
+    assert_eq!(step, shown(&outline));
+}
+
+#[gpui::test]
+fn snoozing_takes_an_agent_out_of_the_list_until_its_time(cx: &mut TestAppContext) {
+    let mut data = workspace_data(true);
+    // A snooze whose time has passed is awake.
+    data.projects
+        .iter_mut()
+        .find(|p| p.id == "spec")
+        .unwrap()
+        .snoozed_until = Some(1);
+    let sidebar = sidebar_over(cx, data);
+    let step = sidebar.update(cx, |s, cx| s.agent_step_order(false, cx));
+    assert!(step.contains(&"spec".to_string()));
+    assert!(sidebar.update(cx, |s, cx| s.snoozed_sessions(cx)).is_empty());
+}

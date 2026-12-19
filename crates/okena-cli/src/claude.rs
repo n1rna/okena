@@ -1313,6 +1313,7 @@ mod tests {
             worktree_info: None,
             worktree_ids: vec![],
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             default_shell: None,
             hook_terminals: vec![],

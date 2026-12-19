@@ -6,6 +6,7 @@
 use crate::workspace::state::{ProjectData, Workspace};
 use okena_core::agent_activity::AgentActivity;
 use okena_files::file_search::{JumpTarget, JumpTone};
+use okena_views_sidebar::sidebar::agent_outline::OutlineRow;
 
 /// A state's word, as an agent's card shows it.
 fn state_label(state: AgentActivity) -> &'static str {
@@ -21,10 +22,25 @@ fn state_label(state: AgentActivity) -> &'static str {
     }
 }
 
+/// One agent session as a finder target, with what it is doing now.
+fn session_target(ws: &Workspace, p: &ProjectData) -> JumpTarget {
+    let repos: Vec<String> = okena_workspace::state::agent_links::session_repos(p, &ws.data().projects)
+        .into_iter()
+        .filter_map(|id| ws.project(&id).map(|repo| repo.name.clone()))
+        .collect();
+    let activity = p
+        .layout
+        .as_ref()
+        .map(|layout| layout.collect_terminal_ids())
+        .unwrap_or_default()
+        .iter()
+        .find_map(|tid| ws.agent_activity(&p.id, tid));
+    target(p, &repos, activity)
+}
+
 /// Every agent session in the active space as a finder target: the live
 /// ones, then the closed ones, each group most recently active first.
 pub(crate) fn agent_jump_targets(ws: &Workspace) -> Vec<JumpTarget> {
-    let projects = &ws.data().projects;
     let mut sessions: Vec<&ProjectData> = ws
         .projects_in_active_space()
         .filter(|p| p.agent_role().is_some())
@@ -35,42 +51,100 @@ pub(crate) fn agent_jump_targets(ws: &Workspace) -> Vec<JumpTarget> {
             std::cmp::Reverse(p.last_activity_at.unwrap_or(0)),
         )
     });
-    sessions
-        .into_iter()
-        .map(|p| {
-            let repos: Vec<String> = okena_workspace::state::agent_links::session_repos(p, projects)
-                .into_iter()
-                .filter_map(|id| ws.project(&id).map(|repo| repo.name.clone()))
-                .collect();
-            let activity = p
-                .layout
-                .as_ref()
-                .map(|layout| layout.collect_terminal_ids())
-                .unwrap_or_default()
-                .iter()
-                .find_map(|tid| ws.agent_activity(&p.id, tid));
-            target(p, &repos, activity)
-        })
-        .collect()
+    sessions.into_iter().map(|p| session_target(ws, p)).collect()
 }
 
-/// Everything the switcher lists: the live agent sessions, then the projects,
+/// Everything the switcher lists, and the row to start on: the live agent
+/// sessions in the order and under the headings the sidebar's Agents list
+/// draws them (`outline`), then the projects, most recently active first,
 /// then the closed sessions — what you are most likely going to first, and
-/// history last.
-pub(crate) fn switch_targets(ws: &Workspace) -> Vec<JumpTarget> {
-    let (closed, live): (Vec<JumpTarget>, Vec<JumpTarget>) = agent_jump_targets(ws)
-        .into_iter()
-        .partition(|t| t.tag == CLOSED_TAG);
+/// history last. It starts on the first session after `current` that waits
+/// on you, so Cmd+P then Enter goes to the next thing to answer; with none,
+/// on the top row.
+pub(crate) fn switch_targets(
+    ws: &Workspace,
+    outline: &[OutlineRow],
+    current: Option<&str>,
+) -> (Vec<JumpTarget>, usize) {
+    let mut targets: Vec<JumpTarget> = outline
+        .iter()
+        .filter_map(|row| {
+            let p = ws.project(&row.id)?;
+            let mut t = session_target(ws, p);
+            t.section = row.section.clone();
+            t.depth = row.depth;
+            if current == Some(row.id.as_str()) {
+                t.tag = format!("{} · here", t.tag);
+            }
+            Some(t)
+        })
+        .collect();
+    let waiting: Vec<usize> = outline
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.needs_you && current != Some(row.id.as_str()))
+        .map(|(i, _)| i)
+        .collect();
+    let at = current.and_then(|id| outline.iter().position(|row| row.id == id));
+    let selected = waiting
+        .iter()
+        .find(|&&i| at.is_none_or(|at| i > at))
+        .or_else(|| waiting.first())
+        .copied()
+        .unwrap_or(0);
+
     let mut projects: Vec<&ProjectData> = ws
         .projects_in_active_space()
         .filter(|p| p.agent_role().is_none() && p.closed_at.is_none())
         .collect();
     projects.sort_by_key(|p| std::cmp::Reverse(p.last_activity_at.unwrap_or(0)));
-    live.into_iter()
-        .chain(projects.into_iter().map(project_target))
-        .chain(closed)
+    targets.extend(projects.into_iter().map(|p| JumpTarget {
+        section: PROJECTS_SECTION.to_string(),
+        ..project_target(p)
+    }));
+
+    let mut closed: Vec<&ProjectData> = ws
+        .projects_in_active_space()
+        .filter(|p| p.agent_role().is_some() && p.closed_at.is_some())
+        .collect();
+    closed.sort_by_key(|p| std::cmp::Reverse(p.closed_at.unwrap_or(0)));
+    targets.extend(closed.into_iter().map(|p| JumpTarget {
+        section: CLOSED_SECTION.to_string(),
+        ..session_target(ws, p)
+    }));
+    (targets, selected)
+}
+
+/// What the recent-session switcher lists: the open agent sessions and
+/// projects of the active space, the ones you were in most recently first
+/// (this run's focus history, then their last activity), so the one on
+/// screen is first and the one before it second.
+pub(crate) fn recent_targets(ws: &Workspace, current: Option<&str>) -> Vec<JumpTarget> {
+    let mut places: Vec<&ProjectData> = ws
+        .projects_in_active_space()
+        .filter(|p| p.closed_at.is_none())
+        .collect();
+    places.sort_by(|a, b| {
+        let here = |p: &ProjectData| current != Some(p.id.as_str());
+        here(a)
+            .cmp(&here(b))
+            .then_with(|| ws.access_history.cmp_by_recency(&a.id, &b.id))
+            .then_with(|| b.last_activity_at.unwrap_or(0).cmp(&a.last_activity_at.unwrap_or(0)))
+    });
+    places
+        .into_iter()
+        .map(|p| {
+            if p.agent_role().is_some() {
+                session_target(ws, p)
+            } else {
+                project_target(p)
+            }
+        })
         .collect()
 }
+
+const PROJECTS_SECTION: &str = "Projects";
+const CLOSED_SECTION: &str = "Closed";
 
 /// A project as a switcher row: its name over its path.
 fn project_target(p: &ProjectData) -> JumpTarget {
@@ -88,6 +162,7 @@ fn project_target(p: &ProjectData) -> JumpTarget {
         keywords: branch.unwrap_or_default(),
         kind: "project",
         icon: "icons/folder.svg",
+        ..Default::default()
     }
 }
 
@@ -148,12 +223,66 @@ fn target(p: &ProjectData, repos: &[String], activity: Option<AgentActivity>) ->
         keywords: keywords.join(" "),
         kind: "agent",
         icon: "",
+        ..Default::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{project_target, target};
+    use super::{project_target, switch_targets, target};
+    use crate::workspace::state::{Workspace, WorkspaceData};
+    use okena_views_sidebar::sidebar::agent_outline::OutlineRow;
+
+    fn row(id: &str, depth: usize, section: &str, needs_you: bool) -> OutlineRow {
+        OutlineRow {
+            id: id.into(),
+            depth,
+            section: section.into(),
+            shown: true,
+            needs_you,
+        }
+    }
+
+    #[test]
+    fn the_switcher_lists_agents_as_the_sidebar_heads_them_and_starts_on_the_next_waiting() {
+        let mut data = WorkspaceData::empty();
+        data.projects = vec![
+            project(serde_json::json!({ "id": "a", "name": "a", "path": "/p", "custom_session": "x" })),
+            project(serde_json::json!({ "id": "b", "name": "b", "path": "/p", "custom_session": "x" })),
+            project(serde_json::json!({ "id": "c", "name": "c", "path": "/p", "custom_session": "x" })),
+            project(serde_json::json!({ "id": "gone", "name": "gone", "path": "/p", "custom_session": "x", "closed_at": 3 })),
+            project(serde_json::json!({ "id": "repo", "name": "repo", "path": "/r" })),
+        ];
+        data.project_order = ["a", "b", "c", "gone", "repo"].map(String::from).to_vec();
+        let ws = Workspace::new(data);
+        let outline = [
+            row("a", 0, "Needs you", true),
+            row("b", 1, "Needs you", true),
+            row("c", 0, "Working", false),
+        ];
+
+        let (targets, selected) = switch_targets(&ws, &outline, Some("a"));
+        let listed: Vec<(&str, &str, usize)> = targets
+            .iter()
+            .map(|t| (t.id.as_str(), t.section.as_str(), t.depth))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("a", "Needs you", 0),
+                ("b", "Needs you", 1),
+                ("c", "Working", 0),
+                ("repo", "Projects", 0),
+                ("gone", "Closed", 0),
+            ]
+        );
+        // On `a`, the next one waiting is `b`; past the last, back to the first.
+        assert_eq!(selected, 1);
+        assert_eq!(switch_targets(&ws, &outline, Some("b")).1, 0);
+        // Nothing waiting: the top.
+        let quiet = [row("c", 0, "Working", false)];
+        assert_eq!(switch_targets(&ws, &quiet, None).1, 0);
+    }
     use crate::workspace::state::ProjectData;
     use okena_core::agent_activity::AgentActivity;
     use okena_files::file_search::JumpTone;

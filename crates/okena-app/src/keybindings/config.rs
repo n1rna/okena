@@ -382,15 +382,36 @@ impl KeybindingConfig {
             "FocusNextTerminal".to_string(),
             vec![
                 cmd_default("cmd-shift-]", Some("TerminalPane")),
-                ctrl_default("ctrl-tab", Some("TerminalPane")),
+                // Not Ctrl+Tab: that is SwitchRecentSession, in terminals too.
+                ctrl_default("ctrl-alt-pagedown", Some("TerminalPane")),
             ],
         );
         bindings.insert(
             "FocusPrevTerminal".to_string(),
             vec![
                 cmd_default("cmd-shift-[", Some("TerminalPane")),
-                ctrl_default("ctrl-shift-tab", Some("TerminalPane")),
+                ctrl_default("ctrl-alt-pageup", Some("TerminalPane")),
             ],
+        );
+
+        // Answer the agent and go to the next one waiting on you.
+        bindings.insert(
+            "SendAndNextAgent".to_string(),
+            vec![
+                cmd_default("cmd-enter", Some("TerminalPane")),
+                ctrl_default("ctrl-alt-enter", Some("TerminalPane")),
+            ],
+        );
+        // Back to the session you were in, like switching windows: hold the
+        // modifier and press again to go further back. Not Alt+Tab, which the
+        // system or a tiling window manager takes.
+        bindings.insert(
+            "SwitchRecentSession".to_string(),
+            vec![ctrl_default("ctrl-tab", None)],
+        );
+        bindings.insert(
+            "SwitchRecentSessionBack".to_string(),
+            vec![ctrl_default("ctrl-shift-tab", None)],
         );
 
         bindings.insert(
@@ -487,6 +508,8 @@ impl KeybindingConfig {
             ("NextAgent", "cmd-alt-n", "ctrl-alt-n"),
             ("PreviousAgent", "cmd-alt-p", "ctrl-alt-p"),
             ("NextWaitingAgent", "cmd-alt-a", "ctrl-alt-a"),
+            ("SettleAndNextAgent", "cmd-alt-d", "ctrl-alt-d"),
+            ("SnoozeAndNextAgent", "cmd-alt-z", "ctrl-alt-z"),
             ("ToggleActiveAgents", "cmd-k cmd-v", "ctrl-k ctrl-v"),
         ] {
             bindings.insert(
@@ -1016,6 +1039,24 @@ mod tests {
                 config.bindings["FocusLeft"][0].applies_to(platform),
                 platform != ShortcutPlatform::Windows
             );
+        }
+    }
+
+    #[test]
+    fn ctrl_tab_switches_sessions_and_nothing_else_takes_it() {
+        let config = KeybindingConfig::defaults();
+        for (key, action) in [
+            ("ctrl-tab", "SwitchRecentSession"),
+            ("ctrl-shift-tab", "SwitchRecentSessionBack"),
+        ] {
+            // A binding in a deeper context, such as the terminal's, would win.
+            let takers: Vec<&String> = config
+                .bindings
+                .iter()
+                .filter(|(_, entries)| entries.iter().any(|entry| entry.keystroke == key))
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(takers, [action]);
         }
     }
 

@@ -324,6 +324,14 @@ impl WindowView {
         self.project_columns.get(&project_id).cloned()
     }
 
+    /// The project on screen: the focused one, else the focused terminal's.
+    pub(crate) fn current_project_id(&self, cx: &App) -> Option<String> {
+        let fm = self.focus_manager.read(cx);
+        fm.focused_project_id()
+            .cloned()
+            .or_else(|| fm.focused_terminal_state().map(|state| state.project_id))
+    }
+
     /// Go to the next or previous agent session, or with `waiting_only` the
     /// next one waiting on you, saying so when there is none.
     pub(crate) fn step_agent(&mut self, delta: isize, waiting_only: bool, cx: &mut Context<Self>) {
@@ -336,6 +344,40 @@ impl WindowView {
                 cx,
             );
         }
+    }
+
+    /// Settle the agent on screen and go to the next one waiting on you.
+    pub(crate) fn settle_and_next_agent(&mut self, cx: &mut Context<Self>) {
+        let (settled, moved) = self.sidebar.update(cx, |sidebar, cx| sidebar.settle_and_step(cx));
+        if !moved {
+            crate::views::panels::toast::ToastManager::info(
+                if settled { "Settled. No other agent is waiting on you" } else { "No agent is waiting on you" },
+                cx,
+            );
+        }
+    }
+
+    /// Snooze the agent on screen for an hour and go to the next one waiting
+    /// on you.
+    pub(crate) fn snooze_and_next_agent(&mut self, cx: &mut Context<Self>) {
+        let (snoozed, moved) = self.sidebar.update(cx, |sidebar, cx| sidebar.snooze_and_step(cx));
+        let message = match (snoozed, moved) {
+            (true, true) => Some("Snoozed for an hour"),
+            (true, false) => Some("Snoozed for an hour. No other agent is waiting on you"),
+            (false, _) => Some("No agent session to snooze"),
+        };
+        if let Some(message) = message {
+            crate::views::panels::toast::ToastManager::info(message, cx);
+        }
+    }
+
+    /// The recent-session switcher's shortcut, `delta` 1 forward, -1 back.
+    pub(crate) fn switch_recent_session(&mut self, delta: isize, cx: &mut Context<Self>) {
+        // The focus is the dialog's while it is open; the session on screen
+        // only matters for opening it.
+        let current = self.current_project_id(cx);
+        self.overlay_manager
+            .update(cx, |om, cx| om.step_recent_switcher(delta, current, cx));
     }
 
     /// Run a session control on the focused project's column.

@@ -319,7 +319,7 @@ OKENA_ATTACH=1 cargo run
 | Split horizontal | Cmd+D | Ctrl+D |
 | Split vertical | Cmd+Shift+D | Ctrl+Shift+D |
 | Navigate panes | Cmd+Alt+Arrow | Ctrl+Alt+Arrow |
-| Next/prev terminal | Cmd+Shift+]/[ | Ctrl+Tab / Ctrl+Shift+Tab |
+| Next/prev terminal | Cmd+Shift+]/[ | Ctrl+Alt+PageDown / Ctrl+Alt+PageUp |
 | Fullscreen terminal | Shift+Escape | Shift+Escape |
 | Command palette | Cmd+Shift+P | Ctrl+Shift+P |
 | File search | Cmd+P | Ctrl+P |

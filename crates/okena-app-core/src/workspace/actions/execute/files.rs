@@ -957,6 +957,7 @@ mod entry_mutation_tests {
             default_shell: None,
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,

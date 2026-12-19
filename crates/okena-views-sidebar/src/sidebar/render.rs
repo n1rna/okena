@@ -788,7 +788,15 @@ impl Render for Sidebar {
             } else {
                 self.render_agents_list(cx).into_any_element()
             };
-            return self.render_sidebar_container(vec![agents], cx);
+            let snoozed = if self.show_closed_agents {
+                None
+            } else {
+                self.render_snoozed_section(cx)
+            };
+            return self.render_sidebar_container(
+                std::iter::once(agents).chain(snoozed).collect(),
+                cx,
+            );
         }
 
         // Activity-sorted view is a separate, self-contained build path that

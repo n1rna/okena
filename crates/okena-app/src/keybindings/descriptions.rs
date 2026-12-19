@@ -10,7 +10,7 @@ use super::{
     JumpToNextPrompt, JumpToPreviousFailedCommand, JumpToPreviousPrompt, MinimizeTerminal,
     NewProject, NewWindow, NextSpace, OpenSettingsFile, Paste, PreviousSpace, Quit, ResetZoom,
     RestartDaemon, ReviewChanges, SaveDocument, ScrollDown, ScrollUp, Search, SearchNext,
-    SearchPrev, SendEscape, NextAgent, NextView, NextWaitingAgent, ToggleActiveAgents, PreviousAgent, PreviousView,
+    SearchPrev, SendEscape, NextAgent, NextView, NextWaitingAgent, SettleAndNextAgent, SnoozeAndNextAgent, SendAndNextAgent, SwitchRecentSession, SwitchRecentSessionBack, ToggleActiveAgents, PreviousAgent, PreviousView,
     ShowAgentsOverview, ShowFleet, ShowHome, ShowLibrary, ShowProjectsOverview, CloseAgentSession, DeleteAgentSession, OpenAgentStudio, RestartAgentSession,
     StartAgentSessionFresh, StopAgentSession, ShowAiProxyActivity, ShowBranchSwitcher, ToggleInfoPanel, ToggleInfoPanelExpanded, ShowCommandPalette, ShowAgentLauncher,
     ShowContentSearch, ShowDiffViewer, ShowFileSearch, ShowHarness, ShowHookLog, ShowKeybindings,
@@ -959,6 +959,51 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
             description: "Go to the next agent session that is waiting on you",
             category: "Agents",
             factory: || Box::new(NextWaitingAgent),
+        },
+    );
+    map.insert(
+        "SettleAndNextAgent",
+        ActionDescription {
+            name: "Settle and Next Agent",
+            description: "Settle the agent on screen, taking it out of Needs you, and go to the next agent waiting on you",
+            category: "Agents",
+            factory: || Box::new(SettleAndNextAgent),
+        },
+    );
+    map.insert(
+        "SnoozeAndNextAgent",
+        ActionDescription {
+            name: "Snooze and Next Agent",
+            description: "Snooze the agent on screen for an hour, out of the Agents list until then, and go to the next agent waiting on you",
+            category: "Agents",
+            factory: || Box::new(SnoozeAndNextAgent),
+        },
+    );
+    map.insert(
+        "SendAndNextAgent",
+        ActionDescription {
+            name: "Send and Next Agent",
+            description: "Send what is typed in the terminal (Enter), then go to the next agent waiting on you",
+            category: "Agents",
+            factory: || Box::new(SendAndNextAgent),
+        },
+    );
+    map.insert(
+        "SwitchRecentSession",
+        ActionDescription {
+            name: "Switch to Recent Session",
+            description: "Go back to the session or project you were in before; hold the modifier and press again to go further back",
+            category: "Agents",
+            factory: || Box::new(SwitchRecentSession),
+        },
+    );
+    map.insert(
+        "SwitchRecentSessionBack",
+        ActionDescription {
+            name: "Switch to Recent Session (Reverse)",
+            description: "In the recent-session switcher, move the other way",
+            category: "Agents",
+            factory: || Box::new(SwitchRecentSessionBack),
         },
     );
     map.insert(

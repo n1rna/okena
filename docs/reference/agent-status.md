@@ -104,7 +104,12 @@ shown verbatim.
   Every colour is a theme colour with an alpha (`CardEmphasis` in
   `okena-views-sidebar/src/agent_card.rs`), so light and dark themes rank the
   same way.
-- **File finder (`Cmd+P`)** — also lists the active space's agent sessions,
+- **Switcher (`Cmd+P`)** — the active space's agent sessions in the Agents
+  list's order and headings (`Sidebar::agent_outline`, the same order Next
+  Agent steps through), then projects and closed sessions; it opens on the
+  next session waiting on you. See `ShowQuickSwitcher` in
+  [configuration.md](configuration.md).
+- **File finder** — also lists the active space's agent sessions,
   live then closed, most recently active first. Typing filters them by name,
   ticket keys and titles, goal, last reported status and project names; a
   match sits above the files with its state at the right, and picking it
@@ -247,6 +252,23 @@ Only what clients are shown changes (`AgentActivityTracker::shown_activities`).
 Automations, loops and the orchestrator still read the agent's real activity,
 so a settled permission prompt is never taken for an idle agent to send text
 to.
+
+`SettleAndNextAgent` (`Cmd+Alt+D`) settles the agent on screen and goes to
+the next one waiting on you.
+
+### Snoozing an agent
+
+**Snooze** (`AgentSnooze`) puts an agent session out of the way for a while:
+1 hour, 4 hours or 1 day from the agent's right-click menu in the sidebar, an
+hour with `SnoozeAndNextAgent` (`Cmd+Alt+Z`), which then goes to the next
+agent waiting on you. The daemon keeps the time on the session
+(`ProjectData::snoozed_until`, persisted and mirrored). Until then the desktop
+leaves the session out of the Agents list, Needs you and Next Agent, and lists
+it in a folded **Snoozed** section under the list, soonest back first, with a
+Wake button; the Cmd+P switcher lists it under Snoozed. When the time passes it
+is back in the list by itself; **Wake now** in its menu (`until: None`) brings
+it back early. Unlike a settle, a snooze holds when the agent does something
+new. The web and phone clients do not show snoozes yet.
 
 ### Agent groups
 

@@ -541,6 +541,20 @@ pub(super) fn toggle_project_pinned(
     })
 }
 
+/// Snooze the agent session `project_id` until `until`, or wake it.
+pub(super) fn snooze_agent(
+    ws: &mut Workspace,
+    project_id: String,
+    until: Option<u64>,
+    cx: &mut impl WorkspaceCx,
+) -> ActionResult {
+    if !ws.project(&project_id).is_some_and(|p| p.agent_role().is_some()) {
+        return ActionResult::Err(format!("`{project_id}` is not an agent session"));
+    }
+    ws.set_project_snoozed_until(&project_id, until, cx);
+    ActionResult::Ok(None)
+}
+
 /// Nest the session `project_id` under `started_by`, or stand it alone.
 ///
 /// Refused when either is not an agent session, and when it would make a
@@ -1093,6 +1107,7 @@ mod hook_action_tests {
             default_shell: None,
             hook_terminals,
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,
@@ -1966,6 +1981,7 @@ mod set_show_in_overview_tests {
             default_shell: None,
             hook_terminals: HashMap::new(),
             pinned: false,
+            snoozed_until: None,
             last_activity_at: None,
             is_creating: false,
             is_closing: false,
