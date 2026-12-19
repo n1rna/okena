@@ -548,8 +548,12 @@ impl Sidebar {
         let emphasis = CardEmphasis::of_state(row.card);
         let dim = (!focused && emphasis.opacity < 1.0).then_some(emphasis.opacity);
 
+        // The id is the selector's, not the card's `agent-session-{id}`: an
+        // agent that needs you is drawn twice, in the strip and in the list,
+        // and GPUI keeps a click's state by element id. Two elements with one
+        // id share it, and a click on either never fires.
         h_flex()
-            .id(SharedString::from(format!("agent-session-{id}")))
+            .id(SharedString::from(format!("{selector}-{id}")))
             .debug_selector(|| format!("{selector}-{}", row.info.id))
             .cursor_pointer()
             .w_full()
@@ -657,8 +661,10 @@ impl Sidebar {
         let project_id = pane.project_id.clone();
         let terminal_id = pane.terminal_id.clone();
         h_flex()
+            // By the selector, like an agent line: one pane agent can be in
+            // the strip and under its card at once.
             .id(SharedString::from(format!(
-                "agent-pane-{}-{}",
+                "{selector}-{}-{}",
                 pane.project_id, pane.terminal_id
             )))
             .debug_selector({
