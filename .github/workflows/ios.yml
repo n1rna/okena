@@ -33,6 +33,10 @@ on:
         description: iOS build number (must exceed every previous upload of this version)
         type: string
         default: "1"
+      bundle_id:
+        description: iOS bundle ID (defaults to IOS_BUNDLE_ID repository variable, or com.contember.okena)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -53,12 +57,17 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       OKENA_BUILD_NUMBER: ${{ inputs.build_number || '1' }}
+      OKENA_IOS_BUNDLE_ID: ${{ inputs.bundle_id || vars.IOS_BUNDLE_ID || 'com.contember.okena' }}
     steps:
       - uses: actions/checkout@v7
-      - name: Check build number
+      - name: Check build inputs
         run: |
           [[ "$OKENA_BUILD_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]] || {
             echo 'build_number must be a positive integer.' >&2
+            exit 1
+          }
+          [[ "$OKENA_IOS_BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || {
+            echo "Invalid bundle_id: $OKENA_IOS_BUNDLE_ID" >&2
             exit 1
           }
       - name: Prepare App Store Connect key
@@ -74,7 +83,11 @@ jobs:
             exit 1
           }
           umask 077
-          printf '%s\n' "$API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          if [[ "$API_KEY_P8" == *"-----BEGIN"* ]]; then
+            printf '%s\n' "$API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          else
+            printf '%s' "$API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          fi
       - name: Show Xcode version
         run: xcodebuild -version
       - uses: actions/setup-node@v7
@@ -166,6 +179,7 @@ jobs:
             -destination generic/platform=iOS \
             -archivePath "$RUNNER_TEMP/OkenaMobile.xcarchive" \
             CURRENT_PROJECT_VERSION="$OKENA_BUILD_NUMBER" \
+            OKENA_BUNDLE_IDENTIFIER="$OKENA_IOS_BUNDLE_ID" \
             CODE_SIGNING_ALLOWED=NO
       - name: Validate archive contents
         run: |
@@ -173,7 +187,7 @@ jobs:
           for file in main.jsbundle PrivacyInfo.xcprivacy JetBrainsMono-{Regular,Bold,Italic,BoldItalic}.ttf; do
             test -f "$app/$file" || { echo "Missing $file in the app bundle." >&2; exit 1; }
           done
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.contember.okena
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$OKENA_IOS_BUNDLE_ID"
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 0.1.0
           test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$OKENA_BUILD_NUMBER"
       # Export signs with the team's cloud-managed distribution certificate and uploads.

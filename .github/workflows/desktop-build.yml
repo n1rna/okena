@@ -157,11 +157,85 @@ jobs:
              assets/app-icon-512.png dist/icons/
           cp okena.desktop dist/
 
+      # Developer ID signing and notarization. Without these secrets (a fork, a
+      # PR) the bundle falls back to ad-hoc signing with a warning. Secrets:
+      #   MACOS_CERTIFICATE_P12            base64 of the Developer ID Application .p12
+      #   MACOS_CERTIFICATE_PASSWORD       its export password
+      #   APP_STORE_CONNECT_API_KEY_P8     App Store Connect API key (.p8, raw PEM or base64;
+      #                                    shared with ios.yml; falls back to APPLE_API_KEY_P8)
+      #   APP_STORE_CONNECT_API_KEY_ID     (falls back to APPLE_API_KEY_ID)
+      #   APP_STORE_CONNECT_API_ISSUER_ID  (falls back to APPLE_API_ISSUER_ID)
+      # Optional repository variable:
+      #   MACOS_BUNDLE_ID                  CFBundleIdentifier override (default com.contember.okena)
+      - name: Import macOS signing credentials
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 || secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID || secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID || secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          if [[ -z "$MACOS_CERTIFICATE_P12" ]]; then
+            echo "::warning::MACOS_CERTIFICATE_P12 is not set: the macOS build is ad-hoc signed and Gatekeeper will block it."
+            exit 0
+          fi
+
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+
+          printf '%s' "$MACOS_CERTIFICATE_P12" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          # Keep the existing search list (unquoted on purpose: one path per word).
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | sed -nE 's/.*"(Developer ID Application: .*)"/\1/p' | head -n1)"
+          if [[ -z "$identity" ]]; then
+            security find-identity -v -p codesigning "$keychain"
+            echo "::error::No 'Developer ID Application' identity in MACOS_CERTIFICATE_P12"
+            exit 1
+          fi
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+          if [[ -n "$APPLE_API_KEY_P8" && -n "$APPLE_API_KEY_ID" && -n "$APPLE_API_ISSUER_ID" ]]; then
+            key_path="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
+            if [[ "$APPLE_API_KEY_P8" == *"-----BEGIN"* ]]; then
+              printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$key_path"
+            fi
+            {
+              echo "APPLE_API_KEY_PATH=$key_path"
+              echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
+              echo "APPLE_API_ISSUER_ID=$APPLE_API_ISSUER_ID"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::APP_STORE_CONNECT_API_KEY_P8 / _ID / _ISSUER_ID (or APPLE_API_KEY_*) not all set: the macOS build is signed but not notarized."
+          fi
+
       - name: Create macOS app bundle
         if: runner.os == 'macOS'
+        env:
+          MACOS_BUNDLE_ID: ${{ vars.MACOS_BUNDLE_ID }}
         run: |
           chmod +x scripts/bundle-macos.sh
           ./scripts/bundle-macos.sh --target ${{ matrix.target }} --skip-build --dmg
+
+      - name: Remove macOS signing credentials
+        if: always() && runner.os == 'macOS'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP"/AuthKey_*.p8
 
       - name: Prepare artifact (Windows)
         if: runner.os == 'Windows'

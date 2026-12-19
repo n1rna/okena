@@ -145,8 +145,10 @@ To run on a physical device, select your team in Xcode. Do not commit `DEVELOPME
 
 ## TestFlight internal beta
 
-Bundle ID: `com.contember.okena`. Display name: Okena. Version: 0.1.0.
-The bundle ID is permanent after the first App Store Connect upload.
+Bundle ID: `com.contember.okena` by default. Display name: Okena. Version: 0.1.0.
+The bundle ID is permanent after the first App Store Connect upload. To ship under another
+Apple Developer account (such as a fork), set the `IOS_BUNDLE_ID` repository variable, pass
+the workflow's `bundle_id` input, or pass `OKENA_BUNDLE_IDENTIFIER=<id>` to `xcodebuild`.
 
 The **iOS beta** workflow (`.github/workflows/ios.yml`) builds an unsigned release archive
 on relevant PRs and pushes to `main`. It cross-compiles Rust for `aarch64-apple-ios`,

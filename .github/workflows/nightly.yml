@@ -88,6 +88,7 @@ jobs:
     needs: [resolve]
     if: needs.resolve.outputs.skip == 'false'
     uses: ./.github/workflows/desktop-build.yml
+    secrets: inherit
     with:
       nightly_manifest: ${{ needs.resolve.outputs.manifest }}
 

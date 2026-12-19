@@ -302,7 +302,8 @@
 					"-ObjC",
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.contember.okena;
+				OKENA_BUNDLE_IDENTIFIER = com.contember.okena;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OKENA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = OkenaMobile;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -332,7 +333,8 @@
 					"-ObjC",
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.contember.okena;
+				OKENA_BUNDLE_IDENTIFIER = com.contember.okena;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OKENA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = OkenaMobile;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;
