@@ -127,11 +127,16 @@ badge, its title, the machines its agents run on, the progress bar when there
 is one, and a row per agent: heat dot, name and ticket key, what it is doing,
 how long it has been idle, **Studio**, and **Answer** when it needs you. A
 curated card also shows the curator's summary, **Next:**, and its links as
-chips. A card that needs you has a red border. A Quiet topic the curator did
+chips. A card that needs you has an amber border; heat colours are
+the sidebar's (amber needs you, green working, blue waiting, grey quiet), and
+each row starts with the sidebar's state mark. A Quiet topic the curator did
 not write up folds to its header. Below 50 % zoom a card shows only its
 header and a dot per agent.
 
-- **A row** opens the agent's terminal. **Studio** opens its agent studio.
+- **A row** opens the agent's live terminal in a drawer on the right of the
+  canvas, as in the [studio](agent-studio.md#opening-it); the drawer's header
+  has **Studio**, **Open in its column** and close, and Esc closes it.
+  **Studio** (the network icon) opens its agent studio.
   **Answer** opens a box over the canvas: what it asked, and a line to reply;
   Enter sends it to the agent through the daemon that runs it
   (`agent_send_instruction`), as the studio's answer box does. Esc closes it.

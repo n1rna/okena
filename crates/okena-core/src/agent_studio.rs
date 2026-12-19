@@ -601,6 +601,17 @@ impl StudioGraph {
             .collect()
     }
 
+    /// How many things need you: the attention cards, and every other card
+    /// marked as needing you.
+    pub fn needing(&self) -> usize {
+        self.nodes
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::Attention || (!n.kind.is_hero() && n.attention.is_some())
+            })
+            .count()
+    }
+
     /// The graph with the cards in `open` showing their folded lists.
     pub fn opened(mut self, open: &[String]) -> StudioGraph {
         for node in &mut self.nodes {
@@ -702,6 +713,39 @@ pub(crate) fn cap_rows(rows: &mut Vec<NodeRow>) {
         rows.truncate(MAX_ROWS - 1);
         rows.push(NodeRow::new(format!("+{more} more")));
     }
+}
+
+/// Past this many tickets or started agents, the canvas lists them on one
+/// card rather than drawing a card each.
+pub const GROUP_OVER: usize = 3;
+/// The card listing the agents this one started, past [`GROUP_OVER`].
+pub const CHILDREN: &str = "sessions:children";
+/// The card listing the session's tickets, past [`GROUP_OVER`].
+pub const TASKS: &str = "tasks";
+
+/// A card listing `rows`: all of them when they fit, else the first few and
+/// a toggle to show the rest (its folded list).
+fn list_card(id: &str, kind: NodeKind, title: &str, rows: Vec<NodeRow>) -> StudioNode {
+    let mut node = StudioNode::new(id, kind, title);
+    node.compact = true;
+    if rows.len() <= MAX_ROWS {
+        node.rows = rows;
+        return node;
+    }
+    let total = rows.len();
+    node.rows = rows.iter().take(MAX_ROWS - 1).cloned().collect();
+    node.rows.push(
+        NodeRow::new(format!("Show all {total}"))
+            .tone(Tone::Accent)
+            .action(StudioAction::Toggle(id.into())),
+    );
+    node.folded = rows;
+    node.folded.push(
+        NodeRow::new("Show fewer")
+            .tone(Tone::Accent)
+            .action(StudioAction::Toggle(id.into())),
+    );
+    node
 }
 
 /// An attention item before it becomes a card.
@@ -1142,6 +1186,46 @@ pub fn assemble(input: &StudioInput) -> StudioGraph {
         };
         edges.push(edge(from, to, EdgeKind::Session, Tone::Muted));
     }
+    // Many agents it started: one card listing them, not a card each.
+    let children: Vec<&RelatedSession> = input
+        .related
+        .iter()
+        .filter(|s| s.relation == Relation::Child)
+        .collect();
+    if children.len() > GROUP_OVER {
+        let ids: Vec<String> = children
+            .iter()
+            .map(|s| format!("session:{}", s.project_id))
+            .collect();
+        nodes.retain(|n| !ids.contains(&n.id));
+        edges.retain(|e| !ids.contains(&e.to) && !ids.contains(&e.from));
+        let rows: Vec<NodeRow> = children
+            .iter()
+            .map(|s| {
+                let text = match &s.key {
+                    Some(k) => format!("{k} · {}", s.name),
+                    None => s.name.clone(),
+                };
+                NodeRow::new(text)
+                    .detail(s.activity.label())
+                    .tone(activity_tone(s.activity))
+                    .action(StudioAction::FocusSession(s.project_id.clone()))
+            })
+            .collect();
+        let mut node = list_card(CHILDREN, NodeKind::SubAgent, "Sub-agents", rows);
+        let working = children
+            .iter()
+            .filter(|s| s.activity == AgentActivity::Working)
+            .count();
+        node.subtitle = Some(format!("{} started · {working} working", children.len()));
+        node.status = Some(children.len().to_string());
+        node.tone = if working > 0 { Tone::Live } else { Tone::Muted };
+        for ask in asks.iter_mut().filter(|a| ids.contains(&a.from)) {
+            ask.from = CHILDREN.to_string();
+        }
+        nodes.push(node);
+        edges.push(edge(AGENT, CHILDREN, EdgeKind::Session, Tone::Muted));
+    }
     if !any_child {
         nodes.push(StudioNode::placeholder(
             NodeKind::SubAgent,
@@ -1188,6 +1272,36 @@ pub fn assemble(input: &StudioInput) -> StudioGraph {
         nodes.push(node);
         edges.push(edge(AGENT, &id, EdgeKind::Structure, Tone::Muted));
         first_task.get_or_insert(id);
+    }
+    // Many tickets: one card listing them.
+    if input.tasks.len() > GROUP_OVER {
+        nodes.retain(|n| !(n.kind == NodeKind::Task && n.id.starts_with("task:")));
+        edges.retain(|e| !e.to.starts_with("task:"));
+        let rows: Vec<NodeRow> = input
+            .tasks
+            .iter()
+            .map(|t| {
+                let mut row = NodeRow::new(format!("{} {}", t.key, t.title));
+                if let Some(state) = t.state {
+                    row = row.detail(state.label()).tone(task_tone(state));
+                }
+                if let Some(url) = &t.url {
+                    row = row.action(StudioAction::OpenUrl(url.clone()));
+                }
+                row
+            })
+            .collect();
+        let mut node = list_card(TASKS, NodeKind::Task, "Tickets", rows);
+        let done = input
+            .tasks
+            .iter()
+            .filter(|t| t.state.is_some_and(TaskState::is_closed))
+            .count();
+        node.subtitle = Some(format!("{} tickets", input.tasks.len()));
+        node.progress = Some((done, input.tasks.len()));
+        nodes.push(node);
+        edges.push(edge(AGENT, TASKS, EdgeKind::Structure, Tone::Muted));
+        first_task = Some(TASKS.to_string());
     }
     if input.tasks.is_empty() {
         nodes.push(StudioNode::placeholder(
@@ -1418,13 +1532,13 @@ pub fn assemble(input: &StudioInput) -> StudioGraph {
                 .tone(Tone::Warn),
             );
         }
+        // Its CI on the card itself: passed of all as the bar, the failing
+        // checks by name. A card per PR's checks crowded the canvas.
+        if let Some(ci) = &asset.ci {
+            ci_on_pr(&mut node, ci);
+        }
         nodes.push(node);
         edges.push(edge(AGENT, &id, EdgeKind::Output, Tone::Muted));
-        if let Some(ci) = &asset.ci {
-            let checks_id = format!("checks:{out_index}");
-            nodes.push(checks_node(&checks_id, ci));
-            edges.push(edge(&id, &checks_id, EdgeKind::Output, ci_tone(&ci.status)));
-        }
         first_pr.get_or_insert(id);
     }
     if !earlier.is_empty() {
@@ -1694,7 +1808,25 @@ pub fn assemble(input: &StudioInput) -> StudioGraph {
     }
 
     // ── What needs you, most urgent first ──
+    // Only the agent's own asks get a card of their own; anything else that
+    // needs you is said on the card it is about (its border), not repeated
+    // in a second card beside it.
     asks.sort_by_key(|ask| ask.urgency);
+    for ask in asks.iter().filter(|a| a.from != AGENT) {
+        if let Some(node) = nodes.iter_mut().find(|n| n.id == ask.from) {
+            node.attention = Some(node.attention.map_or(ask.urgency, |u| u.min(ask.urgency)));
+            // A sub-agent's card shows its state and a PR's its conflicts
+            // and review; any other card gets the ask's line on top.
+            let says_it = ask.from.starts_with("session:")
+                || ask.from.starts_with("pr:")
+                || ask.from == CHILDREN;
+            if !says_it {
+                node.rows
+                    .insert(0, NodeRow::new(ask.title.clone()).tone(ask.urgency.tone()));
+            }
+        }
+    }
+    asks.retain(|a| a.from == AGENT || !nodes.iter().any(|n| n.id == a.from));
     for (i, ask) in asks.into_iter().enumerate() {
         let id = format!("attention:{i}");
         let mut node = StudioNode::new(&id, NodeKind::Attention, ask.title);
@@ -1781,6 +1913,42 @@ fn spec_work_attention(spec: &SpecFacts) -> Option<(Urgency, String)> {
     Some((urgency, found.headline()))
 }
 
+/// `ci` on a PR's card: the bar, a line saying how the checks stand, and
+/// the failing ones by name (a few, then how many more).
+fn ci_on_pr(node: &mut StudioNode, ci: &CiCheckSummary) {
+    const FAILING_SHOWN: usize = 3;
+    if ci.total > 0 {
+        node.progress = Some((ci.passed, ci.total));
+    }
+    let text = match ci.status {
+        CiStatus::Success => format!("CI {}/{} passed", ci.passed, ci.total),
+        CiStatus::Failure => format!("CI {} of {} failing", ci.failed, ci.total),
+        CiStatus::Pending => format!("CI {} pending · {}/{} passed", ci.pending, ci.passed, ci.total),
+    };
+    node.rows.push(NodeRow::new(text).tone(ci_tone(&ci.status)).detail("checks"));
+    let failing: Vec<_> = ci
+        .checks
+        .iter()
+        .filter(|c| c.status == CiStatus::Failure && !c.is_skipped)
+        .collect();
+    for c in failing.iter().take(FAILING_SHOWN) {
+        let mut row = NodeRow::new(c.name.clone()).detail("failed").tone(Tone::Bad);
+        if let Some(link) = &c.link {
+            row.action = Some(StudioAction::OpenUrl(link.clone()));
+        }
+        node.rows.push(row);
+    }
+    if failing.len() > FAILING_SHOWN {
+        node.rows.push(
+            NodeRow::new(format!("+{} more failing", failing.len() - FAILING_SHOWN)).tone(Tone::Muted),
+        );
+    }
+    if ci.status == CiStatus::Failure && node.attention.is_none() {
+        node.attention = Some(Urgency::Failing);
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn checks_node(id: &str, ci: &CiCheckSummary) -> StudioNode {
     let mut node = StudioNode::new(id, NodeKind::Checks, "Checks");
     node.status = Some(match ci.status {
@@ -2419,7 +2587,11 @@ pub fn fit_view(
 ) -> Option<View> {
     let rect = |n: &StudioNode| at.get(&n.id).map(|o| node_rect(n, *o));
     let content = crate::canvas::content_bounds(graph.nodes.iter().filter_map(rect))?;
-    let all = View::fit(content, size);
+    // The toolbar floats over the top and the legend over the bottom: fit
+    // into what is left between them.
+    const BARS: f32 = 24.0;
+    let mut all = View::fit(content, (size.0, (size.1 - 2.0 * BARS).max(1.0)));
+    all.y += BARS;
     if all.zoom >= MIN_FIT_ZOOM {
         return Some(all);
     }
@@ -2647,7 +2819,10 @@ mod tests {
         assert!(has_edge(&g, "task:ENG-2", "spec"), "task → spec");
         assert!(has_edge(&g, "spec", "wireframe:change:add-export"));
         assert!(has_edge(&g, AGENT, "pr:1"));
-        assert!(has_edge(&g, "pr:1", "checks:1"), "PR → CI");
+        let pr = g.node("pr:1").unwrap();
+        assert_eq!(pr.progress, Some((1, 2)), "its CI is on the PR's card");
+        assert!(pr.rows.iter().any(|r| r.text.starts_with("CI 1 pending")));
+        assert!(g.nodes.iter().all(|n| n.kind != NodeKind::Checks));
         assert!(has_edge(&g, "pr:1", "tests"), "PR → tests");
         assert!(has_edge(&g, AGENT, "env:0"));
         assert!(has_edge(&g, AGENT, "session:s2"));
@@ -2756,13 +2931,11 @@ mod tests {
             status: Some("no creds".into()),
         }];
         let g = assemble(&i);
+        // Only the agent's own ask is a card of its own; the sub-agent and
+        // the PR say it on their cards.
         let urgencies: Vec<Urgency> = g.attention().iter().map(|n| n.attention.unwrap()).collect();
-        assert_eq!(
-            urgencies,
-            [Urgency::Blocking, Urgency::Failing, Urgency::Review]
-        );
-        assert_eq!(g.attention()[0].title, "Sub blocked");
-        assert!(has_edge(&g, "session:child", &g.attention()[0].id));
+        assert_eq!(urgencies, [Urgency::Review]);
+        assert_eq!(g.needing(), 3);
         assert_eq!(g.node("pr:1").unwrap().attention, Some(Urgency::Failing));
         assert_eq!(
             g.node("session:child").unwrap().attention,
@@ -2812,10 +2985,11 @@ mod tests {
         }];
         i.spec = Some(s);
         let g = assemble(&i);
-        let ask = g.attention()[0];
-        assert_eq!(ask.attention, Some(Urgency::Review));
-        assert!(ask.title.starts_with("Ready to test"), "{}", ask.title);
-        assert!(has_edge(&g, "spec", &ask.id));
+        // Said on the change's card, not on a second card beside it.
+        assert!(g.attention().is_empty());
+        let card = g.node("spec").unwrap();
+        assert_eq!(card.attention, Some(Urgency::Review));
+        assert!(card.rows[0].text.starts_with("Ready to test"), "{}", card.rows[0].text);
     }
 
     #[test]
@@ -2958,7 +3132,51 @@ mod tests {
     }
 
     #[test]
-    fn the_most_urgent_ask_sits_nearest_the_agent() {
+    fn many_tickets_and_started_agents_are_listed_on_one_card_each() {
+        let mut i = input(AgentActivity::Working);
+        i.tasks = (1..=6)
+            .map(|n| TaskFacts {
+                key: format!("ENG-{n}"),
+                title: format!("ticket {n}"),
+                url: None,
+                state: Some(if n == 1 { TaskState::Done } else { TaskState::InProgress }),
+                labels: Vec::new(),
+            })
+            .collect();
+        i.related = (1..=12)
+            .map(|n| RelatedSession {
+                project_id: format!("c{n}"),
+                name: format!("child {n}"),
+                key: Some(format!("ENG-{n}")),
+                activity: if n == 3 {
+                    AgentActivity::Blocked
+                } else {
+                    AgentActivity::Working
+                },
+                relation: Relation::Child,
+                group: None,
+                status: None,
+            })
+            .collect();
+        let g = assemble(&i);
+        assert!(g.nodes.iter().all(|n| !n.id.starts_with("task:")));
+        assert!(g.nodes.iter().all(|n| !n.id.starts_with("session:c")));
+        let tickets = g.node(TASKS).unwrap();
+        assert_eq!(tickets.rows.len(), 6);
+        assert_eq!(tickets.progress, Some((1, 6)));
+        let children = g.node(CHILDREN).unwrap();
+        assert_eq!(children.rows.len(), MAX_ROWS, "the first few and Show all");
+        assert_eq!(children.folded.len(), 13);
+        assert_eq!(children.attention, Some(Urgency::Blocking));
+        assert!(g.attention().is_empty(), "no second card for the blocked one");
+        assert!(has_edge(&g, AGENT, CHILDREN));
+        assert!(has_edge(&g, AGENT, TASKS));
+        let opened = g.clone().opened(&[CHILDREN.to_string()]);
+        assert_eq!(opened.node(CHILDREN).unwrap().rows.len(), 13);
+    }
+
+    #[test]
+    fn a_failed_run_is_said_on_its_card_and_the_agents_ask_keeps_its_own() {
         let mut i = input(AgentActivity::NeedsInput);
         i.runs = vec![VerificationRun {
             id: "r".into(),
@@ -2972,14 +3190,13 @@ mod tests {
             steps: Vec::new(),
         }];
         let g = assemble(&i);
-        let at = layout(&g);
         let asks = g.attention();
-        assert_eq!(asks.len(), 2);
+        assert_eq!(asks.len(), 1);
         assert_eq!(asks[0].attention, Some(Urgency::Blocking));
-        assert!(
-            at[&asks[0].id].1 > at[&asks[1].id].1,
-            "blocking is lower, so nearer"
-        );
+        let tests = g.node("tests").unwrap();
+        assert_eq!(tests.attention, Some(Urgency::Failing));
+        assert_eq!(tests.rows[0].text, "Verification failed");
+        assert_eq!(g.needing(), 2);
     }
 
     fn registered(
@@ -3042,11 +3259,10 @@ mod tests {
             "wireframe → the agent drawing it"
         );
         assert!(
-            g.attention()
-                .iter()
-                .any(|n| n.title.starts_with("Wireframe to review: Login (rev 2)")),
-            "it needs you"
+            card.rows[0].text.starts_with("Wireframe to review: Login (rev 2)"),
+            "it says it needs you on its own card"
         );
+        assert_eq!(g.needing(), 1);
 
         i.wireframe_records = vec![registered(WireframeStatus::Approved, None)];
         let g = assemble(&i);

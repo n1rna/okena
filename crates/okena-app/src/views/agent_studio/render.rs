@@ -52,6 +52,28 @@ fn kind_color(kind: NodeKind, t: &ThemeColors) -> u32 {
     }
 }
 
+/// Each kind's icon, on its card's header tile and its legend chip.
+pub(crate) fn kind_icon(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Agent | NodeKind::SubAgent | NodeKind::Peer | NodeKind::Worker => {
+            "icons/bot.svg"
+        }
+        NodeKind::Run => "icons/play.svg",
+        NodeKind::Attention => "icons/bell.svg",
+        NodeKind::Project => "icons/folder.svg",
+        NodeKind::Worktree => "icons/git-branch.svg",
+        NodeKind::Task => "icons/kanban.svg",
+        NodeKind::Spec => "icons/book-open.svg",
+        NodeKind::Wireframe => "icons/layout-grid.svg",
+        NodeKind::PullRequest => "icons/git-pull-request.svg",
+        NodeKind::Checks => "icons/check.svg",
+        NodeKind::Loop => "icons/refresh.svg",
+        NodeKind::Tests => "icons/select-all.svg",
+        NodeKind::TestEnv => "icons/server.svg",
+        NodeKind::Resource => "icons/link.svg",
+    }
+}
+
 impl Render for AgentStudio {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -69,6 +91,10 @@ impl Render for AgentStudio {
                 )
                 .into_any_element();
         };
+        if let Some((input, board)) = self.board(cx) {
+            let body = self.render_board(&input, &board, &graph, &t, cx);
+            return self.with_drawer(body, &t, cx);
+        }
         let at = self.origins(&graph, cx);
 
         // The first view: everything fitted, once the canvas knows its size.
@@ -127,16 +153,20 @@ impl Render for AgentStudio {
             .key_context("AgentStudio")
             .track_focus(&self.focus_handle)
             .relative()
-            .size_full()
+            .flex_1()
+            .h_full()
+            .min_w_0()
             .overflow_hidden()
             .bg(rgb(t.bg_primary))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key != "escape" {
                     return;
                 }
                 cx.stop_propagation();
                 if this.lightbox.take().is_some() || this.answer.take().is_some() {
                     cx.notify();
+                } else if this.drawer.is_some() {
+                    this.close_drawer(window, cx);
                 } else {
                     cx.emit(AgentStudioEvent::Close);
                 }
@@ -183,9 +213,9 @@ impl Render for AgentStudio {
                         .top(px(y))
                         .w(px(header.w * view.zoom))
                         .truncate()
-                        .text_size(px(11.0 * view.zoom))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(with_alpha(t.text_muted, 0.8))
+                        .font_family("monospace")
+                        .text_size(px(10.5 * view.zoom))
+                        .text_color(with_alpha(t.text_muted, 0.85))
                         .child(header.text.to_uppercase()),
                 );
             }
@@ -206,11 +236,83 @@ impl Render for AgentStudio {
             layer = layer.child(self.render_card(node, *origin, view, &t, cx));
         }
 
-        layer
-            .child(self.render_toolbar(&graph, view, &t, cx))
+        let canvas = layer
+            .child(self.render_toolbar(&graph, view, self.project.is_none().then_some(false), &t, cx))
             .child(self.render_legend(&full, &graph, &t, cx))
             .children(self.render_answer(&t, cx))
-            .children(self.render_lightbox(&t, cx))
+            .children(self.render_lightbox(&t, cx));
+
+        self.with_drawer(canvas.into_any_element(), &t, cx)
+    }
+}
+
+impl AgentStudio {
+    /// `canvas` (the map or the board) and, while one is open, the drawer
+    /// with an agent's terminal beside it, its left edge dragged to resize.
+    pub(super) fn with_drawer(
+        &mut self,
+        canvas: AnyElement,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(drawer) = self.drawer.clone() else {
+            return h_flex().size_full().child(canvas).into_any_element();
+        };
+        // The canvas and the drawer share the main area; the drawer's left
+        // edge drags to resize it.
+        let canvas_bounds = *self.bounds.borrow();
+        let available = f32::from(canvas_bounds.size.width) + self.drawer_width;
+        if f32::from(canvas_bounds.size.width) > 0.0 {
+            self.drawer_width =
+                crate::views::terminal_drawer::TerminalDrawer::clamp_width(self.drawer_width, available);
+        }
+        let width = self.drawer_width;
+        // The main area's right edge: the canvas, the 5 px edge, the drawer.
+        let right = f32::from(canvas_bounds.origin.x)
+            + f32::from(canvas_bounds.size.width)
+            + 5.0
+            + width;
+        h_flex()
+            .size_full()
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if this.drawer_resizing {
+                    this.drawer_width = right - f32::from(event.position.x);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    if this.drawer_resizing {
+                        this.drawer_resizing = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(canvas)
+            .child(
+                div()
+                    .id("studio-drawer-edge")
+                    .flex_shrink_0()
+                    .w(px(5.0))
+                    .h_full()
+                    .cursor_col_resize()
+                    .bg(if self.drawer_resizing {
+                        rgb(t.border_active)
+                    } else {
+                        rgb(t.bg_primary)
+                    })
+                    .hover(|s| s.bg(rgb(t.border_active)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.drawer_resizing = true;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(div().flex_shrink_0().w(px(width)).h_full().child(drawer))
             .into_any_element()
     }
 }
@@ -285,8 +387,6 @@ impl AgentStudio {
     ) -> AnyElement {
         let z = view.zoom;
         let r = view.rect_to_screen(node_rect(node, origin));
-        let tone = tone_color(node.tone, t);
-        let accent = kind_color(node.kind, t);
         let is_agent = node.kind.is_hero();
         let detail = z >= DETAIL_MIN_ZOOM;
         let pad = CARD_PADDING * z;
@@ -312,10 +412,13 @@ impl AgentStudio {
             self.render_card_detail(node, r.w, view, t, cx)
         };
 
+        // A quiet surface with a hairline border. What needs you takes its
+        // urgency's colour on the border; the agent sits on a faint wash of
+        // the primary colour with a stronger border, so the eye lands there.
         let border = match node.attention {
-            Some(u) => tone_color(u.tone(), t),
-            None if is_agent => t.border_active,
-            None => t.border,
+            Some(u) => with_alpha(tone_color(u.tone(), t), 1.0),
+            None if is_agent => with_alpha(t.button_primary_bg, 0.55),
+            None => with_alpha(t.border, 0.9),
         };
         let id = node.id.clone();
         div()
@@ -325,30 +428,23 @@ impl AgentStudio {
             .top(px(r.y))
             .w(px(r.w))
             .h(px(r.h))
-            .rounded(px((if is_agent { 14.0 } else { 10.0 }) * z))
+            .rounded(px((if is_agent { 14.0 } else { 11.0 }) * z))
             .overflow_hidden()
             .border_1()
-            .when(is_agent || node.attention.is_some(), |d| d.border_2())
-            .border_color(rgb(border))
+            .when(node.attention.is_some(), |d| d.border_2())
+            .border_color(border)
             .bg(rgb(if node.empty {
                 t.bg_primary
             } else {
                 t.bg_secondary
             }))
-            .when(is_agent, |d| d.bg(with_alpha(accent, 0.06)).shadow_lg())
-            .when(node.empty, |d| d.opacity(0.7))
+            .when(is_agent, |d| d.shadow_xl())
+            .when(node.empty, |d| d.opacity(0.6))
             .when(!node.empty && !is_agent, |d| d.shadow_md())
-            .when(node.action.is_some(), |d| d.cursor_pointer())
-            .child(
-                // The state, down the card's edge.
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px((if is_agent { 5.0 } else { 3.0 }) * z))
-                    .bg(rgb(if node.empty { t.border } else { tone })),
-            )
+            .when(node.action.is_some(), |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.border_color(rgb(t.border_active)))
+            })
             .child(body)
             .on_mouse_down(
                 MouseButton::Left,
@@ -384,39 +480,74 @@ impl AgentStudio {
         let is_agent = node.kind.is_hero();
         let pad = CARD_PADDING * z;
 
-        // ── Header: eyebrow and state, title, subtitle ──
+        // ── Header: kind tile, eyebrow and state, title, subtitle ──
+        // The state as a pill with a dot, in monospace like the sidebar's
+        // meta: `working`, `needs input`, `3/5 passed`.
         let status_chip = node.status.clone().map(|status| {
-            div()
+            h_flex()
                 .flex_shrink_0()
-                .max_w(px(150.0 * z))
-                .truncate()
+                .max_w(px(160.0 * z))
+                .items_center()
+                .gap(px(5.0 * z))
                 .px(px(7.0 * z))
-                .py(px(1.0 * z))
-                .rounded(px(8.0 * z))
-                .bg(with_alpha(tone, 0.16))
-                .text_size(text(if is_agent { 12.0 } else { 11.0 }))
-                .text_color(rgb(tone))
-                .child(status)
+                .h(px((if is_agent { 20.0 } else { 18.0 }) * z))
+                .rounded(px(9.0 * z))
+                .bg(with_alpha(tone, 0.13))
+                .border_1()
+                .border_color(with_alpha(tone, 0.28))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(6.0 * z))
+                        .rounded_full()
+                        .bg(rgb(tone)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family("monospace")
+                        .text_size(text(if is_agent { 11.5 } else { 10.5 }))
+                        .text_color(rgb(tone))
+                        .child(status),
+                )
         });
+        let tile = (if is_agent { 22.0 } else { 18.0 }) * z;
         let header = v_flex()
             .h(px(header_height(node) * z))
             .px(px(pad))
             .pt(px(10.0 * z))
-            .gap(px(2.0 * z))
+            .gap(px(3.0 * z))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
-                    .gap(px(6.0 * z))
+                    .gap(px(7.0 * z))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(tile))
+                            .rounded(px(5.0 * z))
+                            .bg(with_alpha(if node.empty { t.border } else { accent }, 0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(kind_icon(node.kind))
+                                    .size(px(tile * 0.62))
+                                    .text_color(rgb(if node.empty { t.text_muted } else { accent })),
+                            ),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(text(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if node.empty { t.text_muted } else { accent }))
-                            .child(node.kind.eyebrow()),
+                            .font_family("monospace")
+                            .text_size(text(10.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(node.kind.eyebrow().to_uppercase()),
                     )
                     .children(status_chip),
             )
@@ -424,8 +555,12 @@ impl AgentStudio {
                 div()
                     .w_full()
                     .truncate()
-                    .text_size(text(if is_agent { 20.0 } else { 14.5 }))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(text(if is_agent { 19.0 } else { 14.0 }))
+                    .font_weight(if is_agent {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(rgb(if node.empty {
                         t.text_muted
                     } else {
@@ -437,7 +572,7 @@ impl AgentStudio {
                 div()
                     .w_full()
                     .truncate()
-                    .text_size(text(if is_agent { 13.0 } else { 11.5 }))
+                    .text_size(text(if is_agent { 12.5 } else { 11.5 }))
                     .text_color(rgb(t.text_muted))
                     .child(s)
             }));
@@ -461,9 +596,9 @@ impl AgentStudio {
                         div()
                             .relative()
                             .flex_1()
-                            .h(px(4.0 * z))
-                            .rounded(px(2.0 * z))
-                            .bg(with_alpha(t.border, 0.8))
+                            .h(px(5.0 * z))
+                            .rounded(px(3.0 * z))
+                            .bg(with_alpha(t.border, 0.6))
                             .child(
                                 div()
                                     .absolute()
@@ -471,15 +606,16 @@ impl AgentStudio {
                                     .top_0()
                                     .h_full()
                                     .w(px((inner - 44.0 * z).max(0.0) * fraction))
-                                    .rounded(px(2.0 * z))
+                                    .rounded(px(3.0 * z))
                                     .bg(rgb(tone)),
                             ),
                     )
                     .child(
                         div()
                             .w(px(38.0 * z))
+                            .font_family("monospace")
                             .text_size(text(10.5))
-                            .text_color(rgb(t.text_muted))
+                            .text_color(rgb(t.text_secondary))
                             .child(format!("{done}/{total}")),
                     ),
             );
@@ -535,21 +671,24 @@ impl AgentStudio {
                     div()
                         .id(SharedString::from(format!("studio-btn-{}-{i}", node.id)))
                         .flex_shrink_0()
-                        .px(px(9.0 * z))
-                        .py(px(3.0 * z))
-                        .rounded(px(5.0 * z))
+                        .h(px(24.0 * z))
+                        .flex()
+                        .items_center()
+                        .px(px(10.0 * z))
+                        .rounded(px(6.0 * z))
                         .when(primary, |d| {
                             d.bg(rgb(t.button_primary_bg))
                                 .text_color(rgb(t.button_primary_fg))
                         })
                         .when(!primary, |d| {
-                            d.bg(rgb(t.bg_primary))
+                            d.bg(with_alpha(t.bg_primary, 0.6))
                                 .border_1()
                                 .border_color(rgb(t.border))
                                 .text_color(rgb(t.text_primary))
-                                .hover(|s| s.bg(rgb(t.bg_hover)))
+                                .hover(|s| s.bg(rgb(t.bg_hover)).border_color(rgb(t.border_active)))
                         })
                         .text_size(text(11.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .child(label.clone())
                         .on_mouse_down(
@@ -598,14 +737,16 @@ impl AgentStudio {
             .rounded(px(4.0 * z))
             .when(row.tall, |d| d.items_start().pt(px(3.0 * z)))
             .when(!row.tall, |d| d.items_center())
-            .when(row.highlight, |d| d.bg(with_alpha(t.term_magenta, 0.14)))
+            .when(row.highlight, |d| d.bg(with_alpha(t.button_primary_bg, 0.14)))
             .child(
                 div()
                     .flex_shrink_0()
-                    .when(row.tall, |d| d.mt(px((line - 6.0) / 2.0 * z)))
-                    .size(px(6.0 * z))
+                    .when(row.tall, |d| d.mt(px((line - 7.0) / 2.0 * z)))
+                    .size(px(7.0 * z))
                     .rounded_full()
-                    .bg(rgb(color)),
+                    .border_1()
+                    .border_color(rgb(color))
+                    .bg(with_alpha(color, 0.35)),
             )
             .child(
                 div()
@@ -630,7 +771,8 @@ impl AgentStudio {
                     .flex_shrink_0()
                     .max_w(px(150.0 * z))
                     .truncate()
-                    .text_size(text(font - 1.5))
+                    .font_family("monospace")
+                    .text_size(text(font - 2.0))
                     .text_color(rgb(t.text_muted))
                     .child(d)
             }))
@@ -675,111 +817,244 @@ impl AgentStudio {
         el.into_any_element()
     }
 
-    /// Back, the session's name, Fit, Auto layout, zoom, what needs you, and
-    /// Close.
-    fn render_toolbar(
+    /// Two floating bars: on the left Back, what the studio is on and how
+    /// its work stands; on the right zoom, Fit, Auto layout, help and Close.
+    /// `board`: `Some(true)` on the board, `Some(false)` on the map of a
+    /// studio that has a board, `None` where there is none (a project's).
+    pub(super) fn render_toolbar(
         &self,
         graph: &StudioGraph,
         view: View,
+        board: Option<bool>,
         t: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = graph
-            .node(AGENT)
-            .map(|n| n.title.clone())
-            .unwrap_or_default();
-        let asks = graph.attention().len();
-        let left = h_flex()
-            .gap(px(6.0))
-            .items_center()
+        use crate::views::canvas_kit::{bar_divider, floating_bar, toolbar_icon};
+        let centre = graph.node(AGENT);
+        let name = centre.map(|n| n.title.clone()).unwrap_or_default();
+        let centre_icon = centre.map(|n| kind_icon(n.kind)).unwrap_or("icons/network.svg");
+        let asks = graph.needing();
+
+        // How the work around the centre stands, by the tones of its cards:
+        // what is failing, waiting, under way and good, each with a count.
+        let count = |tone: Tone| {
+            graph
+                .nodes
+                .iter()
+                .filter(|n| !n.empty && n.kind != NodeKind::Attention && n.tone == tone)
+                .count()
+        };
+        let summary: Vec<AnyElement> = [
+            (Tone::Bad, "failing"),
+            (Tone::Warn, "waiting"),
+            (Tone::Live, "under way"),
+            (Tone::Good, "good"),
+        ]
+        .into_iter()
+        .filter_map(|(tone, label)| {
+            let n = count(tone);
+            (n > 0).then(|| {
+                let color = tone_color(tone, t);
+                h_flex()
+                    .id(SharedString::from(format!("studio-summary-{label}")))
+                    .flex_shrink_0()
+                    .gap(px(5.0))
+                    .px(px(6.0))
+                    .items_center()
+                    .child(div().size(px(7.0)).rounded_full().bg(rgb(color)))
+                    .child(
+                        div()
+                            .font_family("monospace")
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_secondary))
+                            .child(n.to_string()),
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(format!("{n} {label}"))
+                            .build(window, cx)
+                    })
+                    .into_any_element()
+            })
+        })
+        .collect();
+        let has_summary = !summary.is_empty();
+
+        let left = floating_bar(t)
             .when(!self.history.is_empty(), |bar| {
                 bar.child(
-                    toolbar_button("studio-back", "← Back", t, cx)
+                    toolbar_icon("studio-back", "icons/arrow-left.svg", "Back", t)
                         .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                 )
+                .child(bar_divider(t))
             })
             .child(
                 h_flex()
-                    .gap(px(6.0))
+                    .px(px(6.0))
+                    .gap(px(7.0))
                     .items_center()
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(t.bg_secondary))
-                    .border_1()
-                    .border_color(rgb(t.border))
+                    .min_w_0()
                     .child(
-                        svg()
-                            .path("icons/network.svg")
-                            .size(px(13.0))
-                            .text_color(rgb(t.button_primary_bg)),
+                        div()
+                            .flex_shrink_0()
+                            .size(px(20.0))
+                            .rounded(px(5.0))
+                            .bg(with_alpha(t.button_primary_bg, 0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(centre_icon)
+                                    .size(px(12.0))
+                                    .text_color(rgb(t.button_primary_bg)),
+                            ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .font_family("monospace")
+                            .text_size(crate::ui::tokens::ui_text(10.5, cx))
+                            .text_color(rgb(t.text_muted))
+                            .child("STUDIO"),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(320.0))
+                            .truncate()
                             .text_size(ui_text_md(cx))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_primary))
-                            .child(format!("Studio · {name}")),
+                            .child(name),
                     ),
             )
             .when(asks > 0, |bar| {
-                bar.child(
-                    div()
+                bar.child(bar_divider(t)).child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(px(22.0))
                         .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(10.0))
-                        .bg(with_alpha(t.error, 0.18))
-                        .text_size(ui_text_ms(cx))
-                        .text_color(rgb(t.error))
-                        .child(format!(
-                            "{asks} need{} you",
-                            if asks == 1 { "s" } else { "" }
-                        )),
+                        .gap(px(5.0))
+                        .items_center()
+                        .rounded(px(6.0))
+                        .bg(rgb(t.warning))
+                        .child(
+                            svg()
+                                .path("icons/bell.svg")
+                                .size(px(11.0))
+                                .text_color(rgb(t.bg_primary)),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_ms(cx))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.bg_primary))
+                                .child(format!("{asks} need{} you", if asks == 1 { "s" } else { "" })),
+                        ),
                 )
             })
-            .child(
-                toolbar_button("studio-fit", "Fit", t, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
-            )
-            .child(
-                toolbar_button("studio-auto", "Auto layout", t, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.auto_layout(cx))),
-            )
-            .child(muted(format!("{:.0}%", view.zoom * 100.0), t, cx))
-            .children(self.reading.then(|| muted("reading…", t, cx)))
+            .when(has_summary, |bar| bar.child(bar_divider(t)).children(summary))
+            .children(self.reading.then(|| {
+                div()
+                    .px(px(6.0))
+                    .child(okena_views_sidebar::look::state_indicator(
+                        "studio-reading",
+                        okena_core::agent_activity::AgentActivity::Working,
+                        t.text_muted,
+                    ))
+            }))
             .children(self.error.clone().map(|e| {
                 div()
-                    .max_w(px(360.0))
+                    .px(px(6.0))
+                    .max_w(px(300.0))
                     .truncate()
                     .text_size(ui_text_sm(cx))
                     .text_color(rgb(t.warning))
                     .child(e)
             }));
 
+        let on_board = board == Some(true);
+        let mode = |id: &'static str, label: &'static str, to_board: bool, cx: &mut Context<Self>| {
+            let on = board == Some(to_board);
+            toolbar_button(id, label, t, cx)
+                .when(on, |b| b.bg(rgb(t.bg_selection)).text_color(rgb(t.text_primary)))
+                .when(!on, |b| b.text_color(rgb(t.text_secondary)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.board_choice = Some(to_board);
+                    cx.notify();
+                }))
+        };
+        let modes = board.map(|_| {
+            (
+                mode("studio-mode-board", "Board", true, cx),
+                mode("studio-mode-map", "Map", false, cx),
+            )
+        });
+        let zoom_to = |factor: f32| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _window, cx| {
+                let (w, h) = this.size();
+                let view = this.view.unwrap_or_default();
+                this.view = Some(view.zoomed_at(factor, (w / 2.0, h / 2.0)));
+                cx.notify();
+            })
+        };
+        let right = floating_bar(t)
+            .when_some(modes, |bar, (board_button, map_button)| {
+                bar.child(board_button).child(map_button).child(bar_divider(t))
+            })
+            .when(!on_board, |bar| {
+                bar.child(toolbar_icon("studio-zoom-out", "icons/minimize.svg", "Zoom out", t).on_click(zoom_to(1.0 / 1.2)))
+                    .child(
+                        div()
+                            .w(px(44.0))
+                            .flex()
+                            .justify_center()
+                            .font_family("monospace")
+                            .text_size(ui_text_ms(cx))
+                            .text_color(rgb(t.text_secondary))
+                            .child(format!("{:.0}%", view.zoom * 100.0)),
+                    )
+                    .child(toolbar_icon("studio-zoom-in", "icons/plus.svg", "Zoom in", t).on_click(zoom_to(1.2)))
+                    .child(bar_divider(t))
+                    .child(
+                        toolbar_button("studio-fit", "Fit", t, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
+                    )
+                    .child(
+                        toolbar_button("studio-auto", "Auto layout", t, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.auto_layout(cx))),
+                    )
+                    .child(bar_divider(t))
+            })
+            .child(toolbar_icon(
+                "studio-help",
+                "icons/keyboard.svg",
+                "Click an agent to open its terminal beside the map · drag a card to move it · scroll to pan · ⌘/Ctrl-scroll to zoom · Esc closes",
+                t,
+            ))
+            .child({
+                // Back to the view it was opened from (`← Fleet`) says so;
+                // a plain close is the cross.
+                let label = self.close_label(cx);
+                let close = if label == "Close" {
+                    toolbar_icon("studio-close", "icons/close.svg", "Close the studio (Esc)", t)
+                } else {
+                    toolbar_button("studio-close", label, t, cx)
+                };
+                close.on_click(cx.listener(|_, _, _, cx| cx.emit(AgentStudioEvent::Close)))
+            });
+
         h_flex()
             .absolute()
-            .top(px(10.0))
-            .left(px(10.0))
-            .right(px(10.0))
+            .top(px(12.0))
+            .left(px(12.0))
+            .right(px(12.0))
             .justify_between()
-            .items_center()
+            .items_start()
+            .gap(px(8.0))
             // Clicks here are for the toolbar, not a pan of the canvas.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(left)
-            .child(
-                h_flex()
-                    .gap(px(6.0))
-                    .items_center()
-                    .child(muted(
-                        "Drag to move · scroll to pan · ⌘/Ctrl-scroll to zoom · Esc to close",
-                        t,
-                        cx,
-                    ))
-                    .child(
-                        toolbar_button("studio-close", self.close_label(cx), t, cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentStudioEvent::Close))),
-                    ),
-            )
+            .child(left.min_w_0().flex_shrink(1.0))
+            .child(right.flex_shrink_0())
             .into_any_element()
     }
 
@@ -800,11 +1075,28 @@ impl AgentStudio {
             .filter(|n| !n.empty)
             .map(|n| n.kind)
             .chain(self.hidden.iter().copied())
-            .chain(empty.iter().map(|(k, _)| *k))
+            // Kinds with nothing to show only once asked for: listed always,
+            // they wrapped the legend over the cards.
+            .chain(
+                empty
+                    .iter()
+                    .filter(|_| self.show_empty)
+                    .map(|(k, _)| *k),
+            )
             .collect();
         kinds.sort();
         kinds.dedup();
-        let mut legend = h_flex().gap(px(4.0)).flex_wrap().items_center();
+        let mut legend = h_flex()
+            .gap(px(2.0))
+            .max_w_full()
+            .overflow_hidden()
+            .items_center()
+            .p(px(4.0))
+            .rounded(px(10.0))
+            .bg(with_alpha(t.bg_secondary, 0.96))
+            .border_1()
+            .border_color(rgb(t.border))
+            .shadow_lg();
         for kind in kinds {
             let note = empty
                 .iter()
@@ -821,19 +1113,12 @@ impl AgentStudio {
                 .id(SharedString::from(format!("studio-legend-{kind:?}")))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(rgb(t.border))
-                .bg(rgb(if is_empty {
-                    t.bg_primary
-                } else {
-                    t.bg_secondary
-                }))
-                .when(hidden || is_empty, |d| d.opacity(0.5))
-                .child(div().size(px(7.0)).rounded_full().bg(rgb(color)))
+                .gap(px(6.0))
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(7.0))
+                .when(hidden || is_empty, |d| d.opacity(0.45))
+                .child(svg().path(kind_icon(kind)).size(px(12.0)).text_color(rgb(color)))
                 .child(
                     div()
                         .text_size(ui_text_sm(cx))
@@ -862,9 +1147,9 @@ impl AgentStudio {
                 toolbar_button(
                     "studio-empty-toggle",
                     if self.show_empty {
-                        "Hide empty"
+                        "Hide empty".to_string()
                     } else {
-                        "Show empty"
+                        format!("+{} empty", empty.len())
                     },
                     t,
                     cx,
@@ -872,11 +1157,11 @@ impl AgentStudio {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_empty(cx))),
             );
         }
-        div()
+        h_flex()
             .absolute()
-            .bottom(px(10.0))
-            .left(px(10.0))
-            .right(px(10.0))
+            .bottom(px(12.0))
+            .left(px(12.0))
+            .right(px(12.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(legend)
             .into_any_element()
@@ -884,7 +1169,7 @@ impl AgentStudio {
 
     /// The box an answer to the agent is typed in, at the bottom of the
     /// canvas while open.
-    fn render_answer(&self, t: &ThemeColors, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_answer(&self, t: &ThemeColors, cx: &mut Context<Self>) -> Option<AnyElement> {
         let input = self.answer.clone()?;
         let question = collect_question(self, cx);
         Some(

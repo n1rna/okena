@@ -212,17 +212,63 @@ pub fn toolbar_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(8.0))
-        .py(px(3.0))
-        .rounded(px(4.0))
-        .bg(rgb(t.bg_secondary))
-        .border_1()
-        .border_color(rgb(t.border))
+        .flex_shrink_0()
+        .h(px(26.0))
+        .flex()
+        .items_center()
+        .px(px(10.0))
+        .rounded(px(7.0))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(t.bg_hover)))
         .text_size(ui_text_ms(cx))
         .text_color(rgb(t.text_primary))
         .child(label.into())
+}
+
+/// A square icon button on a canvas's toolbar; `tip` says what it does.
+pub fn toolbar_icon(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    tip: impl Into<SharedString>,
+    t: &ThemeColors,
+) -> Stateful<Div> {
+    let tip: SharedString = tip.into();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .size(px(26.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(t.bg_hover)))
+        .child(svg().path(icon).size(px(14.0)).text_color(rgb(t.text_secondary)))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+}
+
+/// A floating bar over a canvas: rounded, raised, its own surface, so the
+/// controls read as one piece and the canvas shows around them.
+pub fn floating_bar(t: &ThemeColors) -> Div {
+    h_flex_bar()
+        .h(px(34.0))
+        .px(px(4.0))
+        .gap(px(2.0))
+        .items_center()
+        .rounded(px(10.0))
+        .bg(crate::theme::with_alpha(t.bg_secondary, 0.96))
+        .border_1()
+        .border_color(rgb(t.border))
+        .shadow_lg()
+}
+
+/// A thin upright line between groups on a floating bar.
+pub fn bar_divider(t: &ThemeColors) -> Div {
+    div().flex_shrink_0().w(px(1.0)).h(px(16.0)).mx(px(4.0)).bg(rgb(t.border))
+}
+
+fn h_flex_bar() -> Div {
+    div().flex().flex_row()
 }
 
 /// Quiet text on a canvas's toolbar.

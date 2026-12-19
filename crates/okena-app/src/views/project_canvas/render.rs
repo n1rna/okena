@@ -352,9 +352,7 @@ impl ProjectCanvas {
     /// Fit, reset, zoom level and hints — and, with two or more cards
     /// selected, the launcher that looks for links between them.
     fn render_toolbar(&self, view: View, t: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
-        let bar = h_flex()
-            .gap(px(6.0))
-            .items_center()
+        let bar = crate::views::canvas_kit::floating_bar(t)
             .child(
                 toolbar_button("canvas-fit", "Fit", t, cx)
                     .on_click(cx.listener(|this, _, _window, cx| this.fit(cx))),
@@ -363,11 +361,20 @@ impl ProjectCanvas {
                 toolbar_button("canvas-auto-layout", "Auto layout", t, cx)
                     .on_click(cx.listener(|this, _, _window, cx| this.auto_layout(cx))),
             )
-            .child(muted(format!("{:.0}%", view.zoom * 100.0), t, cx))
-            .child(muted(
+            .child(crate::views::canvas_kit::bar_divider(t))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .font_family("monospace")
+                    .text_size(crate::ui::tokens::ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child(format!("{:.0}%", view.zoom * 100.0)),
+            )
+            .child(crate::views::canvas_kit::toolbar_icon(
+                "canvas-help",
+                "icons/keyboard.svg",
                 "Drag to move · scroll to pan · ⌘/Ctrl-scroll to zoom · shift-click to select · double-click to open",
                 t,
-                cx,
             ));
 
         let mut panel = v_flex()

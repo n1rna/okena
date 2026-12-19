@@ -33,6 +33,7 @@ pub mod project_hover;
 pub mod project_info;
 pub mod projects_overview;
 pub mod sidebar_controller;
+pub mod terminal_drawer;
 pub mod tips;
 pub mod window;
 pub(crate) mod wireframes;

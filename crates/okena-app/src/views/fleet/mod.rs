@@ -79,9 +79,18 @@ pub struct FleetView {
     /// The answer box, open for one session.
     answering: Option<(String, Entity<SimpleInputState>)>,
     sending: bool,
+    remote_manager: Option<Entity<okena_remote_client::RemoteConnectionManager>>,
+    /// The live terminal of the agent last clicked, beside the canvas.
+    pub(super) drawer: Option<Entity<crate::views::terminal_drawer::TerminalDrawer>>,
+    _drawer_events: Option<Subscription>,
+    pub(super) drawer_width: f32,
+    pub(super) drawer_resizing: bool,
 }
 
 impl FleetView {
+    // A view constructor: each parameter is a separate dependency the
+    // window hands over.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         client: RemoteActionClient,
         workspace: Entity<Workspace>,
@@ -89,6 +98,7 @@ impl FleetView {
         request_broker: Entity<RequestBroker>,
         window_id: WindowId,
         terminals: okena_terminal::TerminalsRegistry,
+        remote_manager: Option<Entity<okena_remote_client::RemoteConnectionManager>>,
         cx: &mut Context<Self>,
     ) -> Self {
         // The sessions are the mirror's: draw again whenever it changes.
@@ -148,7 +158,68 @@ impl FleetView {
             filter,
             answering: None,
             sending: false,
+            remote_manager,
+            drawer: None,
+            _drawer_events: None,
+            drawer_width: crate::views::terminal_drawer::DEFAULT_WIDTH,
+            drawer_resizing: false,
         }
+    }
+
+    /// Show `project_id`'s live terminal beside the canvas. False when it
+    /// has none to show; the caller then leaves for its column.
+    pub(super) fn open_drawer(
+        &mut self,
+        project_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::views::terminal_drawer::{TerminalDrawer, TerminalDrawerEvent};
+        if let Some(drawer) = self.drawer.clone()
+            && drawer.read(cx).project_id() == project_id
+        {
+            drawer.update(cx, |d, cx| d.focus(window, cx));
+            return true;
+        }
+        let ctx = crate::views::agent_session::InfoPanelContext {
+            client: self.client.clone(),
+            request_broker: self.request_broker.clone(),
+            workspace: self.workspace.clone(),
+            focus_manager: self.focus_manager.clone(),
+            window_id: self.window_id,
+            terminals: self.terminals.clone(),
+            remote_manager: self.remote_manager.clone(),
+        };
+        let Some(drawer) = TerminalDrawer::open(project_id, &ctx, true, window, cx) else {
+            return false;
+        };
+        self._drawer_events = Some(cx.subscribe_in(
+            &drawer,
+            window,
+            |this, _, event: &TerminalDrawerEvent, window, cx| match event {
+                TerminalDrawerEvent::Close => this.close_drawer(window, cx),
+                TerminalDrawerEvent::OpenColumn(id) => {
+                    let id = id.clone();
+                    this.close_drawer(window, cx);
+                    this.open_session(&id, cx);
+                }
+                TerminalDrawerEvent::OpenStudio(id) => {
+                    let id = id.clone();
+                    this.close_drawer(window, cx);
+                    this.open_studio(&id, false, cx);
+                }
+            },
+        ));
+        self.drawer = Some(drawer);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn close_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drawer = None;
+        self._drawer_events = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
     }
 
     /// Take the keyboard on the next draw. The window calls this when the
@@ -684,6 +755,10 @@ impl FleetView {
                     self.open_topic(&key, cx);
                 }
             }
+            "escape" if self.drawer.is_some() => {
+                cx.stop_propagation();
+                self.close_drawer(window, cx);
+            }
             "escape" if self.selected.is_some() => {
                 cx.stop_propagation();
                 self.selected = None;
@@ -851,7 +926,7 @@ impl Focusable for FleetView {
 fn into_sight(view: View, rect: canvas_kit::Rect, size: (f32, f32)) -> View {
     const MARGIN: f32 = 24.0;
     // The toolbar floats over the top of the canvas.
-    const TOP: f32 = 52.0;
+    const TOP: f32 = 100.0;
     let on = view.rect_to_screen(rect);
     // Past the far edge: pull it in. Past the near edge (then, or because
     // it is bigger than the screen): push it back, so the near edge wins.
@@ -900,7 +975,7 @@ fn fitted(
         MARGIN - content.x * zoom
     };
     // Below the toolbar that floats over the canvas's top.
-    const TOP: f32 = 52.0;
+    const TOP: f32 = 100.0;
     Some(View {
         x,
         y: TOP - (content.y - okena_core::fleet::LANE_HEADER_H) * zoom,
@@ -982,6 +1057,7 @@ mod tests {
                 b,
                 WindowId::Main,
                 Default::default(),
+                None,
                 cx,
             )
         });
@@ -1168,7 +1244,7 @@ mod tests {
         let below = into_sight(view, card(100.0, 900.0), screen);
         assert_eq!(below.y, 600.0 - 24.0 - 1100.0);
         let above = into_sight(view, card(100.0, 0.0), screen);
-        assert_eq!(above.y, 52.0, "under the toolbar");
+        assert_eq!(above.y, 100.0, "under the toolbar");
         let wide = into_sight(
             view,
             Rect {

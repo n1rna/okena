@@ -58,6 +58,7 @@ pub mod spec_detect;
 pub mod spec_work;
 pub mod specs;
 pub mod store_git;
+pub mod studio_board;
 pub mod studio_worktrees;
 pub mod tasks;
 pub mod test_env;

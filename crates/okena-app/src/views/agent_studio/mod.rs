@@ -20,6 +20,7 @@
 //! it says when it wants to close with [`AgentStudioEvent::Close`].
 //! See `docs/reference/agent-studio.md`.
 
+mod board;
 mod collect;
 pub(crate) use collect::{wireframe_detection, wireframe_records};
 mod render;
@@ -142,6 +143,17 @@ pub struct AgentStudio {
     answer_to: AnswerTo,
     sending: bool,
     focus_handle: FocusHandle,
+    /// The live terminal of the session last clicked, beside the canvas.
+    drawer: Option<Entity<crate::views::terminal_drawer::TerminalDrawer>>,
+    _drawer_events: Option<Subscription>,
+    drawer_width: f32,
+    /// While the drawer's edge is being dragged.
+    drawer_resizing: bool,
+    /// Board or Map, picked by hand; `None` lets the session decide: the
+    /// board for one driving several tickets or agents.
+    board_choice: Option<bool>,
+    /// The board's Done section, opened.
+    done_open: bool,
 }
 
 impl AgentStudio {
@@ -191,6 +203,12 @@ impl AgentStudio {
             answer_to: AnswerTo::Agent,
             sending: false,
             focus_handle: cx.focus_handle(),
+            drawer: None,
+            _drawer_events: None,
+            drawer_width: crate::views::terminal_drawer::DEFAULT_WIDTH,
+            drawer_resizing: false,
+            board_choice: None,
+            done_open: false,
         };
         studio.refresh(cx);
         studio
@@ -284,6 +302,49 @@ impl AgentStudio {
     }
 
     /// Point the studio at another session, keeping the way back.
+    /// Show `project_id`'s terminal in the drawer. False when it has none
+    /// to show (no terminal, or its machine is not connected).
+    fn open_drawer(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::views::terminal_drawer::{TerminalDrawer, TerminalDrawerEvent};
+        if let Some(drawer) = &self.drawer
+            && drawer.read(cx).project_id() == project_id
+        {
+            let drawer = drawer.clone();
+            drawer.update(cx, |d, cx| d.focus(window, cx));
+            return true;
+        }
+        let offer_studio = project_id != self.project_id;
+        let Some(drawer) = TerminalDrawer::open(project_id, &self.ctx, offer_studio, window, cx) else {
+            return false;
+        };
+        self._drawer_events = Some(cx.subscribe_in(
+            &drawer,
+            window,
+            |this, _, event: &TerminalDrawerEvent, window, cx| match event {
+                TerminalDrawerEvent::Close => this.close_drawer(window, cx),
+                TerminalDrawerEvent::OpenColumn(id) => {
+                    let id = id.clone();
+                    this.close_drawer(window, cx);
+                    this.act(StudioAction::FocusProject(id), window, cx);
+                }
+                TerminalDrawerEvent::OpenStudio(id) => {
+                    let id = id.clone();
+                    this.center_on(id, cx);
+                }
+            },
+        ));
+        self.drawer = Some(drawer);
+        cx.notify();
+        true
+    }
+
+    fn close_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drawer = None;
+        self._drawer_events = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     fn center_on(&mut self, project_id: String, cx: &mut Context<Self>) {
         if self.project.is_none() && project_id == self.project_id {
             return;
@@ -668,6 +729,29 @@ impl AgentStudio {
         self.graphs(cx).map(|(_, shown)| shown)
     }
 
+    /// The session's input and its board, while the board is the view: a
+    /// session studio (not a project's), on the board by choice or because
+    /// the session drives several tickets.
+    fn board(&self, cx: &App) -> Option<(okena_core::agent_studio::StudioInput, okena_core::studio_board::Board)> {
+        if self.project.is_some() {
+            return None;
+        }
+        let input = collect::collect(
+            self.ctx.workspace.read(cx),
+            &self.ctx.terminals,
+            &self.project_id,
+            self.facts.as_ref(),
+            &self.tickets,
+        )?;
+        let on = self
+            .board_choice
+            .unwrap_or_else(|| okena_core::studio_board::suits(&input));
+        on.then(|| {
+            let board = okena_core::studio_board::build(&input);
+            (input, board)
+        })
+    }
+
     /// The graph as assembled, for the legend, and as shown: open cards
     /// open, the filters applied.
     fn graphs(&self, cx: &App) -> Option<(StudioGraph, StudioGraph)> {
@@ -740,6 +824,9 @@ impl AgentStudio {
 
     fn act(&mut self, action: StudioAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            // A session opens its terminal in the drawer: the canvas stays.
+            // One with no terminal to show leaves for its column, as before.
+            StudioAction::FocusSession(id) if self.open_drawer(&id, window, cx) => {}
             StudioAction::FocusSession(id) | StudioAction::FocusProject(id) => {
                 crate::views::components::project_nav::focus_project(
                     &self.ctx.workspace,

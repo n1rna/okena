@@ -71,6 +71,7 @@ impl WindowView {
                 terminals: self.terminals.clone(),
                 active_drag: self.active_drag.clone(),
                 window_focus: self.focus_handle.clone(),
+                remote_manager: self.remote_manager.clone(),
             };
             let pane = cx.new(|cx| HarnessPane::new(section, ctx, cx));
             self.harness_panes.push((section, pane));

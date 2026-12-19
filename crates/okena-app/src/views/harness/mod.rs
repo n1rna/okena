@@ -358,10 +358,14 @@ pub struct PaneContext {
     pub active_drag: Rc<RefCell<Option<okena_views_terminal::layout::split_pane::DragState>>>,
     /// The window's root focus handle.
     pub window_focus: FocusHandle,
+    /// The window's daemon connections: a pane that shows a live terminal
+    /// (the Fleet's drawer) reaches its machine through them.
+    pub remote_manager: Option<Entity<okena_remote_client::RemoteConnectionManager>>,
 }
 
 impl HarnessPane {
     pub fn new(section: HarnessSection, ctx: PaneContext, cx: &mut Context<Self>) -> Self {
+        let remote_manager = ctx.remote_manager.clone();
         let (provider, scope) = {
             let settings = crate::settings::settings_entity(cx).read(cx);
             let space = settings.settings.active_space();
@@ -500,6 +504,7 @@ impl HarnessPane {
         match section {
             HarnessSection::Home => pane.show_home(cx),
             HarnessSection::Fleet => {
+                let remote_manager = remote_manager.clone();
                 let (client, workspace, focus_manager, broker, window_id, terminals) = (
                     pane.client.clone(),
                     pane.workspace.clone(),
@@ -516,6 +521,7 @@ impl HarnessPane {
                         broker,
                         window_id,
                         terminals,
+                        remote_manager,
                         cx,
                     )
                 }));

@@ -29,10 +29,58 @@ The studio covers the window's main area (the grid, a harness view or an
 extension page) until closed with **Close** or Esc. The sidebar stays. Closing
 focuses the session the studio was showing; closing a project studio
 leaves you where it was opened. A studio opened from the Fleet reads
-**← Fleet** in place of **Close**, and closing it goes back to the Fleet. Opening a session's terminal or a
-project from a card closes the studio and focuses that one instead.
+**← Fleet** in place of **Close**, and closing it goes back to the Fleet.
+
+Clicking an agent's card (the agent, a sub-agent, a worker, an agent on the
+change) opens its live terminal in a **drawer** on the right of the canvas,
+typeable at once, with the agent's state and last status on its header. Drag
+the drawer's left edge to resize it (up to three quarters of the area). Its
+header has **Studio** (re-centre on that agent; not on the centre's own
+drawer), **Open in its column** (close the studio and focus the session, as a
+click did before) and close; Esc on the canvas closes the drawer first. A
+session with no terminal, or on a machine not connected, still leaves for its
+column. Opening a project from a card closes the studio and focuses it.
+
+The toolbar floats in two bars: on the left Back, the centre's name, a
+**N needs you** badge and how the cards stand (failing, waiting, under way,
+good, by count); on the right zoom out / in, Fit, Auto layout, the controls on
+hover of the keyboard icon, and Close. The legend floats at the bottom, one
+icon chip per kind.
 A card does what clicking it says; it carries no button that repeats its own
 click (no **Open terminal** or **Open PR**), only buttons for other actions.
+
+## Board and Map
+
+A session studio has two views, switched with **Board** | **Map** in the
+toolbar. It opens on the **Board** when the session drives more than a couple
+of tickets or agents (three or more of either,
+`okena_core::studio_board::suits`), else on the **Map**; the switch holds
+for the studio while it is open. A project studio has only the Map.
+
+The **Board** (`okena_core::studio_board`) reads the session's work as rows:
+
+- On top, the session: its state, name, what it works on, agent and model,
+  branch, cost, idle time, its last status, and its question with **Answer**
+  when it asks one. **Terminal** opens it in the drawer. Under that, how many
+  tickets there are and how many need you, are working, open and done.
+- Then one row per ticket, read across: the **ticket** (key, provider state,
+  title; the title opens it), its **agents** (state mark, name, state, last
+  status; a click opens the terminal in the drawer, the network icon its
+  studio), its **pull requests** (number, state, conflicts or behind, review
+  decision, unresolved threads; a click opens the PR) and **CI** (passed of all
+  as a bar, the failing checks by name, for each open PR).
+- What needs you is said on the row it is about, under it: an agent asking or
+  blocked, a PR that conflicts, fails CI or has changes requested.
+- Rows are grouped **Needs you**, **Working**, **Open**, **Done** (the ticket
+  closed and no PR open; folded, **show** opens it), in the tickets' order
+  within a group. Agents and open PRs on no ticket the session lists come last,
+  under **On no ticket**.
+
+An agent goes on the row of the ticket it is on; a PR on the row of the ticket
+its branch, title or recorded task names (the key matched whole: `ENG-12` is in
+`fix/eng-12-form`, not in `fix/eng-123`). A PR seen twice is one.
+
+The **Map** is the canvas the rest of this page describes.
 
 ## The lanes
 
@@ -43,8 +91,8 @@ Cards are placed automatically in lanes around the agent:
 | far left | spec change, wireframes |
 | left | task, project, worktrees |
 | centre | **needs you** (above the agent, most urgent nearest), the **agent**, then sub-agents and the other agents on the change (below) |
-| right | pull requests still in play, **Earlier PRs**, test environments, resources |
-| far right | CI checks, the PR loop, tests |
+| right | pull requests still in play (with their CI), **Earlier PRs**, test environments, resources |
+| far right | the PR loop, tests |
 
 Every lane but the agent's has a small muted header naming the kinds in it.
 
@@ -60,10 +108,10 @@ moves to another session.
 
 Edges: agent → sub-agents (a parent → agent), agent → other agents on the
 change (dashed), agent → task → spec → wireframes → the agent drawing one (agent → spec without a
-task), agent → project → worktrees, agent → PR → CI, PR → loop, PR → tests
+task), agent → project → worktrees, agent → PR, PR → loop, PR → tests
 (agent → … without a PR), agent → Earlier PRs, agent → test environments,
-agent → resources, and from whatever needs you to its card above the agent,
-in its urgency colour.
+agent → resources, and from the agent to what it asks of you above it, in its
+urgency colour.
 
 Edges are bundled per lane (`okena_core::agent_studio::routes`): two or more
 edges from one card into another lane share one trunk from the card to a
@@ -74,23 +122,23 @@ bundled: each keeps its own thicker curve in its urgency colour.
 
 ## The cards
 
-Every card has a kind (the small word over its title), a state chip and a
-coloured edge on its left for the state: blue under way, green good, amber
-waiting on someone, red failed, magenta notable, grey idle.
+Every card has its kind as an icon tile and a small monospaced word over its
+title, and its state as a pill with a dot: blue under way, green good, amber
+waiting on someone, red failed, magenta notable, grey idle. What needs you has
+a border in its urgency's colour; the agent has a primary border and a shadow.
 
 | Card | Shows | Click |
 |---|---|---|
-| Agent | the hero: a wider card with a larger title. Name, what it works on, state chip (`working`, `waiting · 3m`, `needs input`, …), what it is doing in words with how long it has been idle, agent command and model (`--model` from its launch), branch — with `pushed · no PR`, `local only · no PR` or `N not pushed · no PR` when the branch has no PR yet —, uncommitted changes, tokens and cost, its last status message | focuses its terminal; the branch row opens the branch |
-| Sub-agent | sessions it started (`started_by`), the agents on its sub-tickets, and the agent that started it | focuses that session; **Studio** re-centres |
+| Agent | the hero: a wider card with a larger title. Name, what it works on, state chip (`working`, `waiting · 3m`, `needs input`, …), what it is doing in words with how long it has been idle, agent command and model (`--model` from its launch), branch — with `pushed · no PR`, `local only · no PR` or `N not pushed · no PR` when the branch has no PR yet —, uncommitted changes, tokens and cost, its last status message | opens its terminal in the drawer; the branch row opens the branch |
+| Sub-agent | sessions it started (`started_by`), the agents on its sub-tickets, and the agent that started it. More than three started: one **Sub-agents** card, a line each (ticket · name, state), the first seven and **Show all N** | opens its terminal in the drawer; **Studio** re-centres. On the list, a line opens that agent's terminal |
 | Agent on the change | the other open sessions on the same OpenSpec change, with their ticket and group | same |
 | Project | the repository the work is in | focuses the project |
 | Worktrees | **Worktrees (N)**: every checkout the work is in, one dense line each — see [Worktrees](#worktrees) | a line focuses its checkout; the card opens or shuts the list when some are folded, or focuses its only one |
-| Task | each ticket: key, title, provider state, labels | opens the ticket |
+| Task | each ticket: key, title, provider state, labels. More than three: one **Tickets** card, a line each (key and title, state), done of all as a bar, the first seven and **Show all N** | opens the ticket (a line, on the list) |
 | Spec change | title, change id, phase, ticked/total as a bar, each task group with its ticket, ticket state and ticks (this agent's group highlighted), the Verify ticket | a group's row opens its ticket; **Linear project** |
 | Wireframe | each [wireframe](wireframes.md) the session waits on or draws, and the change's `design/` screens no wireframe covers as a draft: the first screen as a thumbnail, a status chip (`draft`, `in review`, `changes requested`, `approved`), the revision, each screen with its files, the open feedback, the tickets it was posted on. **Approve**, **Request changes** (the answer box; a `screen: …` line is a note on that screen), **Open in OpenPencil**, **Add to Linear**. One in review is also a needs-you card. With none: **Wireframe suggested** with its reasons when the work reads as UI, else a faded card, both with **Ask this agent** and **New wireframe agent** (and **Draw on this desktop** for a session on another machine) | opens the screen large: the large view pages through the wireframe's screens and carries Approve, Request changes and Open in OpenPencil (click elsewhere or Esc closes) |
-| Pull request | number and title, state, merge state, review decision, unresolved threads, merge queue, uncommitted changes. Only open and draft PRs, and the PR of the branch the agent is on whatever its state, get this card | opens the PR |
+| Pull request | number and title, state, merge state, review decision, unresolved threads, merge queue, uncommitted changes, and its CI: passed of all as the bar, a line saying how the checks stand, the first three failing checks by name (each opens its run). Only open and draft PRs, and the PR of the branch the agent is on whatever its state, get this card | opens the PR |
 | Earlier PRs | one card for everything else: merged and closed PRs and branches with no PR the agent is no longer on, as `3 merged · 9 closed · 1 branch`. **Show the list** opens it in place into a dense list, one line each — number, title, a state chip — newest first, up to 24; **Hide the list** shuts it. Titled **Other branches** when it holds no PR | the card opens or shuts the list; a line opens its PR or branch |
-| CI | passed/total as a bar, each check, failing first | a check opens its run |
 | Loop | goal, phase, who it waits on, nudges, what it last did | opens its PR |
 | Tests | the newest verification run: verdict or state, finished/total steps, each step's state | a step with a URL opens it; the card focuses the terminal |
 | Test environment | dev server or preview, its checkout and backend, state, every URL | opens the first URL; each URL row opens that URL |
@@ -103,9 +151,10 @@ the current one; a line on the agent card for the current branch with no PR.
 A PR seen twice (two checkouts, or detected and registered) is one card or
 line. CI is shown only for PRs with a card.
 
-A kind with nothing to show is greyed out in the legend, and says on hover
-what would appear. **Show empty** in the legend adds a faded card for each
-saying the same; it is off by default, and the window remembers the choice
+The legend lists the kinds on the canvas, one line, never over the cards
+(Fit leaves room for it and the toolbar). Kinds with nothing to show are left
+out; **+N empty** lists them greyed, each saying on hover what would appear,
+and adds a faded card for each saying the same; it is off by default, and the window remembers the choice
 for the next studio it opens (until the app restarts). Clicking a kind in the
 legend hides or shows its cards. The agent and **Needs you** always show.
 
@@ -148,8 +197,11 @@ worktree edges are not drawn, each line names its ticket instead.
 
 ## Needs you
 
-What needs a person is a red, amber or magenta card above the agent, with a
-breathing ring, and the card it comes from rings too. Most urgent first:
+What the agent itself asks of you is a red, amber or magenta card above it,
+with a breathing ring. Anything else that needs you is said on the card it is
+about, not on a second card: that card gets the urgency's border, and its
+line on top (a sub-agent's or a PR's card already says it). Most urgent
+first:
 
 1. **Blocking** — the agent waits on a permission prompt (the card opens
    its terminal to approve it: okena never answers a prompt for you), asks a question
@@ -163,7 +215,7 @@ breathing ring, and the card it comes from rings too. Most urgent first:
 3. **Your turn** — the agent or another is ready for review; the change is
    ready to test (with its Verify ticket) or to archive.
 
-The toolbar counts them.
+The toolbar counts them all, the cards and the marked cards.
 
 ## Project studio
 

@@ -938,6 +938,7 @@ mod draft_tests {
                 terminals: Default::default(),
                 active_drag: Default::default(),
                 window_focus: cx.focus_handle(),
+                remote_manager: None,
             };
             cx.new(|cx| HarnessPane::new(HarnessSection::Tasks, ctx, cx))
         })

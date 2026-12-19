@@ -243,6 +243,7 @@ pub(super) mod tests {
                 terminals: Default::default(),
                 active_drag: Default::default(),
                 window_focus: window_focus.clone(),
+                remote_manager: None,
             };
             (
                 cx.new(|cx| HarnessPane::new(section, ctx, cx)),
