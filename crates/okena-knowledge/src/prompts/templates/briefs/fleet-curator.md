@@ -73,4 +73,6 @@ Projects on this machine:
 
 {projects}{context}
 
-{>reporting}
+## Never wait
+
+Never stop to wait for the person: no questions, no approvals, no `okena_report_status`, no suggestions. Each sort you decide everything yourself, publish, and end your turn. When something is unclear, take the most sensible reading, note it in the topic summary, and move on. The map's `needs_you` state is how the person is asked, not this session.

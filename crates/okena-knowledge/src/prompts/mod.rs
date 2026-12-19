@@ -349,6 +349,8 @@ mod tests {
         for flow in Flow::all()
             .iter()
             .filter(|f| f.sent_within().is_none() && !f.is_nudge() && !f.is_headless())
+            // The curator never waits for the person, so it is told not to report.
+            .filter(|f| !matches!(f, Flow::FleetCurator))
         {
             let filled: Vars = flow
                 .variables()
