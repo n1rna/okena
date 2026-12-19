@@ -681,6 +681,11 @@ impl DaemonCore {
             _dtach_pool_lease,
             shutdown_requested,
         } = self;
+        // okena's Claude Code skills (`okena`, `setup-okena`) into this
+        // machine's skills folder, so its agents — the orchestrator first, which
+        // offers `/setup-okena` on a machine not set up — have them with nothing
+        // to install. Off the runtime: it is a few small file reads.
+        install_agent_skills();
         let handle = runtime.handle().clone();
         let local = tokio::task::LocalSet::new();
         let shutdown_workspace = reactor.workspace.clone();
@@ -1019,6 +1024,23 @@ fn flush_shutdown_state(
     let saved = save(&data);
     stop_server();
     saved
+}
+
+/// Write okena's skills where Claude Code finds them, logging what changed.
+/// A failure is logged, never fatal: the daemon works without them.
+fn install_agent_skills() {
+    let _ = std::thread::Builder::new()
+        .name("okena-skills".into())
+        .spawn(|| match okena_core::agent_skills::ensure_installed() {
+            Ok(written) => {
+                for (path, done) in written {
+                    if done != okena_core::agent_skills::Written::Unchanged {
+                        log::info!("agent skill {done:?}: {}", path.display());
+                    }
+                }
+            }
+            Err(e) => log::warn!("could not install okena's agent skills: {e}"),
+        });
 }
 
 #[cfg(test)]

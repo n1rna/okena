@@ -2325,8 +2325,29 @@ pub fn get_extended_path() -> String {
         }
     }
 
+    // Last, the folder of okena's own binary when the `okena` CLI is there
+    // (inside the app bundle on macOS, which is on no PATH), so an agent can
+    // run `okena` — the orchestrator's `okena setup status` — wherever it was
+    // installed. Last, so it never shadows another tool.
+    if let Some(dir) = okena_cli_dir()
+        && seen.insert(dir.clone())
+    {
+        result.push(dir);
+    }
+
     log::info!("Extended PATH ({} entries)", result.len());
     result.join(":")
+}
+
+/// The folder of the running binary, when an `okena` CLI sits in it.
+#[cfg(not(windows))]
+fn okena_cli_dir() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    dir.join("okena")
+        .is_file()
+        .then(|| dir.to_str().map(str::to_string))
+        .flatten()
 }
 
 /// Try to find fnm's current Node bin directory.

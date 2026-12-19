@@ -3,10 +3,9 @@ use crate::{api_action, api_get, discover_server, ensure_token};
 use okena_core::api::{ApiProject, StateResponse};
 use okena_remote_server::auth::{generate_pairing_code, pair_code_path};
 
-/// The agent skill, embedded so `skill show`/`install` always match this build.
-const SKILL_MD: &str = include_str!("skill.md");
-/// The setup interview (`/setup-okena`), installed beside it.
-const SETUP_SKILL_MD: &str = include_str!("setup_skill.md");
+/// The skills okena ships, embedded so `skill show`/`install` always match
+/// this build (`okena_core::agent_skills`; the daemon installs them on start).
+use okena_core::agent_skills::{SKILLS, select as select_skills};
 
 /// Prefix of the completion marker `run --wait` appends to detect command end.
 /// Carried in one place so the emit, detect and strip steps can't drift.
@@ -2434,25 +2433,6 @@ fn parse_done_marker(content: &str, tag: &str) -> Option<i32> {
     None
 }
 
-/// The skills this build ships, by the name each is installed and invoked
-/// under. The first is what `skill show` prints when no name is given.
-const SKILLS: &[(&str, &str)] = &[("okena", SKILL_MD), ("setup-okena", SETUP_SKILL_MD)];
-
-/// The skills `name` selects: that one, or all of them without a name.
-fn select_skills(name: Option<&str>) -> Result<Vec<(&'static str, &'static str)>, String> {
-    match name {
-        None => Ok(SKILLS.to_vec()),
-        Some(name) => SKILLS
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|skill| vec![*skill])
-            .ok_or_else(|| {
-                let names: Vec<&str> = SKILLS.iter().map(|(n, _)| *n).collect();
-                format!("No skill named `{name}`. Skills: {}.", names.join(", "))
-            }),
-    }
-}
-
 /// `okena skill show [name]` — print an embedded skill's markdown to stdout
 /// (the CLI reference without a name).
 pub fn cli_skill_show(name: Option<&str>) -> i32 {
@@ -2490,18 +2470,16 @@ pub fn cli_skill_install(name: Option<&str>, _user: bool, project: bool) -> i32 
             }
         }
     };
-    for (name, content) in skills {
-        let dir = root.join(name);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!("Failed to create {}: {e}", dir.display());
+    match okena_core::agent_skills::write(&root, &skills) {
+        Ok(written) => {
+            for (path, _) in written {
+                println!("{}", path.display());
+            }
+        }
+        Err(e) => {
+            eprintln!("Failed to write the skills under {}: {e}", root.display());
             return 1;
         }
-        let path = dir.join("SKILL.md");
-        if let Err(e) = std::fs::write(&path, content) {
-            eprintln!("Failed to write {}: {e}", path.display());
-            return 1;
-        }
-        println!("{}", path.display());
     }
     0
 }

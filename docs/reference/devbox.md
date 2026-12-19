@@ -11,17 +11,18 @@ through an interview.
 
 ## The short way: `/setup-okena`
 
-On the box, or on a laptop that can `ssh` to it:
+Click **Orchestrator** in the sidebar's Agents list. On a machine that is not
+set up yet, the orchestrator says what is missing and offers to run the
+`setup-okena` skill; say yes. Asking it "set okena up" does the same. In any
+other Claude Code session, type `/setup-okena`.
 
-```bash
-okena skill install     # writes ~/.claude/skills/okena and ~/.claude/skills/setup-okena
-claude                  # then type /setup-okena
-```
-
-The skill is shipped inside the `okena` binary
-(`crates/okena-cli/src/setup_skill.md`), so it matches the build that installed
-it. `okena skill install setup-okena` installs only this one, `--project` writes
-it under `./.claude/skills/`, and `okena skill show setup-okena` prints it.
+Nothing to install first: the daemon writes okena's skills, `okena` and
+`setup-okena`, into `~/.claude/skills/` on every start, replacing a copy that
+differs, so they always match the running build. They are shipped inside the
+binaries (`crates/okena-core/src/agent_skills/`). Agent sessions find the
+`okena` CLI on their PATH, also inside the macOS app bundle.
+`okena skill install [name]` writes them by hand (`--project` under
+`./.claude/skills/`), and `okena skill show setup-okena` prints it.
 
 What it does, each step checking first and changing only what is missing:
 

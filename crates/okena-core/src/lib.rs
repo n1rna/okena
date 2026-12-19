@@ -6,6 +6,7 @@ pub mod agent_loop;
 pub mod agent_harness;
 pub mod agent_model;
 pub mod agent_session;
+pub mod agent_skills;
 pub mod agent_status;
 pub mod agent_usage;
 pub mod agents;

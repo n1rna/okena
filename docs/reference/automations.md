@@ -424,6 +424,12 @@ its agent if it was stopped), and a closed one is replaced by a new session.
 It is a session like any other, so it shows on every client and survives a
 restart.
 
+When opened it first runs `okena setup status`. On a machine not set up it
+says what is missing and offers the `setup-okena` skill, which the daemon
+installs on every start ([devbox](devbox.md#the-short-way-setup-okena)); it
+runs that skill too when asked to set okena up, add a repository or connect
+the task tracker.
+
 ```jsonc
 "automations": {
   "orchestrator": {
