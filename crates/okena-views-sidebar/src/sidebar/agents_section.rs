@@ -1046,7 +1046,7 @@ impl Sidebar {
                             .child(self.render_agent_badge(row, kind_color, cx))
                             .children(
                                 (!Self::badge_is_coding_agent(row))
-                                    .then(|| row.agent.as_deref())
+                                    .then_some(row.agent.as_deref())
                                     .flatten()
                                     .map(|agent| {
                                         h_flex()
