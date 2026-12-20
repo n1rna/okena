@@ -30,7 +30,7 @@ struct HeaderIcon {
     /// button ended up.
     capture_bounds: Option<Entity<Sidebar>>,
 }
-use okena_workspace::state::WindowId;
+use okena_workspace::state::{ProjectsView, WindowId};
 
 impl Sidebar {
     /// Whether the main area is showing everything in `list`.
@@ -338,6 +338,30 @@ impl Sidebar {
     }
 
     /// A labelled row in the overflow menu, with a check when it is on.
+    /// The two ways to lay the Projects list out, `cards` the one showing.
+    fn projects_view_toggles(&self, cards: bool, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .child(self.menu_toggle(
+                "projects-view-cards",
+                "Projects with agents",
+                cards,
+                "icons/bot.svg",
+                |this, cx| this.set_projects_view(ProjectsView::Cards, cx),
+                cx,
+            ))
+            .child(self.menu_toggle(
+                "projects-view-tree",
+                "Worktrees and terminals",
+                !cards,
+                "icons/git-branch.svg",
+                |this, cx| this.set_projects_view(ProjectsView::Tree, cx),
+                cx,
+            ))
+            .into_any_element()
+    }
+
     fn menu_toggle(
         &self,
         id: &'static str,
@@ -451,11 +475,21 @@ impl Sidebar {
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.header_menu = None;
                 cx.notify();
-            }))
-            .child(okena_ui::menu::menu_section("Order", &t));
+            }));
 
         match self.list {
+            // Cards: one per project with its agents; the tree's order and
+            // row options do not apply to them.
+            SidebarList::Projects if self.is_cards_view(cx) => {
+                panel = panel
+                    .child(okena_ui::menu::menu_section("View", &t))
+                    .child(self.projects_view_toggles(true, cx));
+            }
             SidebarList::Projects => {
+                panel = panel
+                    .child(okena_ui::menu::menu_section("View", &t))
+                    .child(self.projects_view_toggles(false, cx))
+                    .child(okena_ui::menu::menu_section("Order", &t));
                 let activity = self
                     .workspace
                     .read(cx)
@@ -603,6 +637,7 @@ impl Sidebar {
                 }
             }
             SidebarList::Agents => {
+                panel = panel.child(okena_ui::menu::menu_section("Order", &t));
                 // The Active view orders itself (what needs you first), so the
                 // sort choices below apply only to the grouped view.
                 let active_view = self.agent_list_view(cx).is_active();

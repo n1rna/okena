@@ -41,7 +41,7 @@ impl Sidebar {
     /// the render path already built (`activity_cursor_items`) verbatim — it is
     /// kept 1:1 with the rows on screen.
     pub(super) fn build_cursor_items(&self, cx: &mut Context<Self>) -> Vec<SidebarCursorItem> {
-        if self.is_activity_sort_mode(cx) {
+        if self.is_activity_sort_mode(cx) || self.is_cards_view(cx) {
             return self.activity_cursor_items.clone();
         }
         let agents = self.agent_placement(cx);
@@ -589,6 +589,9 @@ impl Sidebar {
                 self.workspace.update(cx, |ws, cx| {
                     ws.toggle_folder_collapsed(window_id, &folder_id, cx);
                 });
+            }
+            SidebarCursorItem::Project { project_id } if self.is_cards_view(cx) => {
+                self.toggle_project_card(&project_id, cx);
             }
             SidebarCursorItem::Project { project_id } => {
                 // Mirror mouse behavior: toggle worktree collapse for parent projects,

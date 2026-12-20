@@ -62,7 +62,9 @@ fn sidebar(cx: &mut TestAppContext, show_agents: bool) -> gpui::Entity<Sidebar> 
     sidebar_over(cx, workspace_data(show_agents))
 }
 
-fn sidebar_over(cx: &mut TestAppContext, data: WorkspaceData) -> gpui::Entity<Sidebar> {
+fn sidebar_over(cx: &mut TestAppContext, mut data: WorkspaceData) -> gpui::Entity<Sidebar> {
+    // These cover the tree, not the default project cards.
+    data.main_window.projects_view = okena_workspace::state::ProjectsView::Tree;
     cx.update(|cx| {
         let workspace = cx.new(|_| Workspace::new(data));
         let focus = cx.new(|_| FocusManager::new());

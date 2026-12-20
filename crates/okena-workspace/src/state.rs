@@ -31,7 +31,7 @@ pub use okena_state::agent_tree;
 pub use okena_state::{
     AgentListView, AgentRole, AgentSortMode, CanvasPoint, CanvasViewport, DropZone, FocusedTerminalState,
     FolderData, HookTerminalEntry, HookTerminalStatus, NameSource, PendingWorktreeClose, ProjectData,
-    ProjectLayoutMode, SidebarTreeState, WindowBounds, WindowId, WindowState, WorkspaceData,
+    ProjectLayoutMode, ProjectsView, SidebarTreeState, WindowBounds, WindowId, WindowState, WorkspaceData,
     WorktreeMetadata, now_unix_seconds,
 };
 
@@ -2054,6 +2054,27 @@ impl Workspace {
         cx: &mut impl WorkspaceCx,
     ) {
         if self.data.set_agent_list_view(window_id, view).is_some() {
+            self.notify_data(cx);
+        }
+    }
+
+    /// How a window's sidebar lays out its Projects list.
+    pub fn projects_view(&self, window_id: WindowId) -> ProjectsView {
+        self.data
+            .window(window_id)
+            .map(|w| w.projects_view)
+            .unwrap_or_default()
+    }
+
+    /// Set how a window's sidebar lays out its Projects list: project cards
+    /// or the full tree. Per-window view state, persisted via `notify_data`.
+    pub fn set_projects_view(
+        &mut self,
+        window_id: WindowId,
+        view: ProjectsView,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.data.set_projects_view(window_id, view).is_some() {
             self.notify_data(cx);
         }
     }

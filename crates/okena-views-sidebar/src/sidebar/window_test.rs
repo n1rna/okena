@@ -73,9 +73,11 @@ fn bind_sidebar_keys(cx: &mut TestAppContext) {
 /// Draw the sidebar over `data`, showing `list`.
 fn draw(
     cx: &mut TestAppContext,
-    data: WorkspaceData,
+    mut data: WorkspaceData,
     list: SidebarList,
 ) -> (Entity<Sidebar>, Actions, &mut VisualTestContext) {
+    // These cover the tree, not the default project cards.
+    data.main_window.projects_view = okena_workspace::state::ProjectsView::Tree;
     cx.update(|cx| cx.set_global(GlobalThemeProvider(|_| DARK_THEME)));
     bind_sidebar_keys(cx);
     let actions: Actions = Rc::default();

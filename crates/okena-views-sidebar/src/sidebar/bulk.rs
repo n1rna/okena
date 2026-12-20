@@ -131,7 +131,7 @@ impl Sidebar {
                 }
             }
         });
-        if !self.is_activity_sort_mode(cx) {
+        if !self.is_activity_sort_mode(cx) && !self.is_cards_view(cx) {
             let items = self.build_cursor_items(cx);
             self.restore_bulk_cursor(&items);
         }
@@ -177,6 +177,7 @@ mod tests {
             }
             project.layout = Some(layout);
         }
+        data.main_window.projects_view = okena_workspace::state::ProjectsView::Tree;
         data.main_window
             .folder_collapsed
             .insert("folder".into(), true);

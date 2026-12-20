@@ -15,7 +15,9 @@
 //! not prescriptive of where they live.
 
 use crate::window_id::WindowId;
-use crate::window_state::{AgentListView, AgentSortMode, ProjectSortMode, WindowBounds, WindowState};
+use crate::window_state::{
+    AgentListView, AgentSortMode, ProjectSortMode, ProjectsView, WindowBounds, WindowState,
+};
 use crate::workspace_data::WorkspaceData;
 
 impl WorkspaceData {
@@ -483,6 +485,17 @@ impl WorkspaceData {
             return None;
         }
         w.agent_list_view = view;
+        Some(())
+    }
+
+    /// Set how the targeted window lays out its Projects list. `None` for an
+    /// unknown extra, or when it already showed that view.
+    pub fn set_projects_view(&mut self, id: WindowId, view: ProjectsView) -> Option<()> {
+        let w = self.window_mut(id)?;
+        if w.projects_view == view {
+            return None;
+        }
+        w.projects_view = view;
         Some(())
     }
 

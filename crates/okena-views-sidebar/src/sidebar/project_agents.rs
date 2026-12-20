@@ -28,7 +28,7 @@ pub(super) enum ProjectAgentRow {
 #[derive(Default)]
 pub(super) struct ProjectAgents {
     pub(super) placement: SessionPlacement,
-    rows: HashMap<String, ProjectAgentRow>,
+    pub(super) rows: HashMap<String, ProjectAgentRow>,
 }
 
 impl Sidebar {

@@ -30,7 +30,7 @@ pub use toast::{Toast, ToastAction, ToastActionStyle, ToastLevel};
 pub use transient::{DropZone, FocusedTerminalState, PendingWorktreeClose};
 pub use window_id::WindowId;
 pub use window_state::{
-    AgentListView, AgentSortMode, CanvasPoint, CanvasViewport, ProjectLayoutMode, ProjectSortMode,
+    AgentListView, AgentSortMode, CanvasPoint, CanvasViewport, ProjectLayoutMode, ProjectSortMode, ProjectsView,
     SidebarTreeState, WindowBounds, WindowState,
 };
 pub use workspace_data::{

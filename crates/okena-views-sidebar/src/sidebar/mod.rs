@@ -18,6 +18,7 @@ mod harness_nav;
 mod list_header;
 pub mod look;
 mod project_agents;
+mod project_cards;
 mod renames;
 mod render;
 pub(crate) mod section_header;
@@ -32,6 +33,8 @@ mod cursor_order_test;
 mod from_project_test;
 #[cfg(test)]
 mod project_agents_test;
+#[cfg(test)]
+mod project_cards_test;
 #[cfg(test)]
 mod window_test;
 

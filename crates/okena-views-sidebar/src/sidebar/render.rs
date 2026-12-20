@@ -799,6 +799,12 @@ impl Render for Sidebar {
             );
         }
 
+        // Project cards: their own rows and cursor list, whatever the sort.
+        if self.is_cards_view(cx) {
+            let cards = self.build_project_cards(cx);
+            return self.render_sidebar_container(cards, cx);
+        }
+
         // Activity-sorted view is a separate, self-contained build path that
         // ignores project_order and folders. Branch early so the manual path
         // below stays untouched.

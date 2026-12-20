@@ -95,6 +95,25 @@ impl AgentListView {
     }
 }
 
+/// How the sidebar's Projects list is laid out in one window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectsView {
+    /// One card per project, with the machine it is on and its top-level
+    /// agents under it; sub-agents and worktrees are left to the Agents list
+    /// and the tree. Default.
+    #[default]
+    Cards,
+    /// The full tree: repos, their worktrees, terminals, services and hooks.
+    Tree,
+}
+
+impl ProjectsView {
+    pub fn is_tree(self) -> bool {
+        matches!(self, ProjectsView::Tree)
+    }
+}
+
 impl ProjectSortMode {
     /// Return the other mode.
     pub fn toggled(self) -> Self {
@@ -132,6 +151,10 @@ pub struct SidebarTreeState {
     /// by the id of the session at the top of the group.
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     pub collapsed_agent_groups: HashSet<String>,
+    /// Project cards folded to their heading in the Projects list's cards
+    /// view, by project id.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub collapsed_project_cards: HashSet<String>,
 }
 
 impl SidebarTreeState {
@@ -140,6 +163,7 @@ impl SidebarTreeState {
             && self.collapsed_worktrees.is_empty()
             && self.collapsed_terminals.is_empty()
             && self.collapsed_agent_groups.is_empty()
+            && self.collapsed_project_cards.is_empty()
     }
 
     pub fn set_project_expanded(&mut self, project_id: &str, expanded: bool) -> bool {
@@ -156,12 +180,13 @@ impl SidebarTreeState {
         project_changed || terminals_changed
     }
 
-    fn project_sets_mut(&mut self) -> [&mut HashSet<String>; 4] {
+    fn project_sets_mut(&mut self) -> [&mut HashSet<String>; 5] {
         [
             &mut self.expanded_projects,
             &mut self.collapsed_worktrees,
             &mut self.collapsed_terminals,
             &mut self.collapsed_agent_groups,
+            &mut self.collapsed_project_cards,
         ]
     }
 
@@ -381,6 +406,10 @@ pub struct WindowState {
     /// project, or the flat Active view.
     #[serde(default, skip_serializing_if = "is_default_agent_list_view")]
     pub agent_list_view: AgentListView,
+    /// How the sidebar's Projects list is laid out in this window: project
+    /// cards with their agents, or the full tree.
+    #[serde(default, skip_serializing_if = "is_default_projects_view")]
+    pub projects_view: ProjectsView,
     /// Worktrees hidden on a studio's compact worktrees card, by the studio's
     /// centre (a session's project id, or `project:<provider>:<group>`), as
     /// project ids. Presentation only: hiding one removes nothing.
@@ -390,6 +419,10 @@ pub struct WindowState {
 
 fn is_default_agent_list_view(view: &AgentListView) -> bool {
     *view == AgentListView::default()
+}
+
+fn is_default_projects_view(view: &ProjectsView) -> bool {
+    *view == ProjectsView::default()
 }
 
 fn default_true() -> bool {
@@ -463,6 +496,7 @@ impl Default for WindowState {
             canvas_viewport: None,
             harness_section: None,
             agent_list_view: AgentListView::default(),
+            projects_view: ProjectsView::default(),
             studio_hidden_worktrees: HashMap::new(),
         }
     }
@@ -628,6 +662,7 @@ mod tests {
                 collapsed_worktrees: HashSet::from(["parent".into()]),
                 collapsed_terminals: HashSet::from(["checkout".into()]),
                 collapsed_agent_groups: HashSet::from(["session".into()]),
+                collapsed_project_cards: HashSet::from(["repo".into()]),
             },
             os_bounds: Some(WindowBounds {
                 origin_x: 100.0,
@@ -640,6 +675,7 @@ mod tests {
             canvas_viewport: None,
             harness_section: None,
             agent_list_view: AgentListView::Active,
+            projects_view: ProjectsView::Tree,
             studio_hidden_worktrees: HashMap::from([("s1".into(), vec!["w1".into()])]),
         };
 
@@ -659,6 +695,8 @@ mod tests {
         assert_eq!(reloaded.projects_show_info, original.projects_show_info);
         assert_eq!(reloaded.projects_show_agents, original.projects_show_agents);
         assert_eq!(reloaded.agent_list_view, AgentListView::Active);
+        assert_eq!(reloaded.projects_view, ProjectsView::Tree);
+        assert_eq!(reloaded.sidebar_tree, original.sidebar_tree);
         assert_eq!(
             reloaded.show_attention_section,
             original.show_attention_section

@@ -107,7 +107,9 @@ fn new_sidebar(parent_status: Option<&str>, cx: &mut TestAppContext) -> Entity<S
     sidebar_over(family(parent_status), cx)
 }
 
-fn sidebar_over(data: WorkspaceData, cx: &mut TestAppContext) -> Entity<Sidebar> {
+fn sidebar_over(mut data: WorkspaceData, cx: &mut TestAppContext) -> Entity<Sidebar> {
+    // These cover the tree, not the default project cards.
+    data.main_window.projects_view = okena_workspace::state::ProjectsView::Tree;
     cx.update(|cx| {
         let workspace = cx.new(|_| Workspace::new(data));
         let focus_manager = cx.new(|_| FocusManager::new());

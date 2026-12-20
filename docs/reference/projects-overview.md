@@ -118,3 +118,24 @@ apply to a focused project and the Agents overview, not here. The overview's
 The page has no search or filter bar: with one card per repository there are
 few enough to read whole, and the quick switcher (`Cmd+P` / `Ctrl+P`) finds a
 project by name.
+
+## The sidebar's Projects list
+
+The sidebar's Projects tab is cards too, by default, and narrower: one card
+per top-level project with the machine it is on (**local**, or the remote
+machine's name) and the top-level agents working in it, one line each. This
+machine's projects come first in the sidebar's order, then each remote
+machine's, by name. An agent goes on the card of the repository it is most
+about, as the Agents list groups it, so an agent in a worktree is on its
+repository's card. Sub-agents are left to the Agents list. Agents tied to no
+project on a card share an **Other agents** card at the bottom.
+
+Clicking a card's heading focuses the project; its chevron (or Space on the
+keyboard) folds the card to its heading, which then shows how many agents it
+hides and whether any wants you. Folded cards are remembered per window
+(`sidebar_tree.collapsed_project_cards`).
+
+The overflow menu's **View** section switches the tab back to **Worktrees and
+terminals**, the full tree of repositories, worktrees, terminals, services and
+hooks, with its own order and options (`WindowState.projects_view`, per
+window). Code: `crates/okena-views-sidebar/src/sidebar/project_cards.rs`.
