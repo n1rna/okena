@@ -150,7 +150,7 @@ impl AboutModal {
                 if follows_daemon
                     && let Some(info) = &info
                     // Twice a second while something is moving, else every 2s.
-                    && (update_in_progress(&info.status()) || tick % 4 == 0)
+                    && (update_in_progress(&info.status()) || tick.is_multiple_of(4))
                     && let Ok(snapshot) = crate::blocking::unblock(
                         okena_ext_updater::daemon_client::fetch_status,
                     )
