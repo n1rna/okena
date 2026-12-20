@@ -22,8 +22,10 @@ pub fn remember_launch_path() -> Result<PathBuf> {
 
 /// Extract the archive and replace the current binary.
 pub fn install_update(archive_path: &Path) -> Result<PathBuf> {
-    let current_exe = remember_launch_path()?;
+    install_update_at(remember_launch_path()?, archive_path)
+}
 
+fn install_update_at(current_exe: PathBuf, archive_path: &Path) -> Result<PathBuf> {
     let extract_dir = archive_path
         .parent()
         .context("archive has no parent dir")?
@@ -33,6 +35,18 @@ pub fn install_update(archive_path: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&extract_dir).context("failed to create extraction dir")?;
 
     extract_archive(archive_path, &extract_dir)?;
+
+    // A signed macOS binary only runs inside the bundle it was signed with:
+    // its signature covers the bundle's Info.plist, version included. So an
+    // app is replaced whole, never binary by binary.
+    if let Some(app) = app_bundle_of(&current_exe)
+        && let Some(new_app) = find_app_bundle(&extract_dir)
+    {
+        install_bundle(&app, &new_app, &current_exe)?;
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        let _ = std::fs::remove_file(archive_path);
+        return Ok(current_exe);
+    }
 
     install_sibling_if_present(&current_exe, &extract_dir, main_binary_name())?;
     install_sibling_if_present(&current_exe, &extract_dir, daemon_binary_name())?;
@@ -125,6 +139,15 @@ pub fn cleanup_old_binary() {
         return;
     }
     if let Ok(exe) = exe {
+        if let Some(app) = app_bundle_of(&exe) {
+            let old_app = old_bundle_path(&app);
+            if old_app.exists() {
+                match std::fs::remove_dir_all(&old_app) {
+                    Ok(()) => log::info!("Cleaned up old app: {:?}", old_app),
+                    Err(e) => log::warn!("Failed to clean up old app {:?}: {}", old_app, e),
+                }
+            }
+        }
         let old_path = old_binary_path(&exe);
         if old_path.exists() {
             match std::fs::remove_file(&old_path) {
@@ -229,6 +252,129 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
         std::thread::sleep(Duration::from_millis(500));
     }
     std::fs::rename(from, to)
+}
+
+/// The `.app` bundle `exe` runs from, if it runs from one:
+/// `/Applications/Okena.app` for `/Applications/Okena.app/Contents/MacOS/okena`.
+pub fn app_bundle_of(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && app.extension()? == "app")
+        .then(|| app.to_path_buf())
+}
+
+/// Where an update keeps the bundle it replaced: `Okena.app.old` beside it.
+/// Not an `.app`, so it is not offered as a second Okena, yet its binaries
+/// still run there (their own Info.plist is next to them).
+fn old_bundle_path(app: &Path) -> PathBuf {
+    app.with_extension("app.old")
+}
+
+/// The executable an update replaced, which a revert hands off to: inside
+/// the kept bundle when the update replaced the app, else `okena.old`.
+pub fn previous_executable(exe: &Path) -> PathBuf {
+    if let Some(app) = app_bundle_of(exe)
+        && let Ok(inside) = exe.strip_prefix(&app)
+    {
+        let old_app = old_bundle_path(&app);
+        if old_app.is_dir() {
+            return old_app.join(inside);
+        }
+    }
+    old_binary_path(exe)
+}
+
+/// The first `.app` directory in the extracted archive (it or one level in).
+fn find_app_bundle(dir: &Path) -> Option<PathBuf> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    entries
+        .iter()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .cloned()
+        .or_else(|| entries.iter().find_map(|p| find_app_bundle_shallow(p)))
+}
+
+fn find_app_bundle_shallow(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir() && p.extension().is_some_and(|e| e == "app"))
+}
+
+/// Put `new_app` in place of `app`, keeping the old one at
+/// [`old_bundle_path`], and check the binaries in it. On any failure the old
+/// app is put back whole, so the install never ends half-updated.
+fn install_bundle(app: &Path, new_app: &Path, exe: &Path) -> Result<()> {
+    let old_app = old_bundle_path(app);
+    if old_app.exists() {
+        std::fs::remove_dir_all(&old_app)
+            .with_context(|| format!("failed to remove {}", old_app.display()))?;
+    }
+    std::fs::rename(app, &old_app)
+        .with_context(|| format!("failed to move {} aside", app.display()))?;
+    if let Err(error) = move_dir(new_app, app) {
+        let _ = std::fs::remove_dir_all(app);
+        return match std::fs::rename(&old_app, app) {
+            Ok(()) => Err(error.context("failed to put the new app in place; kept the previous one")),
+            Err(rollback) => Err(error.context(format!(
+                "failed to put the new app in place, and restoring {} failed: {rollback}",
+                app.display()
+            ))),
+        };
+    }
+
+    let daemon = exe.with_file_name(daemon_binary_name());
+    let mut check = run_version_probe(exe, VALIDATION_TIMEOUT);
+    if check.is_ok() && daemon != exe && daemon.exists() {
+        check = run_version_probe(&daemon, VALIDATION_TIMEOUT);
+    }
+    if let Err(error) = check {
+        log::error!("App validation failed, rolling back: {error:#}");
+        let _ = std::fs::remove_dir_all(app);
+        return match std::fs::rename(&old_app, app) {
+            Ok(()) => Err(error.context(format!(
+                "validation of {} failed; restored the previous app",
+                app.display()
+            ))),
+            Err(rollback) => Err(error.context(format!(
+                "validation of {} failed and restoring the previous app failed: {rollback}",
+                app.display()
+            ))),
+        };
+    }
+    log::info!("Replaced app at {:?}", app);
+    Ok(())
+}
+
+/// Move a directory: a rename, or a copy that keeps signatures and extended
+/// attributes when the two are on different volumes.
+fn move_dir(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let (program, args): (&str, Vec<String>) = if cfg!(target_os = "macos") {
+        ("ditto", vec![from.display().to_string(), to.display().to_string()])
+    } else {
+        ("cp", vec!["-a".into(), from.display().to_string(), to.display().to_string()])
+    };
+    let status = crate::process::command(program)
+        .args(&args)
+        .status()
+        .with_context(|| format!("failed to run {program}"))?;
+    if !status.success() {
+        anyhow::bail!("{program} failed with status {status}");
+    }
+    let _ = std::fs::remove_dir_all(from);
+    Ok(())
 }
 
 fn old_binary_path(binary: &Path) -> PathBuf {
@@ -458,6 +604,130 @@ mod tests {
         restore_previous_binary(&binary).expect("restore");
         assert_rolled_back(&binary, &old);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An `X.app` with `okena` and `okena-daemon` scripts that print
+    /// `version` and exit with `code`.
+    fn bundle(root: &Path, name: &str, version: &str, code: i32) -> PathBuf {
+        let app = root.join(name);
+        let macos = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).expect("create bundle");
+        std::fs::write(app.join("Contents/Info.plist"), version).expect("write plist");
+        for bin in ["okena", "okena-daemon"] {
+            let path = macos.join(bin);
+            std::fs::write(&path, script(&format!("echo {version}; exit {code}")))
+                .expect("write binary");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("set mode");
+        }
+        app
+    }
+
+    fn plist(app: &Path) -> String {
+        std::fs::read_to_string(app.join("Contents/Info.plist")).expect("read plist")
+    }
+
+    #[test]
+    fn the_bundle_is_found_from_its_executable() {
+        let exe = Path::new("/Applications/Okena.app/Contents/MacOS/okena");
+        assert_eq!(app_bundle_of(exe), Some(PathBuf::from("/Applications/Okena.app")));
+        assert_eq!(app_bundle_of(Path::new("/usr/local/bin/okena")), None);
+        assert_eq!(app_bundle_of(Path::new("/x/Okena/Contents/MacOS/okena")), None);
+        assert_eq!(
+            old_bundle_path(Path::new("/Applications/Okena.app")),
+            PathBuf::from("/Applications/Okena.app.old")
+        );
+    }
+
+    #[test]
+    fn an_app_is_replaced_whole_and_the_previous_one_kept() {
+        let dir = temp_dir("bundle-ok");
+        let app = bundle(&dir.join("apps"), "Okena.app", "0.24.0", 0);
+        let new_app = bundle(&dir.join("extracted"), "Okena.app", "0.25.0", 0);
+        let exe = app.join("Contents/MacOS/okena");
+        assert_eq!(find_app_bundle(&dir.join("extracted")), Some(new_app.clone()));
+
+        install_bundle(&app, &new_app, &exe).expect("install");
+        assert_eq!(plist(&app), "0.25.0", "Info.plist came with the binaries");
+        let old_app = old_bundle_path(&app);
+        assert_eq!(plist(&old_app), "0.24.0");
+        assert_eq!(
+            previous_executable(&exe),
+            old_app.join("Contents/MacOS/okena"),
+            "a revert hands off to the binary in the kept app"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_app_that_fails_validation_is_rolled_back_whole() {
+        for failing in ["okena", "okena-daemon"] {
+            let dir = temp_dir("bundle-bad");
+            let app = bundle(&dir.join("apps"), "Okena.app", "0.24.0", 0);
+            let new_app = bundle(&dir.join("extracted"), "Okena.app", "0.25.0", 0);
+            // As macOS does to a signed binary in a bundle it was not signed with.
+            std::fs::write(
+                new_app.join("Contents/MacOS").join(failing),
+                script("kill -9 $$"),
+            )
+            .expect("write failing binary");
+            let exe = app.join("Contents/MacOS/okena");
+
+            let error = install_bundle(&app, &new_app, &exe).expect_err("must fail");
+            assert!(format!("{error:#}").contains("restored the previous app"), "{error:#}");
+            assert_eq!(plist(&app), "0.24.0");
+            let daemon = std::fs::read_to_string(app.join("Contents/MacOS/okena-daemon"))
+                .expect("daemon kept");
+            assert!(daemon.contains("0.24.0"), "no half-updated app: {failing}");
+            assert!(!old_bundle_path(&app).exists());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The real thing on macOS, opt in: `OKENA_TEST_APP` (an installed,
+    /// signed `Okena.app`, copied, never touched) and `OKENA_TEST_ZIP` (a
+    /// newer release's `okena-macos-arm64.zip`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs a signed Okena.app and a release zip"]
+    fn a_signed_app_updates_from_a_release_zip() {
+        let app = PathBuf::from(std::env::var("OKENA_TEST_APP").expect("OKENA_TEST_APP"));
+        let zip = PathBuf::from(std::env::var("OKENA_TEST_ZIP").expect("OKENA_TEST_ZIP"));
+        let dir = temp_dir("signed");
+        let installed = dir.join("apps/Okena.app");
+        std::fs::create_dir_all(dir.join("apps")).expect("apps dir");
+        let status = std::process::Command::new("ditto")
+            .args([&app, &installed])
+            .status()
+            .expect("ditto");
+        assert!(status.success());
+        let archive = dir.join("download/okena-macos-arm64.zip");
+        std::fs::create_dir_all(archive.parent().expect("parent")).expect("download dir");
+        std::fs::copy(&zip, &archive).expect("copy zip");
+
+        let exe = installed.join("Contents/MacOS/okena");
+        install_update_at(exe.clone(), &archive).expect("install");
+        let version = std::process::Command::new(&exe)
+            .arg("--version")
+            .output()
+            .expect("run updated okena");
+        assert!(version.status.success(), "the updated okena runs");
+        eprintln!("{}", String::from_utf8_lossy(&version.stdout).trim());
+        let previous = std::process::Command::new(previous_executable(&exe))
+            .arg("--version")
+            .output()
+            .expect("run kept okena");
+        assert!(previous.status.success(), "the kept okena still runs, for a revert");
+        eprintln!("previous: {}", String::from_utf8_lossy(&previous.stdout).trim());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn without_a_kept_app_the_previous_executable_is_okena_old() {
+        let exe = Path::new("/Applications/Missing.app/Contents/MacOS/okena");
+        assert_eq!(previous_executable(exe), exe.with_extension("old"));
+        let plain = Path::new("/usr/local/bin/okena");
+        assert_eq!(previous_executable(plain), PathBuf::from("/usr/local/bin/okena.old"));
     }
 
     #[cfg(feature = "gpui-ui")]

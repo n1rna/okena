@@ -750,7 +750,7 @@ pub fn spawn_replacement_daemon() -> std::io::Result<u32> {
     let my_pid = std::process::id();
     let paths = okena_core::profiles::try_current();
     if paths.is_some_and(|paths| paths.pending_config_restore().is_file()) {
-        let old_exe = old_binary_path(&exe);
+        let old_exe = okena_ext_updater::installer::previous_executable(&exe);
         if old_exe.is_file() {
             return okena_core::process::spawn_detached(
                 std::process::Command::new(old_exe)
@@ -778,10 +778,6 @@ pub fn spawn_replacement_daemon() -> std::io::Result<u32> {
             .arg(AWAIT_PID_FLAG)
             .arg(my_pid.to_string()),
     )
-}
-
-fn old_binary_path(exe: &Path) -> PathBuf {
-    exe.with_extension(if cfg!(windows) { "exe.old" } else { "old" })
 }
 
 /// Complete a deferred config restore, then launch the downgraded daemon.
