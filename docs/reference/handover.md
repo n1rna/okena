@@ -41,7 +41,7 @@ When that succeeds, the session here is **closed**. Its worktree and branch stay
 - **Claude Code only**, and only sessions okena named a conversation for (`--session-id`, every session started since conversations were named). The agent has to have answered at least once, so its transcript exists.
 - The session's directory must be inside a git checkout with an `origin` that both machines can push to and fetch from.
 - One repository per session. A session that spans several worktrees is not supported yet.
-- It goes one way: from the machine whose desktop you click on, to a remote connection. To bring a session back, the other machine would need a connection to this one.
+- It goes from the machine whose desktop you click on, to a remote connection. To bring a session back, the other machine needs a connection to this one: a machine shared through it gets one by itself ([calling back](remote.md#calling-back)).
 
 ## Code
 

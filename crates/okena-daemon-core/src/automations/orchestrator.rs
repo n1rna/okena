@@ -758,7 +758,13 @@ impl Engine {
     /// Whether `name` refers to this machine itself.
     fn is_local_machine(&self, name: &str) -> bool {
         let name = name.trim();
-        name.eq_ignore_ascii_case("local") || name.eq_ignore_ascii_case(&self.host())
+        let host = self.host();
+        name.eq_ignore_ascii_case("local")
+            || name.eq_ignore_ascii_case(&host)
+            // The short names other machines know this one by: claims use
+            // `my-macbook`, a hub calling back the name it linked with.
+            || name.eq_ignore_ascii_case(host.split('.').next().unwrap_or(&host))
+            || name.eq_ignore_ascii_case(&okena_remote_server::relay::spoke::machine_name())
     }
 
     /// Connected peer machine configs (never this machine's own local daemon).

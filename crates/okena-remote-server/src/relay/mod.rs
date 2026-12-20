@@ -23,7 +23,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-pub use hub::{RelayHub, RelayedMachine};
+pub use hub::{CallBack, RelayHub, RelayedMachine};
 pub use spoke::{LinkTarget, SpokeLinks};
 
 /// A stream that carries a client connection to the spoke's server.

@@ -164,6 +164,79 @@ async fn request_once(
         .map_err(|e| Failure::Refused(format!("{} sent an unexpected answer: {e}", config.name)))
 }
 
+/// Why refreshing a saved token failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefreshFailure {
+    /// The machine answered 401: it no longer takes this token.
+    Rejected,
+    /// Nothing usable came back.
+    Failed(String),
+}
+
+/// Exchange `config`'s saved token for a new one (`POST /v1/refresh`). The
+/// old token stays valid until its own expiry. A connection saved without
+/// TLS is tried over HTTPS first, as [`request_code`] does.
+pub async fn refresh_token(
+    config: &RemoteConnectionConfig,
+    timeout: Duration,
+) -> Result<String, RefreshFailure> {
+    let token = config
+        .saved_token
+        .clone()
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| RefreshFailure::Failed(format!("{} is not paired", config.name)))?;
+    #[derive(Deserialize)]
+    struct Refreshed {
+        token: String,
+    }
+    let attempts: &[bool] = if config.tls { &[true] } else { &[true, false] };
+    let mut last = String::new();
+    for &tls in attempts {
+        let mut try_config = config.clone();
+        try_config.tls = tls;
+        let client = crate::tls::build_reqwest_client(
+            tls,
+            config.pinned_cert_sha256.clone(),
+            crate::tls::new_observed(),
+        )
+        .map_err(RefreshFailure::Failed)?;
+        let response = match client
+            .post(try_config.http_url("/v1/refresh"))
+            .bearer_auth(&token)
+            .timeout(timeout)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(e) => {
+                last = e.to_string();
+                continue;
+            }
+        };
+        let status = response.status();
+        if status.as_u16() == 401 {
+            return Err(RefreshFailure::Rejected);
+        }
+        if !status.is_success() {
+            return Err(RefreshFailure::Failed(format!(
+                "{} answered HTTP {status}",
+                config.name
+            )));
+        }
+        return response
+            .json::<Refreshed>()
+            .await
+            .map(|r| r.token)
+            .map_err(|e| {
+                RefreshFailure::Failed(format!("{} sent an unexpected answer: {e}", config.name))
+            });
+    }
+    Err(RefreshFailure::Failed(format!(
+        "could not reach {}: {last}",
+        config.name
+    )))
+}
+
 /// What pairing with a machine directly gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairedMachine {

@@ -8,7 +8,7 @@
 //! valid across links and restarts.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +44,15 @@ pub struct RelayedMachine {
     pub port: u16,
     /// Whether it is linked now.
     pub connected: bool,
+}
+
+/// What [`RelayHub::pair_through`] gave: where this daemon reaches the
+/// machine, and the token and certificate pairing with it gave.
+#[derive(Clone, Debug)]
+pub struct CallBack {
+    pub host: String,
+    pub port: u16,
+    pub paired: okena_transport::pair_code::PairedMachine,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -149,6 +158,46 @@ impl RelayHub {
         tokio::time::timeout(CONTROL_TIMEOUT, ask)
             .await
             .map_err(|_| format!("{name} did not answer in time"))?
+    }
+
+    /// The host this daemon reaches its own relay ports at, as a URL host:
+    /// loopback when it listens on every address or on loopback, else the
+    /// first address it listens on. `None` when it listens on none.
+    pub fn local_host(&self) -> Option<String> {
+        let ip = if self.bind.iter().any(|a| a.is_unspecified() || a.is_loopback()) {
+            if self.bind.iter().all(IpAddr::is_ipv6) {
+                IpAddr::V6(Ipv6Addr::LOCALHOST)
+            } else {
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
+            }
+        } else {
+            *self.bind.first()?
+        };
+        Some(match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => format!("[{v6}]"),
+        })
+    }
+
+    /// Pair this daemon with the linked machine `name`, to call it back: a
+    /// pairing code asked over the link, exchanged on the machine's relay
+    /// port here. TLS runs end to end with the machine's own certificate,
+    /// which comes back to be pinned. Answers where the machine is reached
+    /// (`host`, `port`) and what the pairing gave.
+    pub async fn pair_through(&self, name: &str) -> Result<CallBack, String> {
+        let port = self
+            .machines()
+            .into_iter()
+            .find(|m| m.name == name && m.connected)
+            .map(|m| m.port)
+            .ok_or_else(|| format!("{name} is not linked to this machine"))?;
+        let host = self
+            .local_host()
+            .ok_or_else(|| "this daemon listens on no address".to_string())?;
+        let code = self.pair_code(name).await?;
+        let paired =
+            okena_transport::pair_code::pair_with_code(&host, port, &code.code, None).await?;
+        Ok(CallBack { host, port, paired })
     }
 
     /// The port `name` reaches this daemon on: the one it had, else the
@@ -414,6 +463,18 @@ mod tests {
         assert!(hub.link("laptop").is_some());
         hub.detach("laptop", second);
         assert!(hub.link("laptop").is_none());
+    }
+
+    #[test]
+    fn its_own_ports_are_reached_on_loopback_when_it_listens_there() {
+        let hub = |bind: &[&str]| {
+            RelayHub::new(None, 47030..=47030, bind.iter().map(|a| a.parse().unwrap()).collect())
+        };
+        assert_eq!(hub(&["0.0.0.0"]).local_host().as_deref(), Some("127.0.0.1"));
+        assert_eq!(hub(&["127.0.0.1", "::1"]).local_host().as_deref(), Some("127.0.0.1"));
+        assert_eq!(hub(&["::"]).local_host().as_deref(), Some("[::1]"));
+        assert_eq!(hub(&["100.64.0.7"]).local_host().as_deref(), Some("100.64.0.7"));
+        assert_eq!(hub(&[]).local_host(), None);
     }
 
     #[test]

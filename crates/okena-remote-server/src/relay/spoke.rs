@@ -77,13 +77,18 @@ struct Spoke {
     app: OnceLock<Router>,
     /// Loaded on the first relayed TLS connection; `None` if it failed.
     tls: OnceLock<Option<TlsAcceptor>>,
+    /// Where the certificate is kept; `None` is the config directory.
+    tls_dir: Option<std::path::PathBuf>,
 }
 
 impl Spoke {
     fn tls(&self) -> Option<&TlsAcceptor> {
         self.tls
             .get_or_init(|| {
-                let dir = okena_workspace::persistence::config_dir();
+                let dir = self
+                    .tls_dir
+                    .clone()
+                    .unwrap_or_else(okena_workspace::persistence::config_dir);
                 match crate::tls::load_or_generate(&dir).and_then(|m| crate::tls::server_config(&m)) {
                     Ok(config) => Some(TlsAcceptor::from(config)),
                     Err(e) => {
@@ -113,9 +118,19 @@ impl SpokeLinks {
                 auth,
                 app: OnceLock::new(),
                 tls: OnceLock::new(),
+                tls_dir: None,
             }),
             links: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Keep the certificate relayed clients get in `dir`, not in the config
+    /// directory. Before any link starts.
+    pub fn with_tls_dir(mut self, dir: std::path::PathBuf) -> Self {
+        if let Some(spoke) = Arc::get_mut(&mut self.spoke) {
+            spoke.tls_dir = Some(dir);
+        }
+        self
     }
 
     /// The router relayed clients are served by. Until it is set, links wait.
@@ -470,6 +485,7 @@ mod tests {
             auth: auth.clone(),
             app: OnceLock::new(),
             tls: OnceLock::new(),
+            tls_dir: None,
         });
         let (mut near, far) = tokio::io::duplex(1024);
         tokio::spawn(serve_stream(spoke, far));
@@ -492,6 +508,7 @@ mod tests {
             auth: Arc::new(AuthStore::with_secret(vec![7u8; 32])),
             app: OnceLock::new(),
             tls: OnceLock::new(),
+            tls_dir: None,
         });
         let (mut near, far) = tokio::io::duplex(64);
         let task = tokio::spawn(serve_stream(spoke, far));
@@ -506,6 +523,7 @@ mod tests {
 mod end_to_end {
     use super::*;
     use crate::relay::RelayHub;
+    use axum::response::IntoResponse;
 
     async fn free_port() -> u16 {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -535,6 +553,7 @@ mod end_to_end {
             auth: auth.clone(),
             app: OnceLock::new(),
             tls: OnceLock::new(),
+            tls_dir: None,
         });
         let app = Router::new().route(
             "/health",
@@ -585,5 +604,110 @@ mod end_to_end {
         let code = hub.pair_code("laptop").await.unwrap();
         assert!(auth.try_pair(&code.code, "127.0.0.1".parse().unwrap()).is_ok());
         assert!(hub.pair_code("desk").await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hub_pairs_back_through_the_relay_and_calls_the_spoke() {
+        let relay_port = free_port().await;
+        let hub = Arc::new(RelayHub::new(
+            None,
+            relay_port..=relay_port,
+            vec!["0.0.0.0".parse().unwrap()],
+        ));
+        let hub_app = Router::new()
+            .route("/v1/relay/link", axum::routing::get(crate::relay::hub::link_route))
+            .with_state(hub.clone());
+        let hub_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub_port = hub_listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(hub_listener, hub_app).await.unwrap() });
+
+        // The spoke: pairing, and one route that wants its token.
+        let auth = Arc::new(AuthStore::with_secret(vec![5u8; 32]));
+        let pair_auth = auth.clone();
+        let check_auth = auth.clone();
+        let app = Router::new()
+            .route(
+                "/v1/pair",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let auth = pair_auth.clone();
+                    async move {
+                        let code = body["code"].as_str().unwrap_or_default();
+                        match auth.try_pair(code, "0.0.0.0".parse().unwrap()) {
+                            Ok(token) => axum::Json(serde_json::json!({ "token": token }))
+                                .into_response(),
+                            Err(_) => axum::http::StatusCode::UNAUTHORIZED.into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/whoami",
+                axum::routing::get(move |headers: axum::http::HeaderMap| {
+                    let auth = check_auth.clone();
+                    async move {
+                        let token = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.strip_prefix("Bearer "))
+                            .unwrap_or_default();
+                        if auth.validate_token(token) {
+                            "laptop".into_response()
+                        } else {
+                            axum::http::StatusCode::UNAUTHORIZED.into_response()
+                        }
+                    }
+                }),
+            );
+        let tls_dir = tempfile::tempdir().unwrap();
+        let links = SpokeLinks::new(tokio::runtime::Handle::current(), "laptop".into(), auth.clone())
+            .with_tls_dir(tls_dir.path().to_path_buf());
+        links.set_router(app);
+        links.reconcile(vec![LinkTarget {
+            id: "hub".into(),
+            host: "127.0.0.1".into(),
+            port: hub_port,
+            tls: false,
+            pinned_cert_sha256: None,
+            token: "token".into(),
+        }]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !hub.machines().iter().any(|m| m.name == "laptop" && m.connected) {
+            assert!(Instant::now() < deadline, "the spoke never linked");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let back = hub.pair_through("laptop").await.unwrap();
+        assert_eq!((back.host.as_str(), back.port), ("127.0.0.1", relay_port));
+        assert!(back.paired.tls, "paired over plain HTTP");
+        assert!(auth.validate_token(&back.paired.token));
+        let pin = back.paired.fingerprint.clone().expect("no certificate pinned");
+
+        // The saved connection reaches the spoke with that token and pin.
+        let config = RemoteConnectionConfig::call_back(
+            "laptop",
+            back.host.clone(),
+            back.port,
+            back.paired.token.clone(),
+            0,
+            true,
+            Some(pin.clone()),
+        );
+        let client = okena_transport::tls::build_reqwest_client(
+            true,
+            Some(pin),
+            okena_transport::tls::new_observed(),
+        )
+        .unwrap();
+        let answer = client
+            .get(config.http_url("/v1/whoami"))
+            .bearer_auth(&back.paired.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.text().await.unwrap(), "laptop");
+
+        // A machine that is not linked cannot be paired with.
+        assert!(hub.pair_through("desk").await.is_err());
     }
 }

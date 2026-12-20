@@ -465,7 +465,11 @@ orchestrator in a lower mode keeps the same reach over its own.
 
 **Sessions on other machines.** The daemon talks directly to other daemons
 through the saved remote connections (`remote_connections`, the same connections
-[handover](handover.md) uses), so it works even with the desktop closed:
+[handover](handover.md) uses), so it works even with the desktop closed. A
+machine shared through this one's relay (a laptop shared through a devbox) gets
+such a connection by itself ([calling back](remote.md#calling-back)), so the
+devbox's agents reach the laptop's sessions as the laptop's reach the devbox's.
+A `machine` argument takes a machine's full host name or its short one.
 
 - `okena_list_sessions { machine: "all" }` (or a machine's name) queries every
   connected machine in parallel with a short per-machine timeout. Unreachable or

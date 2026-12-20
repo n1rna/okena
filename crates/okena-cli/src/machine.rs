@@ -223,6 +223,11 @@ pub fn cli_share(name: &str, share: bool) -> i32 {
                 "This machine is now reached through {name} too: pair a device with {name} \
                  (one code lists this machine as well), or see `okena machine ls` there."
             );
+            eprintln!(
+                "{name} pairs back with this machine, so its agents can list and read sessions \
+                 here; what they may do is Settings → Automations → Orchestrator → From other \
+                 machines (`automations.orchestrator.remote_access`)."
+            );
             0
         }
         Ok(_) => {

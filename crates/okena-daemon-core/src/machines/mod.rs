@@ -14,7 +14,11 @@
 //! applies a setup file here, and writes this machine's own
 //! (`MachineSetupApply`, `MachineSetupExport`). [`import_cmd_twr`] brings a
 //! cmd-twr installation on this machine into okena (`MachineImport`).
+//!
+//! `call_back` pairs back with every machine that shares itself through
+//! this daemon's relay, and keeps the tokens of all saved connections fresh.
 
+mod call_back;
 pub mod import_cmd_twr;
 pub mod install;
 mod join;
@@ -88,6 +92,7 @@ pub fn init(
             tokio::time::sleep(RECONCILE_EVERY).await;
         }
     });
+    call_back::spawn();
 }
 
 /// The saved connections, read from disk: `remote_connections` are written

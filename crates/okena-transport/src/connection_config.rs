@@ -58,7 +58,46 @@ pub struct RemoteConnectionConfig {
     pub share_through: bool,
 }
 
+/// Id prefix of a connection a hub saved to call back a machine that shares
+/// itself through it (`docs/reference/remote.md` § Calling back). The rest of
+/// the id is the name the machine linked with.
+pub const CALL_BACK_ID_PREFIX: &str = "relay-";
+
 impl RemoteConnectionConfig {
+    /// The connection a hub keeps to call back the linked machine `name`, at
+    /// `host:port` (its relay port on the hub itself).
+    pub fn call_back(
+        name: &str,
+        host: String,
+        port: u16,
+        token: String,
+        obtained_at: i64,
+        tls: bool,
+        pinned_cert_sha256: Option<String>,
+    ) -> Self {
+        Self {
+            id: format!("{CALL_BACK_ID_PREFIX}{name}"),
+            name: name.to_string(),
+            host,
+            port,
+            saved_token: Some(token),
+            token_obtained_at: Some(obtained_at),
+            tls,
+            pinned_cert_sha256,
+            local_endpoint: None,
+            ssh: None,
+            share_through: false,
+        }
+    }
+
+    /// The name of the linked machine this connection calls back, if it is
+    /// one a hub saved for that ([`Self::call_back`]).
+    pub fn call_back_of(&self) -> Option<&str> {
+        self.id
+            .strip_prefix(CALL_BACK_ID_PREFIX)
+            .filter(|name| !name.is_empty())
+    }
+
     /// `http://host:port` or `https://host:port` depending on `tls`.
     pub fn base_url(&self) -> String {
         let scheme = if self.tls { "https" } else { "http" };
@@ -101,5 +140,41 @@ impl RemoteConnectionConfig {
         self.saved_token
             .clone()
             .or_else(|| self.is_trusted_local_transport().then(String::new))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_back_connection_names_the_machine_it_calls() {
+        let c = RemoteConnectionConfig::call_back(
+            "laptop",
+            "127.0.0.1".into(),
+            44101,
+            "tok".into(),
+            1_700_000_000,
+            true,
+            Some("ab".into()),
+        );
+        assert_eq!(c.id, "relay-laptop");
+        assert_eq!(c.call_back_of(), Some("laptop"));
+        assert_eq!(c.base_url(), "https://127.0.0.1:44101");
+        // Round-trips through settings.json as an ordinary connection.
+        let back: RemoteConnectionConfig =
+            serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(back.call_back_of(), Some("laptop"));
+
+        let saved: RemoteConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "6f1c0d2e-uuid", "name": "devbox", "host": "devbox", "port": 44100,
+        }))
+        .unwrap();
+        assert_eq!(saved.call_back_of(), None);
+        let bare: RemoteConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "relay-", "name": "x", "host": "x", "port": 1,
+        }))
+        .unwrap();
+        assert_eq!(bare.call_back_of(), None);
     }
 }

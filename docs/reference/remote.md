@@ -624,6 +624,39 @@ itself through is the *hub*.
   hub authorizes pair a device with that machine: share only through a daemon
   you would trust with the machine itself.
 
+### Calling back
+
+A hub reaches every machine linked to it, so it also pairs with each one to
+call it back: everything that works through a saved connection then works
+from the hub to the spoke too, the orchestrator's
+[session tools](automations.md#orchestrator) and [handover](handover.md)
+included. Every 30 s the hub's daemon looks at the machines linked to it:
+
+- For a linked machine it has no connection to, it asks the machine for a
+  pairing code over the link, pairs on the machine's relay port on its own
+  host (loopback when it listens there) and saves a connection `relay-<name>`
+  named after the machine. TLS runs end to end, and the machine's certificate
+  is pinned from that first pairing. Asking for the code replaces the
+  machine's current one, as a linked pairing does.
+- A machine it already has a connection of another kind to under the same
+  name gets no second one.
+- When the machine links again on another port, the connection follows. A
+  machine that stopped linking keeps its connection, reported unreachable;
+  remove it in settings to forget it.
+- A call-back token the machine no longer takes is dropped, and the hub pairs
+  again while the machine is linked. A pairing that fails is tried again
+  after 5 minutes.
+
+Sharing a machine therefore lets the hub's daemon call it. What the hub's
+agents may do there is the machine's own
+`automations.orchestrator.remote_access` (default `observe`: list and read).
+
+**Tokens on saved connections.** Every daemon refreshes the tokens of its
+saved connections once they are 3 days old, or of unknown age, through
+`POST /v1/refresh` (HTTPS first for a connection saved without TLS), so a box
+nobody opens a desktop on keeps its connections. A refresh that fails is
+tried again after 5 minutes.
+
 ## Port Binding
 
 The server tries ports 19100-19200 in order, falling back to an OS-assigned port if all are taken. The actual port is always reported in `remote.json` and the status bar.
