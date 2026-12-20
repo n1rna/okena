@@ -111,6 +111,18 @@ fn update_presentation(status: &UpdateStatus, confirmed_current: bool) -> Update
     }
 }
 
+/// Whether the daemon is in the middle of an update step, when the card is
+/// worth refreshing at the fastest cadence.
+fn update_in_progress(status: &UpdateStatus) -> bool {
+    matches!(
+        status,
+        UpdateStatus::Checking
+            | UpdateStatus::Available { .. }
+            | UpdateStatus::Downloading { .. }
+            | UpdateStatus::Installing { .. }
+    )
+}
+
 pub struct AboutModal {
     focus_handle: FocusHandle,
     confirmed_current: bool,
@@ -121,13 +133,31 @@ pub struct AboutModal {
 
 impl AboutModal {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // The status widget's poll writes the shared update state without
-        // notifying this modal; follow it at the poll's fastest cadence.
+        // Follow the daemon's update state while open. The status bar widget
+        // polls it too, but only when the Auto Update extension is on: with
+        // it off, nothing else moves the shared state, and the card froze on
+        // whatever it last showed ("Checking…", "Downloading 0%"). A build
+        // run from a checkout has no daemon-owned updates to follow.
+        let follows_daemon = cx.try_global::<GlobalLocalBuild>().is_none();
+        let info = cx.try_global::<GlobalUpdateInfo>().map(|g| g.0.clone());
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let mut tick: u32 = 0;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(500))
                     .await;
+                tick = tick.wrapping_add(1);
+                if follows_daemon
+                    && let Some(info) = &info
+                    // Twice a second while something is moving, else every 2s.
+                    && (update_in_progress(&info.status()) || tick % 4 == 0)
+                    && let Ok(snapshot) = crate::blocking::unblock(
+                        okena_ext_updater::daemon_client::fetch_status,
+                    )
+                    .await
+                {
+                    info.apply_snapshot(snapshot);
+                }
                 let updated = this.update(cx, |this, cx| {
                     if this.update_presentation(cx) != this.shown_update {
                         cx.notify();
