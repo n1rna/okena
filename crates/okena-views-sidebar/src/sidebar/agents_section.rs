@@ -29,31 +29,34 @@ use okena_workspace::state::AgentRole;
 use okena_workspace::state::agent_order::{self, AgentDrop, OrderedAgent};
 use std::collections::HashMap;
 
-/// Compact chip showing which coding agent runs a session or pane (`claude`,
-/// `opencode`, `codex`, `copilot`, `agy`, or a configured command), with its
-/// brand icon and accent when known.
+/// The coding agent a session runs, as its icon in the agent's colour, with
+/// its name on hover. An agent okena has no icon for is shown by name.
 pub(super) fn render_coding_agent_chip(agent: &str, fallback_color: u32, cx: &App) -> AnyElement {
-    let style = okena_ui::agent_launcher::known_agent_style(agent);
-    let color = style.map(|s| s.accent).unwrap_or(fallback_color);
-    h_flex()
+    let Some(style) = okena_ui::agent_launcher::known_agent_style(agent) else {
+        return div()
+            .flex_shrink_0()
+            .text_size(ui_text_ms(cx))
+            .font_family("monospace")
+            .text_color(rgb(fallback_color))
+            .child(agent.to_string())
+            .into_any_element();
+    };
+    let name: SharedString = agent.to_string().into();
+    div()
+        .id(SharedString::from(format!("coding-agent-{agent}")))
         .flex_shrink_0()
+        .flex()
         .items_center()
-        .gap(px(3.0))
-        .children(style.map(|s| {
-            svg()
-                .path(s.icon)
-                .flex_shrink_0()
-                .size(px(10.5))
-                .text_color(rgb(color))
-        }))
         .child(
-            div()
+            svg()
+                .path(style.icon)
                 .flex_shrink_0()
-                .text_size(ui_text_ms(cx))
-                .font_family("monospace")
-                .text_color(rgb(color))
-                .child(agent.to_string()),
+                .size(px(11.0))
+                .text_color(rgb(style.accent)),
         )
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+        })
         .into_any_element()
 }
 
