@@ -137,6 +137,7 @@ pub(crate) fn plain_project(id: &str, path: &str) -> ProjectData {
         also_tasks: Vec::new(),
         repo_ids: Vec::new(),
         started_by: None,
+        started_by_machine: None,
         agent: None,
         spec_change: None,
         knowledge_root: None,

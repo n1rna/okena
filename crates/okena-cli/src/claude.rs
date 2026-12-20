@@ -1326,6 +1326,7 @@ mod tests {
             also_tasks: vec![],
             repo_ids: vec![],
             started_by: None,
+            started_by_machine: None,
             agent: None,
             verification_runs: vec![],
             agent_activity: HashMap::new(),

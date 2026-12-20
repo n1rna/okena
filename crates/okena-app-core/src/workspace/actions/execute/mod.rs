@@ -3026,6 +3026,7 @@ mod reconnect_shell_tests {
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             spec_change: None,
             knowledge_root: None,
             project_scan: None,

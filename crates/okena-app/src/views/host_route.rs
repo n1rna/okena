@@ -84,6 +84,49 @@ pub(crate) fn host_name(connection_id: &str, cx: &App) -> String {
         .unwrap_or_else(|| connection_id.to_string())
 }
 
+/// A machine connected now, this one included: where an agent session can
+/// run or be moved to.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Machine {
+    pub connection_id: String,
+    pub name: String,
+    /// What every machine calls it (`StateResponse::machine_id`); `None`
+    /// from a daemon that predates it.
+    pub machine_id: Option<String>,
+}
+
+/// Every machine connected now, this one first, then the others by name.
+pub(crate) fn connected_machines(cx: &App) -> Vec<Machine> {
+    let Some(manager) = cx
+        .try_global::<HostRoutes>()
+        .and_then(|routes| routes.0.upgrade())
+    else {
+        return Vec::new();
+    };
+    let local = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+    let mut machines: Vec<Machine> = manager
+        .read(cx)
+        .connections()
+        .into_iter()
+        .filter(|(_, status, _)| {
+            matches!(status, okena_transport::client::ConnectionStatus::Connected)
+        })
+        .map(|(config, _, state)| Machine {
+            connection_id: config.id.clone(),
+            name: if config.id == local {
+                "This machine".to_string()
+            } else {
+                config.name.clone()
+            },
+            machine_id: state.and_then(|s| s.machine_id.clone()),
+        })
+        .collect();
+    machines.sort_by(|a, b| {
+        (a.connection_id != local, &a.name).cmp(&(b.connection_id != local, &b.name))
+    });
+    machines
+}
+
 /// The remote machines connected now, as (connection id, name): where a
 /// session on this machine can be moved to.
 pub(crate) fn connected_remotes(cx: &App) -> Vec<(String, String)> {

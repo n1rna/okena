@@ -131,6 +131,10 @@ pub(super) fn attach(
         });
         p.agent_purpose = s.purpose.clone();
         p.agent = s.state.clone();
+        // Still the sub-agent of whoever started it, on whichever machine
+        // (`started_by_machine`, `None` when that is this one).
+        p.started_by = s.started_by.clone();
+        p.started_by_machine = s.started_by_machine.clone();
         p.default_shell = Some(launch.clone());
         if let Some(layout) = p.layout.as_mut() {
             let first = layout.find_first_terminal_path();

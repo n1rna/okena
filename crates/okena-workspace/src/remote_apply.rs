@@ -55,6 +55,25 @@ fn remote_id(conn_id: &str, id: Option<&str>) -> Option<String> {
     id.map(|id| format!("remote:{}:{}", conn_id, id))
 }
 
+/// The client-side id of the session that started `project`, which the
+/// connection `conn_id` sent. A starter on another machine
+/// (`started_by_machine`) is looked up among the connections by their
+/// `machine_id`, so a sub-agent moved away from its parent still sits under
+/// it here. A starter on a machine this client is not connected to keeps the
+/// sending connection's prefix, which matches nothing.
+fn starter_id(
+    conn_id: &str,
+    project: &okena_core::api::ApiProject,
+    machines: &HashMap<String, String>,
+) -> Option<String> {
+    let starter_conn = project
+        .started_by_machine
+        .as_deref()
+        .and_then(|machine| machines.get(&machine.to_ascii_lowercase()))
+        .map_or(conn_id, String::as_str);
+    remote_id(starter_conn, project.started_by.as_deref())
+}
+
 /// Result of applying a set of remote snapshots to the workspace data.
 #[derive(Clone, Debug, Default)]
 pub struct RemoteSyncOutcome {
@@ -134,6 +153,14 @@ pub fn apply_remote_snapshot(
     // A project absent from this set is materializing in this pass — on a
     // (re)connect, every project of the connection is.
     let previously_synced: HashSet<String> = data.projects.iter().map(|p| p.id.clone()).collect();
+    // Which connection each machine is, by the `machine_id` its state sends.
+    let machines: HashMap<String, String> = snapshots
+        .iter()
+        .filter_map(|snap| {
+            let machine = snap.state.as_ref()?.machine_id.as_ref()?;
+            Some((machine.to_ascii_lowercase(), snap.config.id.clone()))
+        })
+        .collect();
 
     for snap in snapshots {
         let conn_id = &snap.config.id;
@@ -293,7 +320,8 @@ pub fn apply_remote_snapshot(
                     existing.also_tasks = api_project.also_tasks.clone();
                     // Prefixed like `worktree_ids`: these are the daemon's project ids.
                     existing.repo_ids = remote_ids(conn_id, &api_project.repo_ids);
-                    existing.started_by = remote_id(conn_id, api_project.started_by.as_deref());
+                    existing.started_by = starter_id(conn_id, api_project, &machines);
+                    existing.started_by_machine = api_project.started_by_machine.clone();
                     existing.spec_change = api_project.spec_change.clone();
                     existing.knowledge_root = api_project.knowledge_root.clone();
                     existing.project_scan = api_project.project_scan.clone();
@@ -393,7 +421,8 @@ pub fn apply_remote_snapshot(
                         task_ref: api_project.task_ref.clone(),
                         also_tasks: api_project.also_tasks.clone(),
                         repo_ids: remote_ids(conn_id, &api_project.repo_ids),
-                        started_by: remote_id(conn_id, api_project.started_by.as_deref()),
+                        started_by: starter_id(conn_id, api_project, &machines),
+                        started_by_machine: api_project.started_by_machine.clone(),
                         spec_change: api_project.spec_change.clone(),
                         knowledge_root: api_project.knowledge_root.clone(),
                         project_scan: api_project.project_scan.clone(),
@@ -787,6 +816,7 @@ mod tests {
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             spec_change: None,
             knowledge_root: None,
             project_scan: None,
@@ -836,6 +866,7 @@ mod tests {
             active_space: okena_core::spaces::default_space_id(),
             orchestrator_enabled: true,
             state_version: 1,
+            machine_id: None,
             supports_start_page: false,
             supports_command_tabs: false,
             supports_git_status_deltas: false,
@@ -1262,6 +1293,55 @@ mod tests {
         // stops showing.
         apply_remote_snapshot(&mut data, &mut rs, &[snap(None)], WindowId::Main, DEFAULT_SPACE_ID);
         assert_eq!(data.projects[0].agent_usage, None);
+    }
+
+    #[test]
+    fn a_sub_agent_on_another_machine_than_its_parent_points_at_the_parents_connection() {
+        let mut data = empty_data();
+        let mut rs = RemoteSyncState::new();
+        let snaps = |started_by_machine: Option<&str>| {
+            let mut parent_state = state_with(
+                vec![api_project("coord", None)],
+                vec!["coord".into()],
+                vec![],
+            );
+            parent_state.machine_id = Some("AAAA".into());
+            let mut child = api_project("moved", None);
+            child.custom_session = Some("work".into());
+            child.started_by = Some("coord".into());
+            child.started_by_machine = started_by_machine.map(str::to_string);
+            let mut child_state = state_with(vec![child], vec!["moved".into()], vec![]);
+            child_state.machine_id = Some("bbbb".into());
+            [
+                RemoteSnapshot {
+                    config: config("mac"),
+                    state: Some(parent_state),
+                },
+                RemoteSnapshot {
+                    config: config("devbox"),
+                    state: Some(child_state),
+                },
+            ]
+        };
+        let starter = |data: &WorkspaceData| {
+            data.projects
+                .iter()
+                .find(|p| p.id == "remote:devbox:moved")
+                .and_then(|p| p.started_by.clone())
+        };
+
+        // Added: the parent is on the machine `aaaa`, which is `mac` here,
+        // whatever case its id comes in.
+        apply_remote_snapshot(&mut data, &mut rs, &snaps(Some("aaaa")), WindowId::Main, DEFAULT_SPACE_ID);
+        assert_eq!(starter(&data).as_deref(), Some("remote:mac:coord"));
+
+        // Updated: a starter beside it stays on its own connection.
+        apply_remote_snapshot(&mut data, &mut rs, &snaps(None), WindowId::Main, DEFAULT_SPACE_ID);
+        assert_eq!(starter(&data).as_deref(), Some("remote:devbox:coord"));
+
+        // A machine this client does not reach: nothing to point at.
+        apply_remote_snapshot(&mut data, &mut rs, &snaps(Some("cccc")), WindowId::Main, DEFAULT_SPACE_ID);
+        assert_eq!(starter(&data).as_deref(), Some("remote:devbox:coord"));
     }
 
     #[test]

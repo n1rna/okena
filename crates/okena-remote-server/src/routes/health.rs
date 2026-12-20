@@ -9,5 +9,6 @@ pub async fn get_health(State(state): State<AppState>) -> Json<HealthResponse> {
         status: "ok".into(),
         version: state.update_info.app_version(),
         uptime_secs: uptime,
+        machine_id: crate::tls::machine_id(),
     })
 }

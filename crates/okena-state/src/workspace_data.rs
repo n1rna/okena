@@ -627,6 +627,11 @@ pub struct ProjectData {
     /// children of its own, and the lists would show them loose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The machine `started_by` is on, by its `machine_id` (its TLS
+    /// certificate's SHA-256), when that is not this machine: a sub-agent
+    /// moved to another machine than its parent. `None` when beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by_machine: Option<String>,
     /// Agent-reported state for this session: status and produced assets.
     ///
     /// Written by agents through okena's MCP server, never by the UI. Lives on
@@ -961,6 +966,7 @@ mod tests {
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             agent: None,
             spec_change: None,
             knowledge_root: None,
@@ -2793,6 +2799,7 @@ mod agent_session_tests {
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             spec_change: None,
             knowledge_root: None,
             project_scan: None,

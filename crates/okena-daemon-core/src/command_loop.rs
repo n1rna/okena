@@ -6097,6 +6097,7 @@ pub async fn daemon_command_loop(
                     );
                     resp.active_space = s.active_space.clone();
                     resp.orchestrator_enabled = s.automations.orchestrator.enabled;
+                    resp.machine_id = okena_remote_server::tls::machine_id();
                 }
 
                 // `match` (not `.expect`) so the daemon-core crate stays clean
@@ -9930,6 +9931,7 @@ mod tests {
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             spec_change: None,
             knowledge_root: None,
             project_scan: None,
@@ -10729,6 +10731,7 @@ mod tests {
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             spec_change: None,
             knowledge_root: None,
             project_scan: None,
@@ -11459,6 +11462,7 @@ mod tests {
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             spec_change: None,
             knowledge_root: None,
             project_scan: None,
@@ -11768,6 +11772,7 @@ mod tests {
                 also_tasks: Vec::new(),
                 repo_ids: Vec::new(),
                 started_by: None,
+                started_by_machine: None,
                 spec_change: None,
                 knowledge_root: None,
                 project_scan: None,
@@ -14021,6 +14026,7 @@ worktree_setup:
             also_tasks: Vec::new(),
             repo_ids: Vec::new(),
             started_by: None,
+            started_by_machine: None,
             spec_change: None,
             knowledge_root: None,
             project_scan: None,

@@ -51,6 +51,15 @@ pub struct HandoverSession {
     pub purpose: Option<crate::harness::AgentPurpose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<crate::harness::AgentSessionState>,
+    /// The agent session that started this one, so it stays its sub-agent
+    /// on the other machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// The machine `started_by` is on, by `machine_id`. The sender fills in
+    /// its own when the starter is beside it; the receiver drops it when the
+    /// starter is beside it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by_machine: Option<String>,
 }
 
 /// The agent and the conversation to resume.

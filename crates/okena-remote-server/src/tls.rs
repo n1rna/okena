@@ -45,6 +45,21 @@ pub fn read_fingerprint(config_dir: &Path) -> Option<String> {
 }
 
 /// Load the persisted self-signed cert, generating + persisting one on first use.
+/// This machine's identity: the fingerprint of the profile's TLS
+/// certificate, made if there is none yet. The same value a connection to
+/// this machine pins, so every machine names it alike (`machine_id` in the
+/// state and health replies). Read once per process.
+pub fn machine_id() -> Option<String> {
+    static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        load_or_generate(&okena_workspace::persistence::config_dir())
+            .map(|material| material.fingerprint)
+            .map_err(|e| log::warn!("no machine id: {e:#}"))
+            .ok()
+    })
+    .clone()
+}
+
 pub fn load_or_generate(config_dir: &Path) -> Result<TlsMaterial> {
     std::fs::create_dir_all(config_dir)
         .with_context(|| format!("creating config dir {config_dir:?}"))?;

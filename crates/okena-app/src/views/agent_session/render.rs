@@ -273,15 +273,21 @@ impl AgentSessionPanel {
                 "Close, keeping its worktrees",
                 Some("CloseAgentSession"),
             ));
-            // Only for a session on this machine: the daemon here carries it,
-            // and it needs one that okena can resume.
-            if info.resumable && self.client.is_local_daemon() {
-                for (id, name) in crate::views::host_route::connected_remotes(cx) {
+            // Wherever it runs, to every other machine its daemon can reach;
+            // it needs a conversation okena can resume.
+            if info.resumable {
+                for machine in self.move_destinations(cx) {
+                    let name = &machine.name;
                     let label = match &self.moving {
-                        Some(to) if *to == name => format!("Moving to {name}…"),
+                        Some(to) if to == name => format!("Moving to {name}…"),
                         _ => format!("Move to {name}"),
                     };
-                    entries.push(MenuEntry::new(format!("move:{id}:{name}"), "icons/server.svg", label, None));
+                    entries.push(MenuEntry::new(
+                        format!("move:{}", machine.connection_id),
+                        "icons/server.svg",
+                        label,
+                        None,
+                    ));
                 }
             }
         }
@@ -504,11 +510,13 @@ impl AgentSessionPanel {
             // back every time it opens.
             "delete" => self.pending_delete = Some(DeleteChoice::default()),
             other => {
-                if let Some((host, name)) = other
-                    .strip_prefix("move:")
-                    .and_then(|rest| rest.split_once(':'))
+                if let Some(connection_id) = other.strip_prefix("move:")
+                    && let Some(machine) = self
+                        .move_destinations(cx)
+                        .into_iter()
+                        .find(|m| m.connection_id == connection_id)
                 {
-                    self.move_to(host.to_string(), name.to_string(), cx);
+                    self.move_to(machine, cx);
                 }
             }
         }
@@ -878,10 +886,103 @@ impl AgentSessionPanel {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .child(self.path_chip(&info.root, cx)),
+                    .gap(px(6.0))
+                    .items_center()
+                    .child(self.machine_button(info, cx))
+                    .child(div().flex_1().min_w_0().child(self.path_chip(&info.root, cx))),
             )
+            .children(self.move_picker.then(|| self.render_move_picker(cx)))
             .children(stray_loop)
             .into_any_element()
+    }
+
+    /// The machine the session runs on. A click lists the machines it can
+    /// move to, when it is one okena can move.
+    fn machine_button(&self, info: &AgentSessionInfo, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let name = match &self.moving {
+            Some(to) => format!("Moving to {to}…"),
+            None => self.machine_name(cx),
+        };
+        let movable = info.resumable && !info.closed() && self.moving.is_none();
+        let button = self
+            .pill_button(
+                "agent-panel-machine",
+                Some(if self.client.is_local_daemon() {
+                    "icons/laptop.svg"
+                } else {
+                    "icons/server.svg"
+                }),
+                name,
+                if self.client.is_local_daemon() {
+                    t.text_secondary
+                } else {
+                    t.term_blue
+                },
+                false,
+                cx,
+            )
+            .when(movable, |b| {
+                b.child(
+                    svg()
+                        .path(if self.move_picker {
+                            "icons/chevron-up.svg"
+                        } else {
+                            "icons/chevron-down.svg"
+                        })
+                        .size(px(10.0))
+                        .text_color(rgb(t.text_muted)),
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.move_picker = !this.move_picker;
+                    cx.notify();
+                }))
+            });
+        button.into_any_element()
+    }
+
+    /// Where the session can move: one button per machine, or why none.
+    fn render_move_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let destinations = self.move_destinations(cx);
+        let mut row = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(ui_text_ms(cx))
+                    .text_color(rgb(t.text_muted))
+                    .child("Move to"),
+            );
+        if destinations.is_empty() {
+            return row
+                .child(self.note(
+                    "no other machine is connected that it can reach".to_string(),
+                    cx,
+                ))
+                .into_any_element();
+        }
+        for machine in destinations {
+            let id = SharedString::from(format!("agent-panel-move-{}", machine.connection_id));
+            let local = machine.connection_id == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+            row = row.child(
+                self.pill_button(
+                    id,
+                    Some(if local { "icons/laptop.svg" } else { "icons/server.svg" }),
+                    machine.name.clone(),
+                    t.term_blue,
+                    true,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.move_to(machine.clone(), cx);
+                })),
+            );
+        }
+        row.into_any_element()
     }
 
     /// The scrolling body: every section, in the same order at both densities.

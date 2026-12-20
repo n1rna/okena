@@ -26,6 +26,10 @@ pub struct HealthResponse {
     pub status: String,
     pub version: String,
     pub uptime_secs: u64,
+    /// This machine's identity: its TLS certificate's SHA-256 (see
+    /// [`StateResponse::machine_id`]). `None` from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
 }
 
 /// Lightweight system metrics for remote status surfaces.
@@ -61,6 +65,12 @@ pub struct ApiProcessMemory {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StateResponse {
     pub state_version: u64,
+    /// This machine's identity, the same from every client: the lowercase hex
+    /// SHA-256 of its TLS certificate, which a connection to it pins. What a
+    /// session's `started_by_machine` and a move's `to_machine` name a
+    /// machine by. `None` from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
     /// Whether this daemon accepts Start Page creation and launch actions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_start_page: bool,
@@ -895,6 +905,11 @@ pub struct ApiProject {
     /// remote client like `repo_ids`. Mirrors `ProjectData::started_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The machine `started_by` is on, by `machine_id`, when it is not this
+    /// one: a session moved away from the agent that started it. Mirrors
+    /// `ProjectData::started_by_machine`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by_machine: Option<String>,
     /// Agent-reported status and produced assets for this session. Like
     /// `task_ref`, it holds no okena-side ids, so it crosses unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3423,8 +3438,10 @@ pub enum ActionRequest {
     },
 
     // ── Handover (moving an agent session to another machine) ───────────
-    /// Move an agent session to the machine behind the remote connection
-    /// `to` (its name or id): stop its agent here, carry its checkout — the
+    /// Move an agent session to another machine: `to_machine` names it by
+    /// `machine_id`, which reads the same from every client, and this daemon
+    /// finds its own connection to it; else `to` names one of this daemon's
+    /// remote connections (its name or id). Stop its agent here, carry its checkout — the
     /// branch and every uncommitted change — and its conversation over, and
     /// resume the same conversation there. The session here is closed once
     /// the other machine has it; on any failure the agent is resumed here.
@@ -3432,7 +3449,10 @@ pub enum ActionRequest {
     /// See `docs/reference/handover.md`.
     AgentHandover {
         project_id: String,
+        #[serde(default)]
         to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_machine: Option<String>,
     },
     /// Receiving side: one piece of a file of transfer `transfer`, base64.
     /// `append` off starts the file over. `name` is relative.
@@ -4472,6 +4492,7 @@ mod tests {
     fn state_response_round_trip() {
         let resp = StateResponse {
             state_version: 42,
+            machine_id: None,
             supports_start_page: false,
             supports_command_tabs: false,
             supports_git_status_deltas: false,
@@ -4533,6 +4554,7 @@ mod tests {
                 also_tasks: Vec::new(),
                 repo_ids: Vec::new(),
                 started_by: None,
+                started_by_machine: None,
                 agent: None,
                 agent_activity: Default::default(),
                 terminal_agents: Default::default(),

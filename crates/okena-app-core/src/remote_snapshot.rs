@@ -118,6 +118,7 @@ pub fn build_api_project(
         also_tasks: p.also_tasks.clone(),
         repo_ids: p.repo_ids.clone(),
         started_by: p.started_by.clone(),
+        started_by_machine: p.started_by_machine.clone(),
         spec_change: p.spec_change.clone(),
         knowledge_root: p.knowledge_root.clone(),
         project_scan: p.project_scan.clone(),
@@ -269,6 +270,7 @@ pub fn build_state_response(
 
     StateResponse {
         state_version,
+        machine_id: None,
         supports_start_page: true,
         supports_command_tabs: true,
         supports_git_status_deltas: true,

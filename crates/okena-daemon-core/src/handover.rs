@@ -47,7 +47,11 @@ pub async fn handle(action: ActionRequest) -> Result<serde_json::Value, String> 
         .get()
         .ok_or("this daemon does not take handovers yet")?;
     match action {
-        ActionRequest::AgentHandover { project_id, to } => send(ctx, project_id, to).await,
+        ActionRequest::AgentHandover {
+            project_id,
+            to,
+            to_machine,
+        } => send(ctx, project_id, to, to_machine).await,
         ActionRequest::AgentHandoverUpload {
             transfer,
             name,
@@ -133,6 +137,13 @@ fn leaving(ws: &Workspace, project_id: &str) -> Result<Leaving, String> {
             custom_session: p.custom_session.clone(),
             purpose: p.agent_purpose.clone(),
             state: p.agent.clone(),
+            // The starter's machine is this one unless it says otherwise.
+            started_by: p.started_by.clone(),
+            started_by_machine: p.started_by.as_ref().and_then(|_| {
+                p.started_by_machine
+                    .clone()
+                    .or_else(okena_remote_server::tls::machine_id)
+            }),
         },
     })
 }
@@ -182,11 +193,58 @@ pub(crate) fn connection(to: &str) -> Result<RemoteActionClient, String> {
     remote_client_from_config(config)
 }
 
-async fn send(ctx: &Context, project_id: String, to: String) -> Result<serde_json::Value, String> {
+/// This daemon's client for the machine `machine_id`: the saved connection
+/// that pins its certificate, else the first whose health check says it is
+/// that machine (a connection without TLS pins nothing).
+pub(crate) fn connection_to_machine(machine_id: &str) -> Result<RemoteActionClient, String> {
+    let machine_id = machine_id.trim().to_ascii_lowercase();
+    if okena_remote_server::tls::machine_id().as_deref() == Some(machine_id.as_str()) {
+        return Err("the session is already on that machine".into());
+    }
+    let settings = okena_workspace::settings::load_settings();
+    let pinned = settings.remote_connections.iter().find(|c| {
+        c.pinned_cert_sha256
+            .as_deref()
+            .is_some_and(|pin| pin.eq_ignore_ascii_case(&machine_id))
+    });
+    if let Some(config) = pinned {
+        return remote_client_from_config(config.clone());
+    }
+    for config in &settings.remote_connections {
+        let Ok(client) = remote_client_from_config(config.clone()) else {
+            continue;
+        };
+        let health: Result<okena_core::api::HealthResponse, _> = client.get_json(&["v1", "health"], &[]);
+        if health.is_ok_and(|h| h.machine_id.as_deref() == Some(machine_id.as_str())) {
+            return Ok(client);
+        }
+    }
+    Err(format!(
+        "this machine has no connection to that one; pair it with `okena machine pair` \
+         or share it through that machine (`okena machine share`). Known: {}",
+        if settings.remote_connections.is_empty() {
+            "none".to_string()
+        } else {
+            settings
+                .remote_connections
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    ))
+}
+
+async fn send(
+    ctx: &Context,
+    project_id: String,
+    to: String,
+    to_machine: Option<String>,
+) -> Result<serde_json::Value, String> {
     let leaving = leaving(&ctx.workspace.lock(), &project_id)?;
-    let client = blocking({
-        let to = to.clone();
-        move || connection(&to)
+    let client = blocking(move || match to_machine {
+        Some(machine) => connection_to_machine(&machine),
+        None => connection(&to),
     })
     .await?;
     let transfer = uuid::Uuid::new_v4().to_string();
@@ -496,10 +554,16 @@ fn upload(
     Ok(serde_json::json!({ "written": bytes.len() }))
 }
 
-async fn receive(ctx: &Context, bundle: HandoverBundle) -> Result<serde_json::Value, String> {
+async fn receive(ctx: &Context, mut bundle: HandoverBundle) -> Result<serde_json::Value, String> {
     if uuid::Uuid::parse_str(&bundle.transfer).is_err() {
         return Err("a transfer is named by a UUID".into());
     }
+    // Back beside the agent that started it: a plain sub-agent again.
+    let own = okena_remote_server::tls::machine_id();
+    bundle.session.started_by_machine = starter_machine_here(
+        bundle.session.started_by_machine.take(),
+        own.as_deref(),
+    );
     let candidates: Vec<(String, String)> = {
         let ws = ctx.workspace.lock();
         ws.projects()
@@ -563,6 +627,11 @@ async fn receive(ctx: &Context, bundle: HandoverBundle) -> Result<serde_json::Va
         blocking(move || git(Path::new(&repo_path), &["update-ref", "-d", &local_ref]).map(|_| ()))
             .await;
     attached?.ok_or_else(|| "the session was not created".to_string())
+}
+
+/// The starter's machine as this one records it: `None` when it is this one.
+fn starter_machine_here(starter: Option<String>, own: Option<&str>) -> Option<String> {
+    starter.filter(|m| Some(m.as_str()) != own)
 }
 
 /// Fetch the snapshot and point a branch at its commit: the sender's branch
@@ -676,6 +745,20 @@ mod tests {
         run(&work, &["add", "."]);
         run(&work, &["commit", "-q", "-m", "init"]);
         (tmp, work)
+    }
+
+    #[test]
+    fn a_starter_on_the_receiving_machine_is_recorded_as_beside_it() {
+        // Moved back to the machine its parent runs on: a plain sub-agent.
+        assert_eq!(starter_machine_here(Some("aaaa".into()), Some("aaaa")), None);
+        // Parent elsewhere: still named by its machine.
+        assert_eq!(
+            starter_machine_here(Some("aaaa".into()), Some("bbbb")).as_deref(),
+            Some("aaaa")
+        );
+        assert_eq!(starter_machine_here(None, Some("bbbb")), None);
+        // A receiver with no machine id keeps what it was given.
+        assert_eq!(starter_machine_here(Some("aaaa".into()), None).as_deref(), Some("aaaa"));
     }
 
     #[test]

@@ -201,6 +201,9 @@ pub struct AgentSessionPanel {
     sending: bool,
     /// The machine a move is on its way to, so it is not sent twice.
     moving: Option<String>,
+    /// Whether the machines it can move to are listed under the machine
+    /// it runs on.
+    move_picker: bool,
     /// A loop change on its way, so a double click does not send it twice.
     looping: bool,
     /// When this panel last asked for each filed task's state, answered or
@@ -287,6 +290,7 @@ impl AgentSessionPanel {
             delete_return_focus: None,
             sending: false,
             moving: None,
+            move_picker: false,
             looping: false,
             task_states_requested: Default::default(),
             connection_generation,
@@ -657,15 +661,40 @@ impl AgentSessionPanel {
         );
     }
 
-    /// Move the session to another machine: the daemon here stops the agent,
-    /// carries its branch, uncommitted changes and conversation to the
-    /// remote connection `to`, and the agent resumes there. This session is
-    /// closed once the other machine has it; on failure it resumes here.
-    fn move_to(&mut self, to: String, name: String, cx: &mut Context<Self>) {
+    /// The machines this session can move to: every one connected but its
+    /// own. The daemon it runs on carries it there, so a machine is offered
+    /// when that daemon can find it: by `machine_id`, or by the name only the
+    /// daemon on this machine knows its connections by.
+    pub(super) fn move_destinations(&self, cx: &App) -> Vec<crate::views::host_route::Machine> {
+        let here = self.client.connection_id();
+        let local = self.client.is_local_daemon();
+        crate::views::host_route::connected_machines(cx)
+            .into_iter()
+            .filter(|m| m.connection_id != here)
+            .filter(|m| {
+                m.machine_id.is_some()
+                    || (local
+                        && m.connection_id != okena_transport::client::LOCAL_DAEMON_CONNECTION_ID)
+            })
+            .collect()
+    }
+
+    /// What to call the machine this session runs on.
+    pub(super) fn machine_name(&self, cx: &App) -> String {
+        crate::views::host_route::host_name(self.client.connection_id(), cx)
+    }
+
+    /// Move the session to another machine: the daemon it runs on stops the
+    /// agent, carries its branch, uncommitted changes and conversation to
+    /// `to`, and the agent resumes there. This session is closed once the
+    /// other machine has it; on failure it resumes where it was.
+    pub(super) fn move_to(&mut self, to: crate::views::host_route::Machine, cx: &mut Context<Self>) {
         if self.moving.is_some() {
             return;
         }
+        let name = to.name.clone();
         self.moving = Some(name.clone());
+        self.move_picker = false;
         cx.notify();
         let client = self.client.clone();
         let daemon_id =
@@ -678,7 +707,10 @@ impl AgentSessionPanel {
             let result = crate::blocking::unblock(move || {
                 client.post_action(okena_core::api::ActionRequest::AgentHandover {
                     project_id: daemon_id,
-                    to,
+                    // For a daemon that predates `to_machine`: its own name
+                    // for the connection, which only this machine's knows.
+                    to: to.name,
+                    to_machine: to.machine_id,
                 })
             })
             .await;
