@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { JsonValue, SetupRow } from "../../api/types";
+import type { SetupRow } from "../../api/types";
 import {
   AUTOMATION_TOGGLES,
   DEFAULT_CLONE_PARENT,
@@ -13,8 +13,6 @@ import {
   connectTasks,
   gitIdentityCommand,
   saveOnePasswordToken,
-  saveSlackToken,
-  slackTargetPatch,
   startedClone,
   takeSecret,
   toggleValue,
@@ -307,109 +305,11 @@ export function TasksAction({ context }: { context: SetupContext }) {
   );
 }
 
-// ── Slack ──────────────────────────────────────────────────────────────────
+// ── Loops and orchestrator ─────────────────────────────────────────────────
 
-/** The bot token (kept on the box, write-only) and where posts go (a setting). */
-export function SlackAction({ context }: { context: SetupContext }) {
-  const { settings } = context;
-  const [dmUser, setDmUser] = useState(settings?.slackDmUser ?? "");
-  const [channel, setChannel] = useState(settings?.slackChannel ?? "");
-  const [busy, setBusy] = useState<"token" | "target" | null>(null);
-  const [tokenOutcome, setTokenOutcome] = useState<Outcome | null>(null);
-  const [targetOutcome, setTargetOutcome] = useState<Outcome | null>(null);
-  const tokenRef = useRef<HTMLInputElement>(null);
-
-  // The settings arrive after the first render, and change when saved elsewhere.
-  const savedDmUser = settings?.slackDmUser;
-  const savedChannel = settings?.slackChannel;
-  useEffect(() => {
-    if (savedDmUser !== undefined) setDmUser(savedDmUser);
-    if (savedChannel !== undefined) setChannel(savedChannel);
-  }, [savedDmUser, savedChannel]);
-
-  const saveToken = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy || !tokenRef.current) return;
-    const token = takeSecret(tokenRef.current);
-    setBusy("token");
-    setTokenOutcome(null);
-    const result = await saveSlackToken(context.post, token);
-    setBusy(null);
-    setTokenOutcome(result);
-    context.onChanged();
-  };
-
-  const saveTarget = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    setBusy("target");
-    setTargetOutcome(null);
-    try {
-      await context.post({ action: "set_settings", patch: slackTargetPatch(dmUser, channel) });
-      setTargetOutcome({ ok: true, message: "Saved." });
-      context.onChanged();
-    } catch (e) {
-      setTargetOutcome(failure(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return (
-    <div className="flex flex-col gap-2">
-      <form className="flex flex-col gap-2" onSubmit={saveToken}>
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label="Bot token">
-            <input
-              ref={tokenRef}
-              className={TEXT_INPUT_CLASS}
-              type="password"
-              name="slack-bot-token"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="xoxb-… (needs chat:write; users:read.email and im:write to DM by email)"
-            />
-          </Field>
-          <button className={SMALL_PRIMARY_BUTTON_CLASS} disabled={busy !== null}>
-            {busy === "token" ? "Saving…" : "Save token"}
-          </button>
-        </div>
-        <OutcomeLine outcome={tokenOutcome} />
-      </form>
-      <form className="flex flex-col gap-2" onSubmit={saveTarget}>
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label="DM (member id or email)">
-            <input
-              className={TEXT_INPUT_CLASS}
-              value={dmUser}
-              placeholder="you@example.com"
-              onChange={(event) => setDmUser(event.target.value)}
-            />
-          </Field>
-          <Field label="Or a channel id">
-            <input
-              className={TEXT_INPUT_CLASS}
-              value={channel}
-              placeholder="C0123456789"
-              onChange={(event) => setChannel(event.target.value)}
-            />
-          </Field>
-          <button className={SMALL_BUTTON_CLASS} disabled={busy !== null}>
-            {busy === "target" ? "Saving…" : "Save"}
-          </button>
-        </div>
-        <OutcomeLine outcome={targetOutcome} />
-      </form>
-    </div>
-  );
-}
-
-// ── Automations ────────────────────────────────────────────────────────────
-
-/** A few switches over `settings.automations`, each one `set_settings` patch. */
+/** A switch for each of `settings.automations.loops` and `.orchestrator`, each one `set_settings` patch. */
 export function AutomationsAction({ context }: { context: SetupContext }) {
-  const { settings, projects } = context;
-  const [intakeProject, setIntakeProject] = useState("");
+  const { settings } = context;
   const [busy, setBusy] = useState<AutomationToggle | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
@@ -417,19 +317,12 @@ export function AutomationsAction({ context }: { context: SetupContext }) {
     return <div className="text-[11px] text-[var(--ok-text-muted)]">Reading the settings…</div>;
   }
 
-  // The intake names a project as the daemon knows it: by name.
-  const project = intakeProject || settings.intakeProject || projects[0]?.name || "";
-
-  const save = async (toggle: AutomationToggle, patch: JsonValue | null) => {
+  const save = async (toggle: AutomationToggle, on: boolean) => {
     if (busy) return;
-    if (!patch) {
-      setOutcome({ ok: false, message: "The intake needs a project to start work in. Add one under Projects first." });
-      return;
-    }
     setBusy(toggle);
     setOutcome(null);
     try {
-      await context.post({ action: "set_settings", patch });
+      await context.post({ action: "set_settings", patch: automationPatch(toggle, on) });
       context.onChanged();
     } catch (e) {
       setOutcome(failure(e));
@@ -454,7 +347,7 @@ export function AutomationsAction({ context }: { context: SetupContext }) {
                   ? "border-[var(--ok-green)] text-[var(--ok-green)]"
                   : "border-[var(--ok-border)] text-[var(--ok-text-muted)]"
               }`}
-              onClick={() => save(toggle.id, automationPatch(toggle.id, !on, settings, project))}
+              onClick={() => save(toggle.id, !on)}
             >
               {on ? "on" : "off"}
             </button>
@@ -462,31 +355,6 @@ export function AutomationsAction({ context }: { context: SetupContext }) {
               <div className="text-[12px] text-[var(--ok-text)]">{toggle.label}</div>
               <div className="text-[11px] text-[var(--ok-text-muted)]">{toggle.explains}</div>
             </div>
-            {toggle.id === "intake" && (
-              <label className="flex items-center gap-1.5 text-[11px] text-[var(--ok-text-muted)]">
-                project
-                <select
-                  className={`${TEXT_INPUT_CLASS} w-auto`}
-                  aria-label="Project the intake starts work in"
-                  value={project}
-                  disabled={busy !== null}
-                  onChange={(event) => {
-                    setIntakeProject(event.target.value);
-                    // Already on: picking another project is a change to save.
-                    if (on) void save("intake", automationPatch("intake", true, settings, event.target.value));
-                  }}
-                >
-                  {projects.length === 0 && <option value="">no projects yet</option>}
-                  {/* A mapped project that is not in the list any more still shows as what is set. */}
-                  {project && !projects.some((p) => p.name === project) && <option value={project}>{project}</option>}
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.name}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
           </div>
         );
       })}
@@ -545,12 +413,13 @@ export function SecretsAction({ context }: { context: SetupContext }) {
 
 // ── cmd-twr ────────────────────────────────────────────────────────────────
 
-/** Bring a cmd-twr setup over: preview, import, then switch cmd-twr off (`CmdTwrImport`). */
+/** Bring a cmd-twr setup over: preview, then import (`CmdTwrImport`). */
 export function CmdTwrAction({ context }: { context: SetupContext }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="text-[11px] text-[var(--ok-text-muted)]">
-        Projects, the task tracker, Slack and automations can be brought over from cmd-twr. Preview lists what
+        Projects, worktrees, conversations, worktree setup and your Linear and 1Password keys can be brought over
+        from cmd-twr. cmd-twr keeps its automations and schedules, and starts agents in okena. Preview lists what
         would come across and changes nothing.
       </div>
       <CmdTwrImport post={context.post} onChanged={context.onChanged} />

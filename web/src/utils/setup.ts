@@ -9,7 +9,6 @@
  */
 import type {
   ActionRequest,
-  ApiAutomationsIntegrations,
   ApiProject,
   ApiTaskConnection,
   JsonValue,
@@ -141,13 +140,6 @@ export function terminalProject(workspace: StateResponse | null): ApiProject | n
     (best, p) => (best === null || p.path.length < best.path.length ? p : best),
     null,
   );
-}
-
-/** Projects automations can be pointed at: repositories, not worktrees or sessions. */
-export function repositoryProjects(workspace: StateResponse | null): ApiProject[] {
-  return (workspace?.projects ?? [])
-    .filter((p) => !p.worktree_info && !isAgentSession(p) && !p.is_creating)
-    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export interface SetupTerminal {
@@ -324,27 +316,7 @@ export async function connectTasks(post: Post, kind: string, apiKey: string): Pr
   }
 }
 
-// ── Slack ──────────────────────────────────────────────────────────────────
-
-/** Store the bot token on the box, then ask whether Slack answers with it. */
-export async function saveSlackToken(post: Post, token: string): Promise<Outcome> {
-  if (!token) return { ok: false, message: "Paste the bot token first." };
-  try {
-    await post({ action: "automations_set_secret", name: "slack_bot_token", value: token });
-  } catch (e) {
-    return { ok: false, message: withoutSecret(errorMessage(e), token) };
-  }
-  try {
-    const checks = (await post({ action: "automations_integrations" })) as ApiAutomationsIntegrations | null;
-    const slack = checks?.slack;
-    if (slack && !slack.ok) {
-      return { ok: false, message: withoutSecret(`The token is saved, but Slack says: ${slack.detail}`, token) };
-    }
-    return { ok: true, message: withoutSecret(`The token is saved. ${slack?.detail ?? ""}`.trim(), token) };
-  } catch {
-    return { ok: true, message: "The token is saved." };
-  }
-}
+// ── Secret files ───────────────────────────────────────────────────────────
 
 /**
  * Store the 1Password service-account token secret files are fetched with.
@@ -360,12 +332,7 @@ export async function saveOnePasswordToken(post: Post, token: string): Promise<O
   }
 }
 
-/** Where Slack posts go: a channel id, else a DM to a member id or an email. */
-export function slackTargetPatch(dmUser: string, channel: string): JsonValue {
-  return { automations: { slack: { dm_user: dmUser.trim(), channel: channel.trim() } } };
-}
-
-// ── Automations ────────────────────────────────────────────────────────────
+// ── Loops and orchestrator ─────────────────────────────────────────────────
 
 /**
  * What the page reads from `get_settings`: these fields and no others. The
@@ -374,16 +341,8 @@ export function slackTargetPatch(dmUser: string, channel: string): JsonValue {
  */
 export interface SetupSettings {
   agentCommand: string;
-  automationsEnabled: boolean;
-  intakeEnabled: boolean;
-  /** The project the intake's `*` (any team) maps to. */
-  intakeProject: string;
-  /** An intake set up already keeps its triggers. */
-  intakeHasTriggers: boolean;
   loopsEnabled: boolean;
-  mainPullEnabled: boolean;
-  slackDmUser: string;
-  slackChannel: string;
+  orchestratorEnabled: boolean;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -399,18 +358,10 @@ function text(value: unknown): string {
 export function readSetupSettings(reply: unknown): SetupSettings {
   const settings = object(reply);
   const automations = object(settings.automations);
-  const intake = object(automations.intake);
-  const slack = object(automations.slack);
   return {
     agentCommand: text(object(settings.harness).agent_command),
-    automationsEnabled: automations.enabled === true,
-    intakeEnabled: intake.enabled === true,
-    intakeProject: text(object(intake.projects)["*"]),
-    intakeHasTriggers: Array.isArray(intake.triggers) && intake.triggers.length > 0,
     loopsEnabled: object(automations.loops).enabled === true,
-    mainPullEnabled: object(automations.main_pull).enabled === true,
-    slackDmUser: text(slack.dm_user),
-    slackChannel: text(slack.channel),
+    orchestratorEnabled: object(automations.orchestrator).enabled === true,
   };
 }
 
@@ -418,73 +369,40 @@ export async function fetchSetupSettings(post: Post): Promise<SetupSettings> {
   return readSetupSettings(await post({ action: "get_settings" }));
 }
 
-export type AutomationToggle = "automations" | "intake" | "loops" | "main_pull";
+export type AutomationToggle = "loops" | "orchestrator";
 
 export const AUTOMATION_TOGGLES: { id: AutomationToggle; label: string; explains: string }[] = [
-  {
-    id: "automations",
-    label: "Automations",
-    explains: "The switch for everything below, and for scheduled jobs.",
-  },
-  {
-    id: "intake",
-    label: "Linear intake",
-    explains: "A ticket assigned to you with the label okena:build starts an agent on it in the project picked here.",
-  },
   {
     id: "loops",
     label: "PR loops",
     explains: "An agent whose session is looped is told about failing checks and review comments until its PR is reviewed or merged.",
   },
   {
-    id: "main_pull",
-    label: "Keep main up to date",
-    explains: "Every 30 minutes each project's default branch is fetched and fast-forwarded. Nothing is merged or rebased.",
+    id: "orchestrator",
+    label: "Orchestrator",
+    explains: "One agent session on the machine that sees and steers the others.",
   },
 ];
 
 export function toggleValue(settings: SetupSettings, toggle: AutomationToggle): boolean {
   switch (toggle) {
-    case "automations":
-      return settings.automationsEnabled;
-    case "intake":
-      return settings.intakeEnabled;
     case "loops":
       return settings.loopsEnabled;
-    case "main_pull":
-      return settings.mainPullEnabled;
+    case "orchestrator":
+      return settings.orchestratorEnabled;
   }
 }
 
 /**
- * The `set_settings` patch of one toggle. The daemon deep-merges it, so an
- * intake's other fields (teams, label prefix, other team mappings) stay as
- * they are; its triggers are written only when it has none. Null when the
- * intake is switched on with no project to map tickets to.
+ * The `set_settings` patch of one toggle. The daemon deep-merges it, so the
+ * section's other fields (the loop's default goal, the orchestrator's mode)
+ * stay as they are.
  */
-export function automationPatch(
-  toggle: AutomationToggle,
-  on: boolean,
-  settings: SetupSettings,
-  intakeProject: string,
-): JsonValue | null {
+export function automationPatch(toggle: AutomationToggle, on: boolean): JsonValue {
   switch (toggle) {
-    case "automations":
-      return { automations: { enabled: on } };
     case "loops":
       return { automations: { loops: { enabled: on } } };
-    case "main_pull":
-      return { automations: { main_pull: { enabled: on } } };
-    case "intake": {
-      if (!on) return { automations: { intake: { enabled: false } } };
-      if (!intakeProject) return null;
-      const intake: { [key: string]: JsonValue } = {
-        enabled: true,
-        projects: { "*": intakeProject },
-        require_assigned_to_me: true,
-      };
-      if (!settings.intakeHasTriggers) intake.triggers = [{ name: "build" }];
-      return { automations: { intake } };
-    }
+    case "orchestrator":
+      return { automations: { orchestrator: { enabled: on } } };
   }
 }

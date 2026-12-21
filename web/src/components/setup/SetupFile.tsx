@@ -15,18 +15,12 @@ import {
   previewIsStale,
   sendImport,
   sendSetupFile,
-  stepsToSwitchOff,
   type FilePanelAction,
   type FilePanelState,
   type ImportState,
 } from "../../utils/setupFile";
 import { TEXT_INPUT_CLASS } from "../claudeStyles";
-import {
-  SECTION_LABEL_CLASS,
-  SMALL_BUTTON_CLASS,
-  SMALL_DANGER_BUTTON_CLASS,
-  SMALL_PRIMARY_BUTTON_CLASS,
-} from "../agents/agentStyles";
+import { SECTION_LABEL_CLASS, SMALL_BUTTON_CLASS, SMALL_PRIMARY_BUTTON_CLASS } from "../agents/agentStyles";
 
 const STEP_COLOR: Record<SetupStepState, string> = {
   todo: "var(--ok-blue)",
@@ -195,7 +189,7 @@ export function SetupFilePanel({ state, dispatch, post, onChanged }: SetupFilePa
         <div className="min-w-0 flex-1">
           <h3 className="text-[13px] font-bold text-[var(--ok-text)]">Setup file</h3>
           <div className="mt-0.5 text-[11px] text-[var(--ok-text-muted)]">
-            What a team's machines have in common: repositories, the agent, the task tracker, automations. Paste
+            What a team's machines have in common: repositories, the agent, the task tracker, PR loops. Paste
             your team's file or pick it, preview what it would do here, then apply it. Your own keys are entered in
             the rows below.
           </div>
@@ -304,19 +298,16 @@ export interface CmdTwrImportViewProps {
   state: ImportState;
   onPreview: () => void;
   onImport: () => void;
-  onSwitchOff: () => void;
 }
 
 const IMPORT_HEADING: Record<ImportState["stage"], string> = {
   none: "",
   preview: "What importing would do",
   imported: "What the import did",
-  disabled: "After switching off in cmd-twr",
 };
 
 /** The import's controls and plan as a function of its state. */
-export function CmdTwrImportView({ state, onPreview, onImport, onSwitchOff }: CmdTwrImportViewProps) {
-  const left = stepsToSwitchOff(state);
+export function CmdTwrImportView({ state, onPreview, onImport }: CmdTwrImportViewProps) {
   const busy = state.busy !== null;
   return (
     <div className="flex flex-col gap-2" data-testid="cmd-twr-import">
@@ -334,7 +325,7 @@ export function CmdTwrImportView({ state, onPreview, onImport, onSwitchOff }: Cm
           {state.busy === "import" ? "Importing…" : "Import"}
         </button>
         <span className="text-[11px] text-[var(--ok-text-muted)]">
-          Importing changes okena only. cmd-twr is left as it is.
+          Importing changes okena only. cmd-twr is left as it is and keeps running its automations.
         </span>
       </div>
       {state.busy === "import" && (
@@ -344,56 +335,24 @@ export function CmdTwrImportView({ state, onPreview, onImport, onSwitchOff }: Cm
       )}
       {state.error && <ErrorLine message={state.error} />}
       {state.plan && <PlanList plan={state.plan} heading={IMPORT_HEADING[state.stage]} />}
-      {left.length > 0 && (
-        <div
-          className="flex flex-col gap-2 rounded-[3px] border border-[var(--ok-yellow)]/60 px-2 py-2"
-          data-testid="cmd-twr-switch-off"
-        >
-          <div className="text-[12px] text-[var(--ok-text)]">
-            cmd-twr is still doing this work too. Until you switch these off there, both tools act on the same
-            tickets and pull requests.
-          </div>
-          <ul className="flex list-disc flex-col gap-1 pl-4 text-[11px] text-[var(--ok-text-secondary)]">
-            {left.map((step) => (
-              <li key={step.id} className="break-words">
-                <span className="text-[var(--ok-text)]">{step.title || step.id}</span>
-                {step.detail ? `: ${step.detail}` : ""}
-              </li>
-            ))}
-          </ul>
-          <div>
-            <button className={SMALL_DANGER_BUTTON_CLASS} disabled={busy} onClick={onSwitchOff}>
-              {state.busy === "disable" ? "Switching off…" : "Switch these off in cmd-twr"}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
 /**
  * "Import from cmd-twr" in the `cmd_twr` row: a dry run that lists what would
- * come across, the import, and, when the daemon leaves steps `todo` after it,
- * switching those off in cmd-twr as a separate decision.
+ * come across, then the import. Nothing in cmd-twr is changed.
  */
 export function CmdTwrImport({ post, onChanged }: { post: Post; onChanged: () => void }) {
   const [state, dispatch] = useReducer(importReducer, NO_IMPORT);
 
-  const run = async (what: "preview" | "import" | "disable") => {
+  const run = async (what: "preview" | "import") => {
     if (state.busy) return;
     dispatch({ type: "start", what });
-    const result = await sendImport(post, what === "preview", what === "disable");
+    const result = await sendImport(post, what === "preview");
     dispatch({ type: "result", what, result });
     if (what !== "preview") onChanged();
   };
 
-  return (
-    <CmdTwrImportView
-      state={state}
-      onPreview={() => run("preview")}
-      onImport={() => run("import")}
-      onSwitchOff={() => run("disable")}
-    />
-  );
+  return <CmdTwrImportView state={state} onPreview={() => run("preview")} onImport={() => run("import")} />;
 }

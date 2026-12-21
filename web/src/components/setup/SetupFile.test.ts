@@ -40,7 +40,7 @@ describe("PlanList", () => {
     steps: [
       step("a", "todo", "Clone widgets", "into ~/code/widgets"),
       step("b", "done", "Agent command", "already claude"),
-      step("c", "blocked", "Slack DM", "git has no user.email on this machine"),
+      step("c", "blocked", "Tracker login", "git has no user.email on this machine"),
       step("d", "failed", "Clone handbook", "repository not found"),
       step("e", "skipped", "Permission mode", "not an option of this agent"),
     ],
@@ -51,7 +51,7 @@ describe("PlanList", () => {
     for (const [id, label, title, detail] of [
       ["a", "to do", "Clone widgets", "into ~/code/widgets"],
       ["b", "done", "Agent command", "already claude"],
-      ["c", "blocked", "Slack DM", "git has no user.email on this machine"],
+      ["c", "blocked", "Tracker login", "git has no user.email on this machine"],
       ["d", "failed", "Clone handbook", "repository not found"],
       ["e", "skipped", "Permission mode", "not an option of this agent"],
     ]) {
@@ -126,8 +126,8 @@ describe("SetupFilePanel", () => {
   });
 
   test("the daemon's refusal is shown as it came", () => {
-    const html = panel({ text: TEXT, error: "automations.slack.bot_token: a setup file holds no secrets" });
-    expect(html).toContain("automations.slack.bot_token: a setup file holds no secrets");
+    const html = panel({ text: TEXT, error: "tasks.api_key: a setup file holds no secrets" });
+    expect(html).toContain("tasks.api_key: a setup file holds no secrets");
   });
 
   test("the export says what it is for, and shows with copy and download", () => {
@@ -147,7 +147,6 @@ describe("CmdTwrImportView", () => {
         state: { ...NO_IMPORT, ...state },
         onPreview: () => {},
         onImport: () => {},
-        onSwitchOff: () => {},
       }),
     );
 
@@ -155,45 +154,33 @@ describe("CmdTwrImportView", () => {
     const html = view({});
     expect(button(html, "Preview import")).not.toContain(DISABLED);
     expect(button(html, "Import")).toContain(DISABLED);
-    expect(html).not.toContain("Switch these off in cmd-twr");
+    expect(html).toContain("keeps running its automations");
   });
 
-  test("a preview shows the plan and enables the import, without the switch-off", () => {
+  test("a preview shows the plan and enables the import", () => {
     const html = view({
       stage: "preview",
-      plan: { steps: [step("p", "todo", "Add project widgets"), step("o", "todo", "Intake off in cmd-twr")] },
+      plan: { steps: [step("p", "todo", "Add project widgets"), step("k", "todo", "Linear key")] },
     });
     expect(html).toContain("What importing would do");
     expect(line(html, "p")).toContain("Add project widgets");
     expect(button(html, "Import")).not.toContain(DISABLED);
-    expect(html).not.toContain("Switch these off in cmd-twr");
   });
 
-  test("after the import, what is still to do is offered to switch off, with the warning above it", () => {
+  test("after the import, the plan is what it did and nothing offers to switch cmd-twr off", () => {
     const html = view({
       stage: "imported",
       plan: {
         steps: [
           step("p", "done", "Add project widgets"),
-          step("o", "todo", "Intake off in cmd-twr", "cmd-twr still picks up labelled tickets"),
+          step("cmd_twr.disable_source", "skipped", "Switch off in cmd-twr", "no longer done: cmd-twr keeps its automations"),
         ],
       },
     });
-    const warning = html.indexOf("both tools act on the same tickets and pull requests");
-    const control = html.indexOf("Switch these off in cmd-twr");
-    expect(warning).toBeGreaterThan(0);
-    expect(control).toBeGreaterThan(warning);
-    const block = html.slice(html.indexOf('data-testid="cmd-twr-switch-off"'));
-    expect(block).toContain("Intake off in cmd-twr");
-    expect(block).toContain("cmd-twr still picks up labelled tickets");
-    expect(block).not.toContain("Add project widgets");
+    expect(html).toContain("What the import did");
+    expect(line(html, "cmd_twr.disable_source")).toContain("skipped");
+    expect(html).not.toContain("Switch these off");
     expect(button(html, "Import")).toContain(DISABLED);
-  });
-
-  test("an import that left nothing to do offers no switch-off", () => {
-    const html = view({ stage: "imported", plan: { steps: [step("p", "done", "Add project widgets")] } });
-    expect(html).not.toContain("Switch these off in cmd-twr");
-    expect(html).not.toContain("both tools act");
   });
 
   test("a daemon without the importer says so and offers nothing to press", () => {

@@ -20,11 +20,9 @@ import {
   saveOnePasswordToken,
   readSetupSettings,
   repoDirectory,
-  saveSlackToken,
   setSetupDismissed,
   setupDismissed,
   shouldAutoOpen,
-  slackTargetPatch,
   startedClone,
   takeSecret,
   terminalInLayout,
@@ -74,14 +72,8 @@ const workspace = (...projects: ApiProject[]) => ({ projects }) as StateResponse
 
 const SETTINGS: SetupSettings = {
   agentCommand: "",
-  automationsEnabled: true,
-  intakeEnabled: false,
-  intakeProject: "",
-  intakeHasTriggers: false,
   loopsEnabled: true,
-  mainPullEnabled: false,
-  slackDmUser: "",
-  slackChannel: "",
+  orchestratorEnabled: false,
 };
 
 describe("the checklist", () => {
@@ -259,7 +251,7 @@ describe("projects", () => {
     expect(cloneState([], { ...clone, pending: false }, false, 0)).toEqual({ state: "done" });
   });
 
-  test("a project still being cloned is not offered for terminals or the intake", () => {
+  test("a project still being cloned is not offered for terminals", () => {
     const creating = project({ id: "c", path: "/a", is_creating: true });
     expect(terminalProject(workspace(creating))).toBeNull();
   });
@@ -277,7 +269,6 @@ describe("projects", () => {
 
 describe("secrets", () => {
   const KEY = "lin_api_NOTAREALKEY123";
-  const TOKEN = "xoxb-000-NOTAREALTOKEN";
 
   test("taking a secret empties its field", () => {
     const field = { value: `  ${KEY} ` };
@@ -338,27 +329,6 @@ describe("secrets", () => {
     expect(d.sent).toEqual([]);
   });
 
-  test("slack: the token is set as a secret, then Slack is asked whether it works", async () => {
-    const d = daemon({
-      automations_set_secret: { secrets: { slack_bot_token: true } },
-      automations_integrations: { slack: { ok: true, detail: "signed in as okena-bot" } },
-    });
-    const outcome = await saveSlackToken(d.post, TOKEN);
-    expect(d.sent).toEqual([
-      { action: "automations_set_secret", name: "slack_bot_token", value: TOKEN },
-      { action: "automations_integrations" },
-    ]);
-    expect(outcome).toEqual({ ok: true, message: "The token is saved. signed in as okena-bot" });
-  });
-
-  test("slack: a token Slack refuses is said to be saved but not working, without the token", async () => {
-    const d = daemon({
-      automations_integrations: { slack: { ok: false, detail: `invalid_auth for ${TOKEN}` } },
-    });
-    const outcome = await saveSlackToken(d.post, TOKEN);
-    expect(outcome).toEqual({ ok: false, message: "The token is saved, but Slack says: invalid_auth for •••" });
-  });
-
   test("1Password: the token is set as the onepassword_token secret and never shown", async () => {
     const OP = "ops_NOTAREALTOKEN456";
     const d = daemon({ automations_set_secret: { secrets: { onepassword_token: true } } });
@@ -370,12 +340,6 @@ describe("secrets", () => {
     expect((await saveOnePasswordToken(empty.post, "")).ok).toBe(false);
     expect(empty.sent).toEqual([]);
   });
-
-  test("slack: where posts go is a settings patch of the two fields", () => {
-    expect(slackTargetPatch(" ada@example.com ", "")).toEqual({
-      automations: { slack: { dm_user: "ada@example.com", channel: "" } },
-    });
-  });
 });
 
 describe("settings", () => {
@@ -383,11 +347,11 @@ describe("settings", () => {
     remote_connections: [{ name: "box", saved_token: "NOT-FOR-THE-PAGE" }],
     harness: { agent_command: "claude" },
     automations: {
-      enabled: true,
-      intake: { enabled: true, projects: { NAN: "books", "*": "widgets" }, triggers: [{ name: "build" }] },
       loops: { enabled: true },
-      main_pull: { enabled: false },
-      slack: { dm_user: "ada@example.com", channel: "" },
+      orchestrator: { enabled: true, mode: "watch" },
+      // Keys an older daemon wrote; nothing reads them any more.
+      enabled: true,
+      intake: { enabled: true, projects: { "*": "widgets" } },
     },
   };
 
@@ -395,56 +359,19 @@ describe("settings", () => {
     const d = daemon({ get_settings: reply });
     const settings = await fetchSetupSettings(d.post);
     expect(d.sent).toEqual([{ action: "get_settings" }]);
-    expect(settings).toEqual({
-      agentCommand: "claude",
-      automationsEnabled: true,
-      intakeEnabled: true,
-      intakeProject: "widgets",
-      intakeHasTriggers: true,
-      loopsEnabled: true,
-      mainPullEnabled: false,
-      slackDmUser: "ada@example.com",
-      slackChannel: "",
-    });
+    expect(settings).toEqual({ agentCommand: "claude", loopsEnabled: true, orchestratorEnabled: true });
     expect(JSON.stringify(settings)).not.toContain("NOT-FOR-THE-PAGE");
   });
 
   test("settings that lack a section read as off", () => {
-    expect(readSetupSettings(null)).toEqual({ ...SETTINGS, automationsEnabled: false, loopsEnabled: false });
+    expect(readSetupSettings(null)).toEqual({ ...SETTINGS, loopsEnabled: false });
   });
 });
 
 describe("automation toggles", () => {
   test("the switches are one patch each", () => {
-    expect(automationPatch("automations", false, SETTINGS, "")).toEqual({ automations: { enabled: false } });
-    expect(automationPatch("loops", true, SETTINGS, "")).toEqual({ automations: { loops: { enabled: true } } });
-    expect(automationPatch("main_pull", true, SETTINGS, "")).toEqual({
-      automations: { main_pull: { enabled: true } },
-    });
-  });
-
-  test("a new intake maps every team to the project and gets the build trigger", () => {
-    expect(automationPatch("intake", true, SETTINGS, "widgets")).toEqual({
-      automations: {
-        intake: {
-          enabled: true,
-          projects: { "*": "widgets" },
-          require_assigned_to_me: true,
-          triggers: [{ name: "build" }],
-        },
-      },
-    });
-  });
-
-  test("an intake that has triggers keeps them", () => {
-    const patch = automationPatch("intake", true, { ...SETTINGS, intakeHasTriggers: true }, "widgets");
-    expect(patch).toEqual({
-      automations: { intake: { enabled: true, projects: { "*": "widgets" }, require_assigned_to_me: true } },
-    });
-  });
-
-  test("the intake is not switched on without a project, and off touches nothing else", () => {
-    expect(automationPatch("intake", true, SETTINGS, "")).toBeNull();
-    expect(automationPatch("intake", false, SETTINGS, "")).toEqual({ automations: { intake: { enabled: false } } });
+    expect(automationPatch("loops", true)).toEqual({ automations: { loops: { enabled: true } } });
+    expect(automationPatch("loops", false)).toEqual({ automations: { loops: { enabled: false } } });
+    expect(automationPatch("orchestrator", true)).toEqual({ automations: { orchestrator: { enabled: true } } });
   });
 });

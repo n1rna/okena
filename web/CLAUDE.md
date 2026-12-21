@@ -74,7 +74,7 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
     by itself and its dismissal (`okena_setup_dismissed` in localStorage, which is per origin
     and so per daemon, like the token), `mayPoll`, the command and request of every row, the
     action sequences (`openSetupTerminal` then `runInSetupTerminal`, `connectTasks`,
-    `saveSlackToken`, `saveOnePasswordToken`), how a background clone is followed in the state (`cloneState`), the
+    `saveOnePasswordToken`), how a background clone is followed in the state (`cloneState`), the
     settings the page reads (`readSetupSettings`) and the patches it writes (`automationPatch`).
   - A row's command is sent only after the page has attached to its terminal (`SetupPage`), and
     `gh` is run with its prompts off (`GITHUB_LOGIN_COMMAND`): its menus fail in this client's
@@ -87,7 +87,7 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
     `renderToStaticMarkup`); `SetupRowActions.tsx` has one component per row.
   - The page shows in place of the projects while `setupOpen`. Picking a project or a session
     closes it; the app's own first pick on load (`select_project` with `auto`) does not.
-  - **Secrets.** The API key, the Slack bot token and the 1Password token are uncontrolled
+  - **Secrets.** The API key and the 1Password token are uncontrolled
     password fields emptied by
     `takeSecret` on submit. Never put one in React state, a log or a message: `Outcome`
     messages go through `withoutSecret`. `get_settings` returns every setting, so only
@@ -103,10 +103,12 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
     - Apply is for the text that was previewed (`canApply`). The panel's whole state is one
       reducer in `SetupView` (`filePanelReducer`) and `close` resets it: a pasted file is
       never kept past the panel, and never goes to localStorage or the store.
-    - `CmdTwrImport` in the `cmd_twr` row sends `machine_import` (`source: "cmd-twr"`):
-      preview, import, and `disable_source: true` only from **Switch these off in cmd-twr**,
-      which shows when steps are still `todo` after the import (`stepsToSwitchOff`). Never
-      pick steps by `id` or `kind`: go by their state.
+    - `CmdTwrImport` in the `cmd_twr` row sends `machine_import` (`source: "cmd-twr"`,
+      `disable_source: false` always): **Preview import**, then **Import**. It brings over
+      projects, worktrees, conversations, worktree setup and the Linear and 1Password keys, and
+      changes nothing in cmd-twr, which keeps its automations and schedules and starts agents in
+      okena. There is no switch-off step any more: a daemon asked for `disable_source` only
+      answers with a skipped `cmd_twr.disable_source` step.
     - `postAction` throws `ActionError` with the HTTP status and body. A daemon that does
       not know an action answers 422 without JSON, which is how `importUnsupported` tells
       "this daemon cannot import yet" from an import that failed.

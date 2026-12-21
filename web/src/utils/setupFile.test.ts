@@ -15,10 +15,8 @@ import {
   planSummary,
   previewIsStale,
   readPlan,
-  remainingSteps,
   sendImport,
   sendSetupFile,
-  stepsToSwitchOff,
   toSetupYaml,
   type FilePanelAction,
   type FilePanelState,
@@ -37,15 +35,12 @@ repositories:
 agent:
   command: claude
 automations:
-  enabled: true
-  intake:
-    projects: { ACME: widgets }
   loops:
+    enabled: true
     merge:
       reviewers: ["{github_login}"]
-  jobs:
-    - name: Morning brief
-      trigger: { kind: schedule, cron: "30 8 * * mon-fri" }
+  orchestrator:
+    enabled: false
 `;
 
 const FILE = {
@@ -57,10 +52,8 @@ const FILE = {
   ],
   agent: { command: "claude" },
   automations: {
-    enabled: true,
-    intake: { projects: { ACME: "widgets" } },
-    loops: { merge: { reviewers: ["{github_login}"] } },
-    jobs: [{ name: "Morning brief", trigger: { kind: "schedule", cron: "30 8 * * mon-fri" } }],
+    loops: { enabled: true, merge: { reviewers: ["{github_login}"] } },
+    orchestrator: { enabled: false },
   },
 };
 
@@ -144,15 +137,13 @@ describe("what each control sends", () => {
     expect(result).toEqual({ ok: true, yaml: toSetupYaml(FILE) });
   });
 
-  test("import: a dry run, the import, then switching the source off", async () => {
+  test("import: a dry run, then the import; the source is never switched off", async () => {
     const { sent, post } = recorder();
-    await sendImport(post, true, false);
-    await sendImport(post, false, false);
-    await sendImport(post, false, true);
+    await sendImport(post, true);
+    await sendImport(post, false);
     expect(sent).toEqual([
       { action: "machine_import", source: "cmd-twr", dry_run: true, disable_source: false },
       { action: "machine_import", source: "cmd-twr", dry_run: false, disable_source: false },
-      { action: "machine_import", source: "cmd-twr", dry_run: false, disable_source: true },
     ]);
   });
 });
@@ -183,11 +174,6 @@ describe("the plan", () => {
       "2 to do · 1 done · 1 blocked · 1 failed · 1 skipped",
     );
     expect(planSummary(plan())).toBe("nothing to do");
-  });
-
-  test("what is left is every step still to do, whatever its kind", () => {
-    expect(remainingSteps(plan("done", "todo", "failed", "todo")).map((s) => s.id)).toEqual(["s1", "s3"]);
-    expect(remainingSteps(null)).toEqual([]);
   });
 });
 
@@ -264,7 +250,7 @@ describe("the setup file panel", () => {
 });
 
 describe("import from cmd-twr", () => {
-  const after = (what: "preview" | "import" | "disable", result: SetupPlan, from: ImportState = NO_IMPORT) =>
+  const after = (what: "preview" | "import", result: SetupPlan, from: ImportState = NO_IMPORT) =>
     importReducer(importReducer(from, { type: "start", what }), { type: "result", what, result: { ok: true, plan: result } });
 
   test("a daemon without the importer is told apart from an import that failed", async () => {
@@ -279,13 +265,9 @@ describe("import from cmd-twr", () => {
       false,
     );
 
-    const result = await sendImport(
-      async () => {
-        throw unknown;
-      },
-      true,
-      false,
-    );
+    const result = await sendImport(async () => {
+      throw unknown;
+    }, true);
     expect(result).toEqual({ ok: false, unsupported: true, message: IMPORT_UNSUPPORTED_MESSAGE });
     const state = importReducer(importReducer(NO_IMPORT, { type: "start", what: "preview" }), {
       type: "result",
@@ -298,34 +280,19 @@ describe("import from cmd-twr", () => {
   });
 
   test("an import that failed says why and can be tried again", async () => {
-    const result = await sendImport(
-      async () => {
-        throw new Error("no cmd-twr config in /data/.config/cmd-twr");
-      },
-      true,
-      false,
-    );
+    const result = await sendImport(async () => {
+      throw new Error("no cmd-twr config in /data/.config/cmd-twr");
+    }, true);
     expect(result).toEqual({ ok: false, message: "no cmd-twr config in /data/.config/cmd-twr" });
   });
 
-  test("import follows a preview", () => {
+  test("import follows a preview, and is not offered again once it ran", () => {
     expect(canImport(NO_IMPORT)).toBe(false);
     const previewed = after("preview", plan("todo", "todo"));
     expect(canImport(previewed)).toBe(true);
-    // A preview's steps are all still to do; none of them is a reason to switch anything off.
-    expect(stepsToSwitchOff(previewed)).toEqual([]);
     expect(canImport(importReducer(previewed, { type: "start", what: "import" }))).toBe(false);
-  });
-
-  test("what the import leaves to do is what switching off is offered for", () => {
-    const imported = after("import", plan("done", "todo", "skipped", "todo"), after("preview", plan("todo")));
-    expect(stepsToSwitchOff(imported).map((s) => s.id)).toEqual(["s1", "s3"]);
+    const imported = after("import", plan("done", "skipped"), previewed);
+    expect(imported.stage).toBe("imported");
     expect(canImport(imported)).toBe(false);
-    expect(stepsToSwitchOff(after("import", plan("done", "skipped")))).toEqual([]);
-    const off = after("disable", plan("done", "done", "skipped", "done"), imported);
-    expect(off.stage).toBe("disabled");
-    expect(stepsToSwitchOff(off)).toEqual([]);
-    // One that did not switch off is still listed, to try again.
-    expect(stepsToSwitchOff(after("disable", plan("done", "todo"), imported)).map((s) => s.id)).toEqual(["s1"]);
   });
 });

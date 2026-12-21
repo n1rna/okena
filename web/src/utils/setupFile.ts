@@ -63,8 +63,12 @@ export function applyRequest(file: JsonValue, dryRun: boolean): ActionRequest {
 
 export const EXPORT_REQUEST: ActionRequest = { action: "machine_setup_export" };
 
-export function importRequest(dryRun: boolean, disableSource: boolean): ActionRequest {
-  return { action: "machine_import", source: "cmd-twr", dry_run: dryRun, disable_source: disableSource };
+/**
+ * The cmd-twr import. `disable_source` is always false: the import changes
+ * nothing in cmd-twr, which keeps its automations and starts work in okena.
+ */
+export function importRequest(dryRun: boolean): ActionRequest {
+  return { action: "machine_import", source: "cmd-twr", dry_run: dryRun, disable_source: false };
 }
 
 // ── The plan ───────────────────────────────────────────────────────────────
@@ -109,15 +113,6 @@ export function planSummary(plan: SetupPlan): string {
 /** Whether a step's detail is why something did not happen, and so is shown loudly. */
 export function needsAttention(step: SetupStep): boolean {
   return step.state === "blocked" || step.state === "failed";
-}
-
-/**
- * The steps still `todo`. After a run that was not a dry run, those are what
- * the daemon left for another action; which ones they are is the daemon's
- * word, never a guess from a step's id or kind.
- */
-export function remainingSteps(plan: SetupPlan | null): SetupStep[] {
-  return plan ? plan.steps.filter((step) => step.state === "todo") : [];
 }
 
 function errorMessage(e: unknown): string {
@@ -253,19 +248,19 @@ export const IMPORT_UNSUPPORTED_MESSAGE =
 
 export type ImportResult = PlanResult | { ok: false; unsupported: true; message: string };
 
-export async function sendImport(post: Post, dryRun: boolean, disableSource: boolean): Promise<ImportResult> {
+export async function sendImport(post: Post, dryRun: boolean): Promise<ImportResult> {
   try {
-    return { ok: true, plan: readPlan(await post(importRequest(dryRun, disableSource))) };
+    return { ok: true, plan: readPlan(await post(importRequest(dryRun))) };
   } catch (e) {
     if (importUnsupported(e)) return { ok: false, unsupported: true, message: IMPORT_UNSUPPORTED_MESSAGE };
     return { ok: false, message: errorMessage(e) };
   }
 }
 
-export type ImportStage = "none" | "preview" | "imported" | "disabled";
+export type ImportStage = "none" | "preview" | "imported";
 
 export interface ImportState {
-  busy: "preview" | "import" | "disable" | null;
+  busy: "preview" | "import" | null;
   /** What `plan` is the answer to. */
   stage: ImportStage;
   plan: SetupPlan | null;
@@ -277,13 +272,12 @@ export interface ImportState {
 export const NO_IMPORT: ImportState = { busy: null, stage: "none", plan: null, error: null, unsupported: false };
 
 export type ImportAction =
-  | { type: "start"; what: "preview" | "import" | "disable" }
-  | { type: "result"; what: "preview" | "import" | "disable"; result: ImportResult };
+  | { type: "start"; what: "preview" | "import" }
+  | { type: "result"; what: "preview" | "import"; result: ImportResult };
 
-const STAGE_AFTER: Record<"preview" | "import" | "disable", ImportStage> = {
+const STAGE_AFTER: Record<"preview" | "import", ImportStage> = {
   preview: "preview",
   import: "imported",
-  disable: "disabled",
 };
 
 export function importReducer(state: ImportState, action: ImportAction): ImportState {
@@ -306,12 +300,4 @@ export function importReducer(state: ImportState, action: ImportAction): ImportS
 /** Import follows a preview, and is not offered again once it ran. */
 export function canImport(state: ImportState): boolean {
   return state.busy === null && state.stage === "preview" && !state.unsupported;
-}
-
-/**
- * The steps an import left for "Switch these off in cmd-twr": whatever is
- * still `todo` after a run that changed things. Empty before the import.
- */
-export function stepsToSwitchOff(state: ImportState): SetupStep[] {
-  return state.stage === "imported" || state.stage === "disabled" ? remainingSteps(state.plan) : [];
 }

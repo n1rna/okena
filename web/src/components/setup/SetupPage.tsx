@@ -6,7 +6,6 @@ import {
   fetchSetupSettings,
   openSetupTerminal,
   runInSetupTerminal,
-  repositoryProjects,
   setSetupDismissed,
   setupDismissed,
   terminalInLayout,
@@ -75,7 +74,6 @@ export function SetupPage() {
   );
 
   const project = useMemo(() => terminalProject(state.workspace), [state.workspace]);
-  const projects = useMemo(() => repositoryProjects(state.workspace), [state.workspace]);
 
   const runInTerminal = async (rowId: string, command: string) => {
     if (!project) return;
@@ -146,7 +144,6 @@ export function SetupPage() {
       refreshing={refreshing}
       dismissed={dismissed}
       settings={settings}
-      projects={projects}
       allProjects={state.workspace?.projects ?? []}
       terminalProject={project}
       post={postAction}

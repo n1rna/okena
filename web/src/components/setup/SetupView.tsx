@@ -12,7 +12,6 @@ import {
   LoginAction,
   ProjectsAction,
   SecretsAction,
-  SlackAction,
   TasksAction,
 } from "./SetupRowActions";
 
@@ -40,8 +39,6 @@ export interface SetupContext {
   onRunInTerminal: (rowId: string, command: string) => void;
   /** The project such a terminal opens in; null when the daemon has none. */
   terminalProject: ApiProject | null;
-  /** Repositories the Linear intake can be pointed at. */
-  projects: ApiProject[];
   /** Every project in the daemon's state, where a clone in progress is followed. */
   allProjects: readonly ApiProject[];
   /** What the page read from `get_settings`; null until it has. */
@@ -204,12 +201,6 @@ function RowAction({ row, context }: { row: SetupRow; context: SetupContext }) {
       return (
         <Controls row={row}>
           <TasksAction context={context} />
-        </Controls>
-      );
-    case "slack":
-      return (
-        <Controls row={row}>
-          <SlackAction context={context} />
         </Controls>
       );
     case "automations":

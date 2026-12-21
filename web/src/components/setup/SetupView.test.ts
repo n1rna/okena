@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ApiProject, SetupRow, SetupState } from "../../api/types";
-import { connectTasks, readSetupSettings, saveSlackToken } from "../../utils/setup";
+import { connectTasks, readSetupSettings, saveOnePasswordToken } from "../../utils/setup";
 import { SetupCount } from "../Sidebar";
 import { OutcomeLine } from "./SetupRowActions";
 import { SetupView, type SetupViewProps } from "./SetupView";
@@ -24,8 +24,7 @@ function render(rows: SetupRow[] | null, extra: Partial<SetupViewProps> = {}): s
     error: null,
     refreshing: false,
     dismissed: false,
-    settings: readSetupSettings({ automations: { enabled: true, loops: { enabled: true } } }),
-    projects: [WIDGETS],
+    settings: readSetupSettings({ automations: { loops: { enabled: true } } }),
     allProjects: [HOME, WIDGETS],
     terminalProject: HOME,
     post: async () => null,
@@ -55,7 +54,7 @@ describe("SetupView", () => {
       row("github", "done", "logged in as ada"),
       row("agent", "todo", "claude is not logged in", "run claude in a terminal"),
       row("git_identity", "error", "git is not installed", "install git"),
-      row("slack", "optional", "not set up", "Settings → Automations"),
+      row("automations", "optional", "loops on, orchestrator off"),
     ]);
     expect(card(html, "github")).toContain('data-state="done"');
     expect(card(html, "github")).toContain("logged in as ada");
@@ -63,7 +62,7 @@ describe("SetupView", () => {
     expect(card(html, "agent")).toContain("run claude in a terminal");
     expect(card(html, "git_identity")).toContain('data-state="error"');
     expect(card(html, "git_identity")).toContain("install git");
-    expect(card(html, "slack")).toContain("optional");
+    expect(card(html, "automations")).toContain("optional");
     expect(html).toContain("2 left to do");
   });
 
@@ -104,9 +103,9 @@ describe("SetupView", () => {
   });
 
   test("the key and the token are password fields that hold no value", () => {
-    const html = render([row("tasks", "optional"), row("slack", "optional"), row("secrets", "todo")]);
+    const html = render([row("tasks", "optional"), row("secrets", "todo")]);
     const passwords = html.match(/<input[^>]*type="password"[^>]*>/g) ?? [];
-    expect(passwords).toHaveLength(3);
+    expect(passwords).toHaveLength(2);
     expect(card(html, "secrets")).toContain("1Password service-account token");
     for (const input of passwords) expect(input).not.toContain("value=");
     expect(card(html, "tasks")).toContain("Linear");
@@ -115,19 +114,17 @@ describe("SetupView", () => {
   test("the automation switches show what the settings say", () => {
     const html = card(
       render([row("automations", "optional")], {
-        settings: readSetupSettings({
-          automations: { enabled: true, intake: { enabled: false }, loops: { enabled: true }, main_pull: {} },
-        }),
+        settings: readSetupSettings({ automations: { loops: { enabled: true }, orchestrator: { enabled: false } } }),
       }),
       "automations",
     );
     const checked = (id: string) =>
       new RegExp(`data-toggle="${id}"[^>]*>\\s*<button[^>]*aria-checked="true"`).test(html);
-    expect(checked("automations")).toBe(true);
-    expect(checked("intake")).toBe(false);
     expect(checked("loops")).toBe(true);
-    expect(checked("main_pull")).toBe(false);
-    expect(html).toContain('<option value="widgets"');
+    expect(checked("orchestrator")).toBe(false);
+    expect(html).toContain("PR loops");
+    expect(html).toContain("Orchestrator");
+    expect(html).not.toContain("<select");
   });
 
   test("the cmd-twr row offers a preview of the import, and the import only after it", () => {
@@ -138,7 +135,8 @@ describe("SetupView", () => {
     expect(html).toContain("okena import cmd-twr --dry-run");
     expect(html).toContain(">Preview import<");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Import</);
-    expect(html).not.toContain("Switch these off in cmd-twr");
+    expect(html).toContain("cmd-twr keeps its automations and schedules, and starts agents in okena");
+    expect(html).not.toContain("Switch these off");
   });
 
   test("the header opens the setup file panel, which starts closed and empty", () => {
@@ -171,7 +169,7 @@ describe("SetupView", () => {
 
 describe("what a submit leaves on screen", () => {
   const KEY = "lin_api_NOTAREALKEY123";
-  const TOKEN = "xoxb-000-NOTAREALTOKEN";
+  const TOKEN = "ops_NOTAREALTOKEN456";
   const shown = (outcome: Parameters<typeof OutcomeLine>[0]["outcome"]) =>
     renderToStaticMarkup(createElement(OutcomeLine, { outcome }));
 
@@ -194,9 +192,9 @@ describe("what a submit leaves on screen", () => {
     expect(shown(accepted) + shown(refused)).not.toContain(KEY);
   });
 
-  test("never the bot token", async () => {
-    const saved = await saveSlackToken(async () => ({ slack: { ok: false, detail: `bad token ${TOKEN}` } }), TOKEN);
-    const failed = await saveSlackToken(async () => {
+  test("never the 1Password token", async () => {
+    const saved = await saveOnePasswordToken(async () => ({ secrets: { onepassword_token: true } }), TOKEN);
+    const failed = await saveOnePasswordToken(async () => {
       throw new Error(`could not write ${TOKEN}`);
     }, TOKEN);
     expect(shown(saved) + shown(failed)).not.toContain(TOKEN);

@@ -687,6 +687,8 @@ export type ActionRequest =
   /** `goal`: null stops the loop, "" is the configured default, else "reviewed" | "merged". */
   | { action: "loop_set"; project_id: string; goal: string | null }
   | { action: "orchestrator_open" }
+  /** Replies `{loops, orchestrator, runs}`: what the PR loops and the orchestrator are doing. */
+  | { action: "supervisor_status" }
   | { action: "list_actions" }
   | { action: "invoke_action"; action_name: string; window?: string | null }
   // Setup (docs/reference/devbox.md § Setup checklist)
@@ -696,15 +698,19 @@ export type ActionRequest =
   /** `provider` is a connection id. Replies `{status, task_count}`. */
   | { action: "tasks_connect_api_key"; provider: string; api_key: string; organization_url?: string }
   /** An empty `value` removes the secret. Replies which secrets are set, never their values. */
-  | { action: "automations_set_secret"; name: "slack_bot_token" | "onepassword_token"; value: string }
+  | { action: "automations_set_secret"; name: "onepassword_token"; value: string }
   | { action: "automations_integrations" }
   // Setup file and import (docs/reference/devbox.md § Setup file). Both reply a `SetupPlan`.
   /** `file` is a setup file as JSON. One long request: it answers when every step ended. */
   | { action: "machine_setup_apply"; file: JsonValue; dry_run: boolean }
   /** Replies this machine's setup as a setup file (JSON). */
   | { action: "machine_setup_export" }
-  /** `disable_source` also switches off in the source what okena took over. */
-  | { action: "machine_import"; source: "cmd-twr"; dry_run: boolean; disable_source: boolean };
+  /**
+   * Brings projects, worktrees, conversations, worktree setup and keys over from cmd-twr.
+   * Changes nothing in cmd-twr. `disable_source` is deprecated: the daemon only answers it
+   * with a skipped step, so this client always sends false.
+   */
+  | { action: "machine_import"; source: "cmd-twr"; dry_run: boolean; disable_source?: false };
 
 // ── Setup plan (okena-core setup_file.rs) ──────────────────────────────────
 
@@ -733,7 +739,7 @@ export interface SetupPlan {
 // serde(rename_all = "snake_case")
 export type SetupState = "done" | "todo" | "error" | "optional";
 
-/** `github`, `git_identity`, `agent`, `projects`, `tasks`, `slack`, `automations`, `secrets`, `cmd_twr`. */
+/** `github`, `git_identity`, `agent`, `projects`, `tasks`, `automations` (loops and orchestrator), `secrets`, `cmd_twr`. */
 export interface SetupRow {
   id: string;
   title: string;
@@ -766,7 +772,6 @@ export interface ApiIntegrationCheck {
 export interface ApiAutomationsIntegrations {
   github: ApiIntegrationCheck;
   linear: ApiIntegrationCheck;
-  slack: ApiIntegrationCheck;
   secrets: Record<string, boolean>;
 }
 
