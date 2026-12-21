@@ -21,7 +21,7 @@ use okena_core::worktree_setup::SecretFile;
 use okena_workspace::settings::SecretsSettings;
 use okena_workspace::worktree_setup::{SecretFetch, SecretFileProvider};
 
-use crate::automations::integrations::{self, ONEPASSWORD_TOKEN};
+use crate::integrations::{self, ONEPASSWORD_TOKEN};
 
 /// The variable both the `op` CLI and the helper read the token from.
 const TOKEN_ENV: &str = "OP_SERVICE_ACCOUNT_TOKEN";

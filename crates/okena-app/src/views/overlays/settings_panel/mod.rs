@@ -120,7 +120,7 @@ pub struct SettingsPanel {
     pub(super) harness_agent_root_input: Entity<SimpleInputState>,
     /// The Library page: origins of every type, adding one, and discovery.
     library: render_library::LibraryPage,
-    /// The Automations page: one machine's jobs, intake, approve and Slack.
+    /// The Automations page: one machine's loops, orchestrator and Fable fallback.
     automations: render_automations::AutomationsPage,
     pub(super) harness_claude_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_copilot_extra_args_input: Entity<SimpleInputState>,
@@ -217,7 +217,14 @@ impl SettingsPanel {
                 .any(|ext| ext.manifest.id == id && ext.settings_view.is_some())
                 .then(|| SettingsCategory::Extension(id.to_string()))
         });
-        let mut panel = Self::new_with_options(workspace, None, category, daemon_endpoint, remote_manager, cx);
+        let mut panel = Self::new_with_options(
+            workspace,
+            None,
+            category,
+            daemon_endpoint,
+            remote_manager,
+            cx,
+        );
         if page == Some(okena_views_extensions::SETTINGS_PAGE)
             && let Some(key) = section
         {
@@ -991,23 +998,25 @@ impl SettingsPanel {
         let automations = render_automations::AutomationsPage::new(cx);
 
         // One per known agent, added to its launches alongside the brief.
-        let extra_args_input =
-            |agent: &'static str, value: &[String], placeholder: &'static str, cx: &mut Context<Self>| {
-                let default = value.join("\n");
-                let input = cx.new(|cx| {
-                    SimpleInputState::new(cx)
-                        .placeholder(placeholder)
-                        .multiline()
-                        .default_value(default)
-                });
-                cx.subscribe(&input, move |_this, entity, _: &InputChangedEvent, cx| {
-                    let val = entity.read(cx).value().to_string();
-                    settings_entity(cx)
-                        .update(cx, |state, cx| state.set_agent_extra_args(agent, val, cx));
-                })
-                .detach();
-                input
-            };
+        let extra_args_input = |agent: &'static str,
+                                value: &[String],
+                                placeholder: &'static str,
+                                cx: &mut Context<Self>| {
+            let default = value.join("\n");
+            let input = cx.new(|cx| {
+                SimpleInputState::new(cx)
+                    .placeholder(placeholder)
+                    .multiline()
+                    .default_value(default)
+            });
+            cx.subscribe(&input, move |_this, entity, _: &InputChangedEvent, cx| {
+                let val = entity.read(cx).value().to_string();
+                settings_entity(cx)
+                    .update(cx, |state, cx| state.set_agent_extra_args(agent, val, cx));
+            })
+            .detach();
+            input
+        };
         let agents = &s.harness.agents;
         let harness_claude_extra_args_input =
             extra_args_input("claude", &agents.claude.extra_args, "--verbose", cx);
@@ -1059,10 +1068,13 @@ impl SettingsPanel {
         let github_host_input = render_library::text_input(cx, "e.g. github.acme.corp", None);
         let gh_path_input =
             render_library::text_input(cx, "e.g. /opt/homebrew/bin/gh", s.gh_path.clone());
-        cx.subscribe(&gh_path_input, |_this, entity, _: &InputChangedEvent, cx| {
-            let val = entity.read(cx).value().to_string();
-            settings_entity(cx).update(cx, |state, cx| state.set_gh_path(val, cx));
-        })
+        cx.subscribe(
+            &gh_path_input,
+            |_this, entity, _: &InputChangedEvent, cx| {
+                let val = entity.read(cx).value().to_string();
+                settings_entity(cx).update(cx, |state, cx| state.set_gh_path(val, cx));
+            },
+        )
         .detach();
 
         // File opener input

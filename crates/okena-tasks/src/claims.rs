@@ -18,7 +18,7 @@ use crate::provider::{TaskError, TaskProvider};
 pub struct ClaimRequest {
     /// The ticket's provider id or key.
     pub task: String,
-    /// The label prefix (`automations.intake.label_prefix`).
+    /// The label prefix (`tickets.label_prefix`).
     pub prefix: String,
     pub mode: StartClaim,
     /// This machine and the session; an empty session is named after the

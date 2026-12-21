@@ -64,16 +64,13 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         // full tree) per selected project, each running its creation hooks.
         // The fast bucket's 10 s cannot cover one worktree, let alone several.
         ActionRequest::TaskStartWork { .. } => ActionClientKind::LongMutation,
-        // An automation run starts a session; an intake round may start work
-        // on several tickets, each the start above.
-        ActionRequest::AutomationsRun { .. }
-        | ActionRequest::AutomationsIntakeRun { .. }
-        | ActionRequest::AutomationsApproveRun { .. }
-        | ActionRequest::AutomationsSetSecret { .. }
-        | ActionRequest::AutomationsIntegrations => ActionClientKind::LongMutation,
+        // Writing a secret, and checking GitHub and Linear answer.
+        ActionRequest::AutomationsSetSecret { .. } | ActionRequest::AutomationsIntegrations => {
+            ActionClientKind::LongMutation
+        }
         // Setting a loop reads its PR and may arm auto-merge through `gh`.
         ActionRequest::LoopSet { .. } => ActionClientKind::LongMutation,
-        // Both read the PR through `gh` on the automations loop, which may be
+        // Both read the PR through `gh` on the supervisor loop, which may be
         // in the middle of its minute; a request also asks GitHub to change it.
         ActionRequest::PrReviewCandidates { .. } | ActionRequest::PrRequestReview { .. } => {
             ActionClientKind::LongMutation
@@ -82,7 +79,7 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::ProjectRunStart { .. } | ActionRequest::ProjectRunControl { .. } => {
             ActionClientKind::LongMutation
         }
-        // Answered by the automations loop, which may be in the middle of
+        // Answered by the supervisor loop, which may be in the middle of
         // its minute; a tool call may start a session or cut a worktree.
         ActionRequest::OrchestratorTool { .. }
         | ActionRequest::OrchestratorPeerTool { .. }
@@ -116,8 +113,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::MachineSetupApply { .. } | ActionRequest::MachineSetupExport => {
             ActionClientKind::LongMutation
         }
-        // An import applies a setup file, then adds worktrees, checks a
-        // Linear key and calls cmd-twr's local API.
+        // An import applies a setup file, then adds worktrees and checks a
+        // Linear key.
         ActionRequest::MachineImport { .. } => ActionClientKind::LongMutation,
         // A preview asks GitHub through `gh`, several calls; a refresh reads
         // them again.

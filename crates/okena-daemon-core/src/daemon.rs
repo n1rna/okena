@@ -867,9 +867,10 @@ impl DaemonCore {
                 reactor.hook_runner.clone(),
                 reactor.hook_monitor.clone(),
             ));
-            // Schedules, GitHub-run triggers, the Linear label intake, PR
-            // auto-approve: started through the daemon's own bridge.
-            tokio::task::spawn_local(crate::automations::run_automations(
+            // The supervisor: ticket claims, loops, the orchestrator's wakes,
+            // the fleet curator and project runs, through the daemon's own
+            // bridge. Schedules and triggers are cmd-twr's (ADR-0014).
+            tokio::task::spawn_local(crate::automations::run_supervisor(
                 reactor.workspace.clone(),
                 settings.clone(),
                 self_bridge.clone(),

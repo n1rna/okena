@@ -494,9 +494,7 @@ mod tests {
             | ProjectVerify => Some("opus"),
             TaskBreakDown | TaskCreate | TaskRefine | SpecDraft | DocumentRefine
             | KnowledgeDraft | FreeformDraft | ProjectScan | ProjectsScan | MachineSetup
-            | TestEnvDetect => {
-                Some("sonnet")
-            }
+            | TestEnvDetect => Some("sonnet"),
             // Building an extension is implementation work, not a helper;
             // shaping a spec decides the work of every agent after it.
             ExtensionBuild | SpecBuild | SessionToSpec | WireframeCreate => Some("opus"),
@@ -565,13 +563,20 @@ mod tests {
         // holds it too, and the store is listed first, so the store wins.
         let store = tempfile::tempdir().expect("tempdir");
         let project = tempfile::tempdir().expect("tempdir");
-        write(store.path(), "templates/briefs/agent-session.md", "Store: {goal}");
+        write(
+            store.path(),
+            "templates/briefs/agent-session.md",
+            "Store: {goal}",
+        );
         write(
             project.path(),
             "templates/briefs/agent-session.md",
             "Project: {goal}",
         );
-        let layers = [("store:acme", store.path()), ("path:/p/web", project.path())];
+        let layers = [
+            ("store:acme", store.path()),
+            ("path:/p/web", project.path()),
+        ];
 
         let b = brief(Flow::AgentSession, &layers, &vars(&[("goal", "ship it")]));
         assert_eq!(b.text(), "Store: ship it");
@@ -616,7 +621,11 @@ mod tests {
         assert!(!b.text().starts_with("Old:"), "{}", b.text());
 
         // The same words at the new path do apply.
-        write(store.path(), "templates/briefs/agent-session.md", "New: {goal}");
+        write(
+            store.path(),
+            "templates/briefs/agent-session.md",
+            "New: {goal}",
+        );
         let b = brief(Flow::AgentSession, &layers, &vars(&[("goal", "g")]));
         assert_eq!(b.text(), "New: g");
     }
@@ -633,7 +642,11 @@ mod tests {
             "---\nfor: agent-session\n---\n\n",
         );
         write(first.path(), "templates/partials/reporting.md", "   \n");
-        write(second.path(), "templates/briefs/agent-session.md", "Second: {goal}");
+        write(
+            second.path(),
+            "templates/briefs/agent-session.md",
+            "Second: {goal}",
+        );
         write(
             second.path(),
             "templates/partials/reporting.md",
@@ -643,7 +656,10 @@ mod tests {
 
         let b = brief(Flow::AgentSession, &layers, &vars(&[("goal", "g")]));
         assert_eq!(b.text(), "Second: g");
-        assert_eq!(super::partial_from(&layers, "reporting").as_deref(), Some("Ping #eng."));
+        assert_eq!(
+            super::partial_from(&layers, "reporting").as_deref(),
+            Some("Ping #eng.")
+        );
     }
 
     #[test]
@@ -657,8 +673,15 @@ mod tests {
             "templates/partials/reporting.md",
             "Ping us in #eng when stuck.",
         );
-        write(project.path(), "templates/briefs/spec-draft.md", "Draft it: {change}");
-        let layers = [("store:acme", store.path()), ("path:/p/web", project.path())];
+        write(
+            project.path(),
+            "templates/briefs/spec-draft.md",
+            "Draft it: {change}",
+        );
+        let layers = [
+            ("store:acme", store.path()),
+            ("path:/p/web", project.path()),
+        ];
 
         let session: Vars = Flow::AgentSession
             .variables()
@@ -668,7 +691,11 @@ mod tests {
         let b = brief(Flow::AgentSession, &layers, &session);
         // Its template is still okena's; only the store's partial is theirs.
         assert_eq!(b.source, Source::Builtin);
-        assert!(b.text().ends_with("Ping us in #eng when stuck."), "{}", b.text());
+        assert!(
+            b.text().ends_with("Ping us in #eng when stuck."),
+            "{}",
+            b.text()
+        );
 
         let d = brief(Flow::SpecDraft, &layers, &vars(&[("change", "add-login")]));
         assert_eq!(
@@ -685,8 +712,15 @@ mod tests {
         let store = tempfile::tempdir().expect("tempdir");
         let project = tempfile::tempdir().expect("tempdir");
         let rel = super::defaults::skill_path("project-map");
-        write(project.path(), &rel, "---\nname: project-map\n---\nTheirs.\n");
-        let layers = [("store:acme", store.path()), ("path:/p/web", project.path())];
+        write(
+            project.path(),
+            &rel,
+            "---\nname: project-map\n---\nTheirs.\n",
+        );
+        let layers = [
+            ("store:acme", store.path()),
+            ("path:/p/web", project.path()),
+        ];
 
         // Only the project root has it, so it wins over the built-in.
         let s = super::skill("project-map", &layers).expect("skill");
@@ -712,8 +746,15 @@ mod tests {
         write(project.path(), "templates/briefs/spec-draft.md", "Theirs");
         write(store.path(), &skill, "---\nname: project-map\n---\nOurs\n");
         // An empty file is not an override, here as at launch.
-        write(store.path(), "templates/briefs/spec-draft.md", "---\nfor: x\n---\n");
-        let layers = [("store:acme", store.path()), ("path:/p/web", project.path())];
+        write(
+            store.path(),
+            "templates/briefs/spec-draft.md",
+            "---\nfor: x\n---\n",
+        );
+        let layers = [
+            ("store:acme", store.path()),
+            ("path:/p/web", project.path()),
+        ];
 
         assert_eq!(
             super::supplied_by(&layers, "templates/briefs/spec-draft.md").map(|(k, _)| k),
@@ -723,7 +764,10 @@ mod tests {
             super::supplied_by(&layers, &skill).map(|(k, _)| k),
             Some("store:acme")
         );
-        assert_eq!(super::supplied_by(&layers, "templates/briefs/task-start.md"), None);
+        assert_eq!(
+            super::supplied_by(&layers, "templates/briefs/task-start.md"),
+            None
+        );
 
         // Only the kinds that have defaults are layered at all.
         assert!(super::is_layered("templates/partials/reporting.md"));
@@ -771,7 +815,11 @@ mod tests {
     fn a_flow_the_root_does_not_override_falls_through() {
         // Overriding one flow must not mean supplying all six.
         let dir = tempfile::tempdir().expect("tempdir");
-        write(dir.path(), "templates/briefs/agent-session.md", "Ours: {goal}");
+        write(
+            dir.path(),
+            "templates/briefs/agent-session.md",
+            "Ours: {goal}",
+        );
         let b = brief(Flow::SpecDraft, &[("acme-eng", dir.path())], &Vars::new());
         assert_eq!(b.source, Source::Builtin);
     }
@@ -784,7 +832,11 @@ mod tests {
             "templates/briefs/agent-session.md",
             "---\nfor: agent-session\n---\n\n",
         );
-        let b = brief(Flow::AgentSession, &[("acme-eng", dir.path())], &Vars::new());
+        let b = brief(
+            Flow::AgentSession,
+            &[("acme-eng", dir.path())],
+            &Vars::new(),
+        );
         assert_eq!(b.source, Source::Builtin);
     }
 
@@ -854,8 +906,7 @@ mod tests {
     #[test]
     fn a_missing_or_empty_skill_override_falls_back() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let source =
-            || super::skill("project-map", &[("acme-eng", dir.path())]).map(|s| s.source);
+        let source = || super::skill("project-map", &[("acme-eng", dir.path())]).map(|s| s.source);
         assert_eq!(source(), Some(Source::Builtin));
         write(dir.path(), "skills/project-map/SKILL.md", "\n\n");
         assert_eq!(source(), Some(Source::Builtin));
@@ -895,7 +946,10 @@ mod tests {
         let text = builtin(Flow::TasksCoordinate);
         assert!(!text.contains("{branch}"), "{text}");
         assert!(text.contains("no worktree of your own"), "{text}");
-        assert!(text.contains("`okena_start_work` creates the worktrees"), "{text}");
+        assert!(
+            text.contains("`okena_start_work` creates the worktrees"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -944,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_prompt_pulls_its_partials_from_the_roots() {
+    fn a_prompt_pulls_its_partials_from_the_roots() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layers = [("store:acme", dir.path())];
         write(
@@ -952,10 +1006,11 @@ mod tests {
             "templates/partials/morning-brief.md",
             "Summarise {project} overnight.",
         );
+        write(dir.path(), "templates/partials/sign-off.md", "Report back.");
         let vars = Vars::from([("project", "nance".to_string())]);
-        let out = super::text("{>morning-brief} Then {>automation-append}", &layers, &vars);
+        let out = super::text("{>morning-brief} Then {>sign-off}", &layers, &vars);
         assert!(out.is_complete(), "{:?}", out.unknown);
-        assert!(out.text.starts_with("Summarise nance overnight. Then The trigger"), "{}", out.text);
+        assert_eq!(out.text, "Summarise nance overnight. Then Report back.");
         // A partial nobody has stays visible.
         assert_eq!(super::text("{>nope}", &layers, &vars).unknown, [">nope"]);
     }
@@ -965,7 +1020,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let layers = [("store:acme", dir.path())];
         let vars = Vars::from([("pr", "#7".to_string())]);
-        assert!(brief(Flow::LoopCiFailed, &[], &vars).text().contains("CI failed on #7"));
+        assert!(
+            brief(Flow::LoopCiFailed, &[], &vars)
+                .text()
+                .contains("CI failed on #7")
+        );
         write(
             dir.path(),
             "templates/briefs/loop-ci-failed.md",
@@ -1149,8 +1208,11 @@ mod tests {
             &vars(&[("reason", "check CI on #12"), ("minutes", "15")]),
         );
         assert!(out.is_complete(), "{:?}", out.unknown);
-        assert!(out.text.starts_with("[okena] Wake: check CI on #12\n"), "{}", out.text);
+        assert!(
+            out.text.starts_with("[okena] Wake: check CI on #12\n"),
+            "{}",
+            out.text
+        );
         assert!(out.text.contains("15 min ago"), "{}", out.text);
     }
-
 }

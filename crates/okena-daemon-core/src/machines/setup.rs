@@ -98,8 +98,6 @@ pub struct Facts {
     /// directory a new profile starts with ([`counts_as_project`]).
     pub projects: usize,
     pub task_connections: Vec<TaskConnection>,
-    pub slack_token: bool,
-    pub slack_target: bool,
     pub automations: Automations,
     /// Set when some project's effective worktree setup names secret files.
     pub secret_files: Option<SecretFiles>,
@@ -152,21 +150,18 @@ impl SecretFiles {
     }
 }
 
-/// `settings.automations`, as far as the checklist reports it.
+/// `settings.automations`, as far as the checklist reports it: how the
+/// daemon supervises agents.
 #[derive(Clone, Debug, Default)]
 pub struct Automations {
-    pub enabled: bool,
-    pub jobs: usize,
-    pub intake: bool,
-    pub auto_approve: bool,
     pub loops: bool,
+    pub orchestrator: bool,
 }
 
 impl Facts {
     /// Read the profile's files for what settings do not hold: the task
-    /// connections and whether the Slack token is set. Blocking.
+    /// connections. Blocking.
     pub fn read(settings: &AppSettings, projects: usize) -> Self {
-        use crate::automations::slack;
         let automations = &settings.automations;
         Self {
             agent_command: settings.harness.agent_command.clone().unwrap_or_default(),
@@ -179,14 +174,9 @@ impl Facts {
                     name: c.name,
                 })
                 .collect(),
-            slack_token: slack::has_token(),
-            slack_target: slack::has_target(&automations.slack),
             automations: Automations {
-                enabled: automations.enabled,
-                jobs: automations.jobs.len(),
-                intake: automations.intake.enabled,
-                auto_approve: automations.auto_approve.enabled,
                 loops: automations.loops.enabled,
+                orchestrator: automations.orchestrator.enabled,
             },
             secret_files: None,
             cmd_twr_import: okena_core::profiles::try_current()
@@ -245,7 +235,6 @@ pub fn status(facts: &Facts, env: &Env) -> SetupStatus {
             agent(facts, env),
             projects(facts),
             tasks(facts),
-            slack(facts),
             automations(facts),
         ];
         let github = github.join().unwrap_or_else(|_| {
@@ -272,8 +261,7 @@ fn row(id: &str, state: SetupState, detail: impl Into<String>, hint: &str) -> Se
         "agent" => "Agent CLI",
         "projects" => "Projects",
         "tasks" => "Task tracker",
-        "slack" => "Slack",
-        "automations" => "Automations",
+        "automations" => "Loops and orchestrator",
         "secrets" => "Secret files",
         "cmd_twr" => "Import from cmd-twr",
         other => other,
@@ -489,64 +477,18 @@ fn tasks(facts: &Facts) -> SetupRow {
     }
 }
 
-fn slack(facts: &Facts) -> SetupRow {
-    match (facts.slack_token, facts.slack_target) {
-        (true, true) => row(
-            "slack",
-            SetupState::Done,
-            "bot token set, and a channel or DM to post to",
-            "",
-        ),
-        (false, false) => row(
-            "slack",
-            SetupState::Optional,
-            "not set up",
-            "Settings → Automations: the bot token, and a channel or a DM user",
-        ),
-        (true, false) => row(
-            "slack",
-            SetupState::Todo,
-            "bot token set, but no channel or DM user",
-            "okena settings set automations.slack '{\"dm_user\":\"<email>\"}'",
-        ),
-        (false, true) => row(
-            "slack",
-            SetupState::Todo,
-            "no bot token",
-            "Settings → Automations, or the automations_set_secret action (slack_bot_token)",
-        ),
-    }
-}
-
 fn automations(facts: &Facts) -> SetupRow {
     let a = &facts.automations;
-    if !a.enabled {
-        return row(
-            "automations",
-            SetupState::Optional,
-            "off",
-            "okena settings set automations.enabled true",
-        );
-    }
     let on = |flag: bool| if flag { "on" } else { "off" };
-    let jobs = match a.jobs {
-        1 => "1 job".to_string(),
-        n => format!("{n} jobs"),
-    };
-    let detail = format!(
-        "{jobs}, intake {}, auto-approve {}, loops {}",
-        on(a.intake),
-        on(a.auto_approve),
-        on(a.loops)
-    );
-    // The switch and the loops are on from the start, so they alone do not
-    // say anyone set automations up.
-    if a.jobs == 0 && !a.intake && !a.auto_approve {
+    let detail = format!("loops {}, orchestrator {}", on(a.loops), on(a.orchestrator));
+    // Both are on in a new profile; loops are what carries an agent's PR,
+    // so a machine with them off is the one with something left to choose.
+    if !a.loops {
         return row(
             "automations",
             SetupState::Optional,
             detail,
-            "okena settings set automations.<key> <json>: jobs, intake, auto_approve",
+            "okena settings set automations.loops '{\"enabled\":true}'",
         );
     }
     row("automations", SetupState::Done, detail, "")
@@ -607,17 +549,10 @@ fn cmd_twr(facts: &Facts, env: &Env) -> Option<SetupRow> {
         // An import that left nothing failed or blocked settles the row,
         // whatever else the machine has or lacks.
         Some(marker) if marker.complete() => {
-            let still_on = match marker.still_on {
-                0 => String::new(),
-                1 => "; 1 cmd-twr automation is still on beside okena's (okena import cmd-twr --disable-source)".to_string(),
-                n => format!(
-                    "; {n} cmd-twr automations are still on beside okena's (okena import cmd-twr --disable-source)"
-                ),
-            };
             return Some(row(
                 "cmd_twr",
                 SetupState::Done,
-                format!("imported {}{still_on}", marker.imported_at),
+                format!("imported {}", marker.imported_at),
                 "",
             ));
         }
@@ -872,7 +807,6 @@ mod tests {
                 "agent",
                 "projects",
                 "tasks",
-                "slack",
                 "automations"
             ]
         );
@@ -1078,51 +1012,27 @@ mod tests {
     }
 
     #[test]
-    fn slack_is_optional_when_untouched_and_a_todo_when_half_set() {
-        let state = |token, target| {
-            slack(&Facts {
-                slack_token: token,
-                slack_target: target,
-                ..Facts::default()
-            })
-            .state
-        };
-        assert_eq!(state(false, false), SetupState::Optional);
-        assert_eq!(state(true, false), SetupState::Todo);
-        assert_eq!(state(false, true), SetupState::Todo);
-        assert_eq!(state(true, true), SetupState::Done);
-    }
-
-    #[test]
     fn automations_report_what_is_on() {
-        assert_eq!(automations(&Facts::default()).state, SetupState::Optional);
-        // What a new profile has: the switch and the loops on, nothing set.
-        let untouched = automations(&Facts {
+        let off = automations(&Facts {
             automations: Automations {
-                enabled: true,
-                loops: true,
-                ..Automations::default()
+                loops: false,
+                orchestrator: true,
             },
             ..Facts::default()
         });
-        assert_eq!(untouched.state, SetupState::Optional);
-        assert_eq!(
-            untouched.detail,
-            "0 jobs, intake off, auto-approve off, loops on"
-        );
-        assert!(!untouched.hint.is_empty());
+        assert_eq!(off.state, SetupState::Optional);
+        assert_eq!(off.detail, "loops off, orchestrator on");
+        assert!(off.hint.contains("automations.loops"));
+        // What a new profile has: both on.
         let on = automations(&Facts {
             automations: Automations {
-                enabled: true,
-                jobs: 1,
-                intake: true,
-                auto_approve: false,
                 loops: true,
+                orchestrator: true,
             },
             ..Facts::default()
         });
         assert_eq!(on.state, SetupState::Done);
-        assert_eq!(on.detail, "1 job, intake on, auto-approve off, loops on");
+        assert_eq!(on.detail, "loops on, orchestrator on");
     }
 
     #[test]
@@ -1272,15 +1182,6 @@ mod tests {
         assert_eq!(done.state, SetupState::Done);
         assert_eq!(done.detail, "imported 20261209-141500");
         assert_eq!(done.hint, "");
-
-        let beside = with(Marker {
-            imported_at: "20261209-141500".into(),
-            still_on: 3,
-            ..Marker::default()
-        });
-        assert_eq!(beside.state, SetupState::Done);
-        assert!(beside.detail.contains("3 cmd-twr automations are still on"));
-        assert!(beside.detail.contains("--disable-source"));
 
         let unfinished = with(Marker {
             imported_at: "20261209-141500".into(),

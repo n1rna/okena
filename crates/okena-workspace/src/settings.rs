@@ -1393,11 +1393,20 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gh_path: Option<String>,
 
-    /// Scheduled and triggered agent runs, the Linear label intake, PR
-    /// auto-approve and Slack notifications, run by the daemon
-    /// (`docs/reference/automations.md`).
+    /// How the daemon supervises agents: loops, the orchestrator, the fleet
+    /// curator, the Fable-limit fallback (`docs/reference/automations.md`).
+    /// The key keeps its old name; the schedules and triggers it once also
+    /// held moved to cmd-twr (ADR-0014), and their keys are ignored.
     #[serde(default)]
     pub automations: okena_automations::AutomationsConfig,
+
+    /// What a start of work on a ticket uses: the claim label prefix, the
+    /// task connection to fall back to, team → project for project runs
+    /// (`docs/reference/automations.md#ticket-claims`). A file from before
+    /// it has these under `automations.intake`; [`migrate_settings`] moves
+    /// them here.
+    #[serde(default, skip_serializing_if = "is_default_tickets")]
+    pub tickets: okena_automations::TicketsConfig,
 
     /// Joining machines over SSH (`docs/reference/remote.md` § Machines over
     /// SSH): the repository okena is built from on the box.
@@ -1607,6 +1616,7 @@ impl Default for AppSettings {
             wireframes: WireframeSettings::default(),
             gh_path: None,
             automations: Default::default(),
+            tickets: Default::default(),
             machines: Default::default(),
             status_board: StatusBoardSettings::default(),
             show_focused_border: default_show_focused_border(),
@@ -2011,6 +2021,7 @@ fn migrate_settings(mut settings: AppSettings) -> AppSettings {
         settings.version = 6;
     }
     settings.ensure_spaces();
+    adopt_legacy_intake(&mut settings);
 
     // Ensure version is current
     if settings.version < SETTINGS_VERSION {
@@ -2023,6 +2034,20 @@ fn migrate_settings(mut settings: AppSettings) -> AppSettings {
     }
 
     settings
+}
+
+fn is_default_tickets(tickets: &okena_automations::TicketsConfig) -> bool {
+    *tickets == okena_automations::TicketsConfig::default()
+}
+
+/// The claim label prefix, the task connection and team → project lived
+/// under `automations.intake` before the label intake moved to cmd-twr
+/// (ADR-0014). Carry them to `tickets`, where claims and project runs read
+/// them now; the rest of the old intake is dropped on the next save.
+fn adopt_legacy_intake(settings: &mut AppSettings) {
+    if let Some(legacy) = settings.automations.legacy_intake.take() {
+        settings.tickets.adopt_legacy(&legacy);
+    }
 }
 
 /// Turn the old per-product extensions on in `enabled_extensions` into Usage
@@ -2042,7 +2067,10 @@ fn fold_into_usage_and_status(settings: &mut AppSettings) {
     };
     let agents = pick(&[(claude, "claude"), (codex, "codex")]);
     let services = pick(&[(claude, "claude"), (codex, "codex"), (github, "github")]);
-    for (id, key, chosen) in [("usage", "agents", agents), ("status", "services", services)] {
+    for (id, key, chosen) in [
+        ("usage", "agents", agents),
+        ("status", "services", services),
+    ] {
         if chosen.is_empty() {
             continue;
         }
@@ -2487,7 +2515,10 @@ mod tests {
         assert_eq!(migrated.version, SETTINGS_VERSION);
         // Through v3's "claude-code" to v4's Usage and Status.
         assert!(migrated.enabled_extensions.contains("usage"));
-        assert_eq!(migrated.extension_settings["usage"]["agents"], serde_json::json!(["claude"]));
+        assert_eq!(
+            migrated.extension_settings["usage"]["agents"],
+            serde_json::json!(["claude"])
+        );
         assert!(!migrated.enabled_extensions.contains("claude-code"));
     }
 
@@ -2496,7 +2527,10 @@ mod tests {
         let json = r#"{"version": 2, "codex_integration": true}"#;
         let settings: AppSettings = serde_json::from_str(json).unwrap();
         let migrated = migrate_settings(settings);
-        assert_eq!(migrated.extension_settings["usage"]["agents"], serde_json::json!(["codex"]));
+        assert_eq!(
+            migrated.extension_settings["usage"]["agents"],
+            serde_json::json!(["codex"])
+        );
     }
 
     #[test]
@@ -2536,7 +2570,10 @@ mod tests {
         assert!(!on.contains("claude-code") && !on.contains("github"));
         let ext = &migrated.extension_settings;
         assert_eq!(ext["usage"]["agents"], serde_json::json!(["claude"]));
-        assert_eq!(ext["status"]["services"], serde_json::json!(["claude", "github"]));
+        assert_eq!(
+            ext["status"]["services"],
+            serde_json::json!(["claude", "github"])
+        );
         // Claude's login dir stays where the daemon reads it.
         assert_eq!(ext["claude-code"]["config_dir"], "~/.claude-work");
     }
@@ -2566,8 +2603,10 @@ mod tests {
         // user who never arranged anything gets no key written at all.
         // The order belongs to a space now (QBL-430), so it round-trips there.
         let mut arranged = AppSettings::default();
-        arranged.active_space_mut().library.knowledge.order =
-            vec!["path:/repo/.okena/knowledge".into(), "store:acme-eng".into()];
+        arranged.active_space_mut().library.knowledge.order = vec![
+            "path:/repo/.okena/knowledge".into(),
+            "store:acme-eng".into(),
+        ];
         let written = serde_json::to_string(&arranged).expect("serialize");
         let read_back: AppSettings = serde_json::from_str(&written).expect("deserialize");
         assert_eq!(
@@ -2588,7 +2627,10 @@ mod tests {
                 .expect("an older file still loads");
         old.ensure_spaces();
         assert!(old.active_space().library.knowledge.order.is_empty());
-        assert_eq!(old.active_space().library.knowledge.clone_dir.as_deref(), Some("~/k"));
+        assert_eq!(
+            old.active_space().library.knowledge.clone_dir.as_deref(),
+            Some("~/k")
+        );
     }
 
     #[test]
@@ -2655,7 +2697,10 @@ mod tests {
             "harness": { "spec_repo": "~/legacy", "specs": { "folders": ["~/specs"] } }
         }"#;
         let migrated = migrate_settings(serde_json::from_str(json).expect("loads"));
-        assert_eq!(migrated.active_space().library.spec.folders, ["~/legacy", "~/specs"]);
+        assert_eq!(
+            migrated.active_space().library.spec.folders,
+            ["~/legacy", "~/specs"]
+        );
     }
 
     #[test]
@@ -2676,7 +2721,10 @@ mod tests {
         // And it round-trips without gaining a space.
         let back: AppSettings = serde_json::from_str(&saved).expect("reload");
         assert_eq!(back.spaces.len(), 1);
-        assert_eq!(back.active_space().library.spec.folders, ["~/legacy", "~/s"]);
+        assert_eq!(
+            back.active_space().library.spec.folders,
+            ["~/legacy", "~/s"]
+        );
     }
 
     #[test]
@@ -2711,24 +2759,36 @@ mod tests {
             default.library.knowledge.order,
             ["store:acme-eng", "path:/repo/.okena/knowledge"]
         );
-        assert!(default.library.knowledge.stores.is_none(), "Default still follows every store");
+        assert!(
+            default.library.knowledge.stores.is_none(),
+            "Default still follows every store"
+        );
 
         let client = migrated.active_space();
         assert!(!client.library.spec.registry);
         assert_eq!(client.library.spec.folders, ["~/client-a/specs"]);
-        assert_eq!(client.library.spec.config_dir.as_deref(), Some("~/.cfg/openspec"));
+        assert_eq!(
+            client.library.spec.config_dir.as_deref(),
+            Some("~/.cfg/openspec")
+        );
         assert!(!client.library.knowledge.projects);
         assert_eq!(
             client.library.knowledge.stores.as_deref(),
             Some(&["client-eng".to_string()][..])
         );
         assert_eq!(client.library.knowledge.order, ["store:client-eng"]);
-        assert_eq!(client.library.knowledge.clone_dir.as_deref(), Some("~/client-a/k"));
+        assert_eq!(
+            client.library.knowledge.clone_dir.as_deref(),
+            Some("~/client-a/k")
+        );
 
         // Saved again there is one key per space, and it reads back the same.
         let saved = serde_json::to_value(&migrated).expect("serialize");
         for space in saved["spaces"].as_array().expect("spaces") {
-            assert!(space.get("specs").is_none() && space.get("knowledge").is_none(), "{space}");
+            assert!(
+                space.get("specs").is_none() && space.get("knowledge").is_none(),
+                "{space}"
+            );
             assert!(space.get("library").is_some(), "{space}");
         }
         let back: AppSettings = serde_json::from_value(saved).expect("reload");
@@ -2740,7 +2800,10 @@ mod tests {
         let settings = AppSettings::default();
         assert_eq!(settings.spaces.len(), 1);
         assert!(settings.active_space().is_default());
-        assert_eq!(settings.active_space().connection.as_deref(), Some("linear"));
+        assert_eq!(
+            settings.active_space().connection.as_deref(),
+            Some("linear")
+        );
     }
 
     #[test]
@@ -2773,7 +2836,10 @@ mod tests {
         settings.spaces.push(second);
         settings.ensure_spaces();
         assert_eq!(settings.spaces.len(), 2);
-        assert_eq!(settings.space("client-a").map(|s| s.name.as_str()), Some("Client A"));
+        assert_eq!(
+            settings.space("client-a").map(|s| s.name.as_str()),
+            Some("Client A")
+        );
     }
 
     #[test]
@@ -2792,7 +2858,9 @@ mod tests {
         let mut settings = AppSettings::default();
         let mut client = SpaceData::new("client-a", "Client A");
         client.connection = Some("linear-2".into());
-        client.tasks.toggle_group(okena_core::tasks::GroupAxis::Project, "alpha");
+        client
+            .tasks
+            .toggle_group(okena_core::tasks::GroupAxis::Project, "alpha");
         client.library.spec.folders = vec!["~/client-a/specs".into()];
         settings.spaces.push(client);
         settings.active_space = "client-a".into();
@@ -3052,7 +3120,10 @@ mod tests {
         let fresh: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(fresh.agent_panel_pins, vec!["studio".to_string()]);
         let none: AppSettings = serde_json::from_str(r#"{"agent_panel_pins": []}"#).unwrap();
-        assert!(none.agent_panel_pins.is_empty(), "an unpinned studio stays unpinned");
+        assert!(
+            none.agent_panel_pins.is_empty(),
+            "an unpinned studio stays unpinned"
+        );
         let json = serde_json::to_value(&fresh).unwrap();
         assert_eq!(json["agent_panel_pins"], serde_json::json!(["studio"]));
     }
@@ -3073,6 +3144,49 @@ mod tests {
         "automations",
     ];
 
+    /// A settings file from before schedules and triggers moved to cmd-twr
+    /// loads whole: unrelated settings stay, the kept automations settings
+    /// read as before, the old intake's prefix, connection and projects move
+    /// to `tickets`, and the keys that moved out are not written back.
+    #[test]
+    fn old_automations_settings_load_and_move_to_tickets() {
+        let json = r#"{
+            "font_size": 17.0,
+            "automations": {
+                "enabled": true,
+                "jobs": [{"name": "nightly", "trigger": {"kind": "schedule", "cron": "@daily"},
+                          "run": {"kind": "prompt", "prompt": "hi"}}],
+                "intake": {"enabled": true, "label_prefix": "bot", "connection": "lin",
+                           "projects": {"*": "app"}, "triggers": [{"name": "build"}]},
+                "auto_approve": {"enabled": true, "authors": ["a"]},
+                "slack": {"channel": "C1"},
+                "main_pull": {"enabled": true},
+                "orchestrator": {"enabled": true},
+                "loops": {"max_nudges": 3}
+            }
+        }"#;
+        let settings: AppSettings = serde_json::from_str(json).expect("still loads");
+        let settings = migrate_settings(settings);
+        assert_eq!(settings.font_size, 17.0);
+        assert!(settings.automations.orchestrator.enabled);
+        assert_eq!(settings.automations.loops.max_nudges, 3);
+        assert_eq!(settings.tickets.label_prefix, "bot");
+        assert_eq!(settings.tickets.connection, "lin");
+        assert_eq!(settings.tickets.project_for("ENG"), Some("app"));
+        let saved = serde_json::to_value(&settings).unwrap();
+        for gone in [
+            "enabled",
+            "jobs",
+            "intake",
+            "auto_approve",
+            "slack",
+            "main_pull",
+        ] {
+            assert!(saved["automations"].get(gone).is_none(), "{gone}: {saved}");
+        }
+        assert_eq!(saved["tickets"]["label_prefix"], "bot");
+    }
+
     #[test]
     fn unset_agent_options_write_nothing() {
         let json = serde_json::to_value(HarnessConfig::default()).unwrap();
@@ -3092,7 +3206,10 @@ mod tests {
         let json = serde_json::to_value(&h).unwrap();
         assert_eq!(json["agents"]["claude"]["permission_mode"], "acceptEdits");
         assert_eq!(json["agents"]["opencode"]["auto_approve"], true);
-        assert_eq!(json["agents"]["opencode"]["model"], "anthropic/claude-sonnet-4-5");
+        assert_eq!(
+            json["agents"]["opencode"]["model"],
+            "anthropic/claude-sonnet-4-5"
+        );
         // Only what is set is written.
         assert!(json["agents"]["copilot"].get("mode").is_none(), "{json}");
         let back: HarnessConfig = serde_json::from_value(json).unwrap();

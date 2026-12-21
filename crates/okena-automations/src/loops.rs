@@ -47,7 +47,7 @@ pub struct LoopState {
     pub detail: String,
     /// Nudges sent, against `max_nudges`.
     pub nudges: u32,
-    /// Where to look for the PR before one is known: the intake knows the
+    /// Where to look for the PR before one is known: a project run knows the
     /// branch it started the work on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<BranchRef>,
@@ -234,7 +234,7 @@ pub enum LoopAction {
     RequestReviewer(String),
     /// A comment on the PR mentioning the reviewer.
     RemindReviewer(String),
-    /// Tell a person: a notification, and Slack when configured.
+    /// Tell a person: a notification.
     Escalate(String),
     /// The loop ended in this phase.
     Finished(LoopPhase),

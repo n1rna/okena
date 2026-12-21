@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use okena_app_core::remote_config::{preview_settings_patch, settings_delta};
-use okena_automations::config::{AutomationsConfig, Job};
+use okena_automations::config::AutomationsConfig;
 use okena_core::api::ActionRequest;
 use okena_core::setup_file::{
     Identity, SetupFile, SetupPlan, SetupStep, StepState, check_url, escape, map_strings,
@@ -446,46 +446,9 @@ fn setup_fields(setup: &WorktreeSetup) -> String {
 
 // ── Settings steps ───────────────────────────────────────────────────────
 
-/// Job and intake project references as project ids where they name a
-/// project of this machine, so `app`, its id and its path compare equal.
-fn canonical(mut automations: AutomationsConfig, projects: &[BoxProject]) -> AutomationsConfig {
-    for job in &mut automations.jobs {
-        job.project = project_id_of(&job.project, projects);
-    }
-    for project in automations.intake.projects.values_mut() {
-        *project = project_id_of(project, projects);
-    }
-    automations
-}
-
-fn project_id_of(reference: &str, projects: &[BoxProject]) -> String {
-    find_project(reference, projects).map_or_else(|| reference.to_string(), |p| p.id.clone())
-}
-
-fn find_project<'a>(reference: &str, projects: &'a [BoxProject]) -> Option<&'a BoxProject> {
-    let reference = reference.trim();
-    projects
-        .iter()
-        .find(|p| p.id == reference)
-        .or_else(|| projects.iter().find(|p| p.path == reference))
-        .or_else(|| {
-            projects
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(reference))
-        })
-}
-
 /// The settings as they compare: two that read the same are equal.
-fn fingerprint(settings: &AppSettings, projects: &[BoxProject]) -> Value {
-    let mut value = serde_json::to_value(settings).unwrap_or(Value::Null);
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "automations".into(),
-            serde_json::to_value(canonical(settings.automations.clone(), projects))
-                .unwrap_or(Value::Null),
-        );
-    }
-    value
+fn fingerprint(settings: &AppSettings) -> Value {
+    serde_json::to_value(settings).unwrap_or(Value::Null)
 }
 
 /// A step that is one `SetSettings` patch: `done` when the settings would
@@ -500,7 +463,7 @@ fn settings_step(
 ) -> Result<Planned, String> {
     let next =
         preview_settings_patch(&state.settings, patch.clone()).map_err(|e| format!("{id}: {e}"))?;
-    if fingerprint(&next, &state.projects) == fingerprint(&state.settings, &state.projects) {
+    if fingerprint(&next) == fingerprint(&state.settings) {
         Ok(Planned::new(
             id,
             kind,
@@ -847,10 +810,19 @@ fn plan_automations(
 ) -> Result<(), String> {
     let current = serde_json::to_value(&state.settings.automations).map_err(|e| e.to_string())?;
     for (key, value) in &file.automations {
-        if key == "jobs" {
+        let id = format!("automations.{key}");
+        // Schedules and triggers moved to cmd-twr (ADR-0014). A team's file
+        // that still has them applies the rest.
+        if MOVED_TO_CMD_TWR.contains(&key.as_str()) {
+            out.push(Planned::new(
+                &id,
+                "automations",
+                format!("Automations: {key}"),
+                format!("automations.{key} is not okena's any more: set it up in cmd-twr"),
+                StepState::Skipped,
+            ));
             continue;
         }
-        let id = format!("automations.{key}");
         let title = format!("Automations: {key}");
         let resolved = match resolve_value(value, identity) {
             Ok(resolved) => resolved,
@@ -886,97 +858,18 @@ fn plan_automations(
         )?);
     }
 
-    let Some(jobs) = file.automations.get("jobs").and_then(Value::as_array) else {
-        return Ok(());
-    };
-    let existing = &state.settings.automations.jobs;
-    for job in jobs {
-        let name = job.get("name").and_then(Value::as_str).unwrap_or("").trim();
-        let id = format!("automations.jobs.{name}");
-        let title = format!("Job {name}");
-        let resolved = match resolve_value(job, identity) {
-            Ok(resolved) => resolved,
-            Err(missing) => {
-                out.push(Planned::new(
-                    &id,
-                    "job",
-                    title,
-                    blocked_on(&missing),
-                    StepState::Blocked,
-                ));
-                continue;
-            }
-        };
-        let mut wanted: Job =
-            serde_json::from_value(resolved.clone()).map_err(|e| format!("{id}: {e}"))?;
-        let written = serde_json::to_value(&wanted).map_err(|e| e.to_string())?;
-        if let Some(unknown) = unknown_key(&resolved, &written, &id) {
-            return Err(format!("{unknown} is not a setting"));
-        }
-        wanted.name = name.to_string();
-        let at = existing.iter().position(|job| job.name.trim() == name);
-        let mut next = existing.clone();
-        let change = match at {
-            Some(at) => {
-                // A job keeps the id its state is filed under.
-                if wanted.id.trim().is_empty() {
-                    wanted.id = existing[at].id.clone();
-                }
-                let differs = differing_fields(&existing[at], &wanted, &state.projects);
-                next[at] = wanted;
-                if differs.is_empty() {
-                    out.push(Planned::new(
-                        &id,
-                        "job",
-                        title,
-                        "already there".into(),
-                        StepState::Done,
-                    ));
-                    continue;
-                }
-                format!("replace: differs in {}", differs.join(", "))
-            }
-            None => {
-                let project = wanted.project.clone();
-                next.push(wanted);
-                if project.is_empty() {
-                    "add".to_string()
-                } else {
-                    format!("add, in project {project}")
-                }
-            }
-        };
-        out.push(settings_step(
-            state,
-            &id,
-            "job",
-            title,
-            json!({"automations": {"jobs": next}}),
-            change,
-        )?);
-    }
     Ok(())
 }
 
-/// The fields two jobs differ in, a project named two ways counting as one.
-fn differing_fields(a: &Job, b: &Job, projects: &[BoxProject]) -> Vec<String> {
-    let value = |job: &Job| {
-        let mut job = job.clone();
-        job.project = project_id_of(&job.project, projects);
-        serde_json::to_value(job).unwrap_or(Value::Null)
-    };
-    let (a, b) = (value(a), value(b));
-    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
-        return Vec::new();
-    };
-    let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    keys.into_iter()
-        .filter(|key| a.get(*key) != b.get(*key))
-        .cloned()
-        .collect()
-}
+/// The keys of an old `automations` patch whose features moved to cmd-twr.
+const MOVED_TO_CMD_TWR: [&str; 6] = [
+    "enabled",
+    "jobs",
+    "intake",
+    "auto_approve",
+    "slack",
+    "main_pull",
+];
 
 // ── Export ───────────────────────────────────────────────────────────────
 
@@ -1093,56 +986,30 @@ fn export_automations(
     identity: &Identity,
 ) -> Result<serde_json::Map<String, Value>, String> {
     let to_value = |v: &AutomationsConfig| serde_json::to_value(v).map_err(|e| e.to_string());
-    // Project ids and paths mean nothing on another machine; names do.
-    let mut automations = state.settings.automations.clone();
-    let name_of = |reference: &str| {
-        find_project(reference, &state.projects)
-            .map_or_else(|| reference.to_string(), |p| p.name.clone())
-    };
-    for job in &mut automations.jobs {
-        job.project = name_of(&job.project);
-    }
-    for project in automations.intake.projects.values_mut() {
-        *project = name_of(project);
-    }
-
+    let automations = state.settings.automations.clone();
     let defaults = AutomationsConfig::default();
-    let mut delta = without_nulls(settings_delta(&to_value(&defaults)?, &to_value(&automations)?));
-    let Some(map) = delta.as_object_mut() else {
+    let delta = without_nulls(settings_delta(
+        &to_value(&defaults)?,
+        &to_value(&automations)?,
+    ));
+    if !delta.is_object() {
         return Ok(serde_json::Map::new());
-    };
-    // A job is written as what it says beyond an empty job, under its name.
-    if !automations.jobs.is_empty() {
-        let blank = serde_json::to_value(Job::default()).map_err(|e| e.to_string())?;
-        let jobs: Vec<Value> = automations
-            .jobs
-            .iter()
-            .map(|job| {
-                let mut job = job.clone();
-                if job.id == okena_automations::config::slug(&job.name) {
-                    job.id.clear();
-                }
-                // Field by field and whole: a job read alone gets no
-                // defaults merged under its trigger or its run.
-                let mut written = match serde_json::to_value(&job) {
-                    Ok(Value::Object(full)) => full,
-                    _ => serde_json::Map::new(),
-                };
-                written.retain(|key, value| {
-                    key == "name"
-                        || (blank.get(key.as_str()) != Some(&*value)
-                            && !value.is_null()
-                            && !names_a_secret(key))
-                });
-                Value::Object(written)
-            })
-            .collect();
-        map.insert("jobs".into(), Value::Array(jobs));
     }
-
-    let login = identity.github_login.as_deref().map(str::trim).filter(|v| !v.is_empty());
-    let email = identity.git_email.as_deref().map(str::trim).filter(|v| !v.is_empty());
-    let name = identity.git_name.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let login = identity
+        .github_login
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let email = identity
+        .git_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let name = identity
+        .git_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
     let mut personal = |text: &str| {
         let text = escape(text);
         if login.is_some_and(|login| text.eq_ignore_ascii_case(login)) {
@@ -1166,15 +1033,6 @@ fn export_automations(
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
-    // Where Slack reaches the person is theirs, whatever it is set to.
-    if let Some(dm_user) = out
-        .get_mut("slack")
-        .and_then(Value::as_object_mut)
-        .and_then(|slack| slack.get_mut("dm_user"))
-        && dm_user.as_str().is_some_and(|v| !v.is_empty())
-    {
-        *dm_user = Value::String("{git_email}".into());
-    }
     out.retain(|_, value| value.as_object().is_none_or(|object| !object.is_empty()));
     Ok(out)
 }
@@ -1736,15 +1594,8 @@ mod tests {
             "agent": {"command": "claude", "permission_mode": "auto", "model": "sonnet"},
             "tasks": {"provider": "linear"},
             "automations": {
-                "auto_approve": {"enabled": true, "authors": ["bob", "{github_login}"]},
-                "intake": {"enabled": true, "projects": {"ACME": "app"},
-                           "triggers": [{"name": "build"}]},
-                "slack": {"dm_user": "{git_email}"},
-                "jobs": [
-                    {"name": "Morning brief", "project": "app",
-                     "trigger": {"kind": "schedule", "cron": "30 8 * * mon-fri", "timezone": "Europe/Amsterdam"},
-                     "run": {"kind": "prompt", "prompt": "Brief {git_name} on {project}"}}
-                ]
+                "loops": {"merge": {"reviewers": ["bob", "{github_login}"]}},
+                "orchestrator": {"mode": "nudge"}
             }
         }))
     }
@@ -1787,10 +1638,8 @@ mod tests {
                 "agent.permission_mode",
                 "agent.model",
                 "tasks.provider",
-                "automations.auto_approve",
-                "automations.intake",
-                "automations.slack",
-                "automations.jobs.Morning brief",
+                "automations.loops",
+                "automations.orchestrator",
             ]
         );
         assert_eq!(step(&plan, "repositories.app").kind, "repository");
@@ -1831,14 +1680,8 @@ mod tests {
             ["--model", "sonnet"]
         );
         let automations = &settings.automations;
-        assert!(automations.auto_approve.enabled);
-        assert_eq!(automations.auto_approve.authors, ["bob", "alice"]);
-        assert_eq!(automations.slack.dm_user, "alice@example.com");
-        assert_eq!(automations.intake.triggers.len(), 1);
-        assert_eq!(automations.jobs.len(), 1);
-        assert_eq!(automations.jobs[0].project, "app");
-        let job = serde_json::to_value(&automations.jobs[0]).expect("job");
-        assert_eq!(job["run"]["prompt"], "Brief Alice Example on {project}");
+        assert_eq!(automations.loops.merge.reviewers, ["bob", "alice"]);
+        assert!(automations.orchestrator.enabled);
         {
             let inner = machine.inner.lock();
             assert_eq!(inner.task_kinds, ["linear"]);
@@ -1854,92 +1697,67 @@ mod tests {
     }
 
     #[test]
-    fn jobs_merge_by_name() {
+    fn schedules_and_triggers_are_skipped_and_the_rest_applies() {
         let machine = FakeBox::new();
-        machine.patch(json!({"automations": {"jobs": [
-            {"name": "Morning brief", "id": "brief", "project": "app",
-             "run": {"kind": "prompt", "prompt": "old"}},
-            {"name": "Mine", "project": "app", "run": {"kind": "prompt", "prompt": "keep me"}},
-            {"name": "Same", "project": "app", "run": {"kind": "prompt", "prompt": "same"}}
-        ]}}));
-        let team = file(json!({"version": 1, "automations": {"jobs": [
-            {"name": "Morning brief", "project": "app", "run": {"kind": "prompt", "prompt": "new"}},
-            {"name": "Same", "project": "app", "run": {"kind": "prompt", "prompt": "same"}},
-            {"name": "CI doctor", "project": "app", "run": {"kind": "prompt", "prompt": "look"}}
-        ]}}));
+        let team = file(json!({"version": 1, "automations": {
+            "enabled": true,
+            "jobs": [{"name": "Morning brief", "project": "app",
+                      "run": {"kind": "prompt", "prompt": "new"}}],
+            "intake": {"enabled": true, "label_prefix": "okena"},
+            "auto_approve": {"enabled": true, "authors": ["bob"]},
+            "slack": {"dm_user": "{git_email}"},
+            "main_pull": {"enabled": true},
+            "loops": {"stall_minutes": 5}
+        }}));
         let plan = machine.plan(&team);
+        let mut skipped: Vec<&str> = plan
+            .steps
+            .iter()
+            .filter(|s| s.state == StepState::Skipped)
+            .map(|s| s.id.as_str())
+            .collect();
+        // The order is the JSON object's, which depends on serde_json's
+        // features in the build.
+        skipped.sort_unstable();
         assert_eq!(
-            states(&plan),
+            skipped,
             [
-                ("automations.jobs.Morning brief", StepState::Todo),
-                ("automations.jobs.Same", StepState::Done),
-                ("automations.jobs.CI doctor", StepState::Todo),
+                "automations.auto_approve",
+                "automations.enabled",
+                "automations.intake",
+                "automations.jobs",
+                "automations.main_pull",
+                "automations.slack",
             ]
         );
-        assert_eq!(
-            step(&plan, "automations.jobs.Morning brief").detail,
-            "replace: differs in run"
-        );
-        assert!(
-            step(&plan, "automations.jobs.CI doctor")
-                .detail
-                .starts_with("add")
-        );
-
-        let applied = apply(&team, &machine).expect("applies");
-        assert!(all(&applied, StepState::Done), "{:?}", applied.steps);
-        let jobs = machine.settings().automations.jobs;
-        let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
-        // Replaced in place, the unmentioned one kept, the new one last.
-        assert_eq!(names, ["Morning brief", "Mine", "Same", "CI doctor"]);
-        assert_eq!(jobs[0].id, "brief");
-        assert_eq!(
-            serde_json::to_value(&jobs[0]).expect("job")["run"]["prompt"],
-            "new"
-        );
-        assert_eq!(machine.calls(), ["settings", "settings"]);
-        assert!(all(&machine.plan(&team), StepState::Done));
+        assert!(step(&plan, "automations.jobs").detail.contains("cmd-twr"));
+        assert_eq!(step(&plan, "automations.loops").state, StepState::Todo);
+        apply(&team, &machine).expect("applies");
+        assert_eq!(machine.settings().automations.loops.stall_minutes, 5);
     }
 
     #[test]
     fn lists_are_unioned_and_scalars_replaced() {
         let machine = FakeBox::new();
         machine.patch(json!({"automations": {
-            "auto_approve": {"enabled": false, "authors": ["carol", "bob"]},
-            "intake": {"label_prefix": "old", "teams": ["OPS"],
-                       "triggers": [{"name": "build", "note": "mine"}]}
+            "loops": {"stall_minutes": 30, "merge": {"reviewers": ["carol", "bob"]}}
         }}));
         let team = file(json!({"version": 1, "automations": {
-            "auto_approve": {"enabled": true, "authors": ["bob", "dave"]},
-            "intake": {"label_prefix": "okena", "teams": ["ACME"],
-                       "triggers": [{"name": "build", "model": "opus"}, {"name": "plan"}]}
+            "loops": {"stall_minutes": 10, "merge": {"reviewers": ["bob", "dave"]}}
         }}));
         let plan = machine.plan(&team);
-        let approve = &step(&plan, "automations.auto_approve").detail;
+        let loops = &step(&plan, "automations.loops").detail;
         assert!(
-            approve.contains("auto_approve.enabled: true replaces false"),
-            "{approve}"
+            loops.contains("loops.stall_minutes: 10 replaces 30"),
+            "{loops}"
         );
-        assert!(approve.contains("auto_approve.authors: + dave"), "{approve}");
-        assert!(!approve.contains("bob"), "{approve}");
-        let intake = &step(&plan, "automations.intake").detail;
-        assert!(
-            intake.contains("intake.label_prefix: okena replaces old"),
-            "{intake}"
-        );
+        assert!(loops.contains("loops.merge.reviewers: + dave"), "{loops}");
+        assert!(!loops.contains("bob"), "{loops}");
 
         apply(&team, &machine).expect("applies");
         let automations = machine.settings().automations;
-        assert_eq!(automations.auto_approve.authors, ["carol", "bob", "dave"]);
-        assert!(automations.auto_approve.enabled);
-        assert_eq!(automations.intake.teams, ["OPS", "ACME"]);
-        assert_eq!(automations.intake.label_prefix, "okena");
-        // A named item is merged into the one of that name, not added twice.
-        let triggers = &automations.intake.triggers;
-        assert_eq!(triggers.len(), 2);
-        assert_eq!(triggers[0].note, "mine");
-        assert_eq!(triggers[0].model.as_deref(), Some("opus"));
-        assert_eq!(triggers[1].name, "plan");
+        assert_eq!(automations.loops.merge.reviewers, ["carol", "bob", "dave"]);
+        assert_eq!(automations.loops.stall_minutes, 10);
         assert!(all(&machine.plan(&team), StepState::Done));
     }
 
@@ -1951,45 +1769,35 @@ mod tests {
             ..Identity::default()
         };
         let team = file(json!({"version": 1, "automations": {
-            "auto_approve": {"enabled": true, "authors": ["{github_login}"]},
-            "slack": {"dm_user": "{git_email}"},
-            "jobs": [
-                {"name": "Brief", "run": {"kind": "prompt", "prompt": "for {git_name}, {{braces}}"}},
-                {"name": "Plain", "run": {"kind": "prompt", "prompt": "{{literal}} {job}"}}
-            ]
+            "loops": {"merge": {"reviewers": ["{github_login}"]}},
+            "orchestrator": {"enabled": true, "project": "{{notes}} of {git_email}"}
         }}));
         let applied = apply(&team, &machine).expect("applies");
         assert_eq!(
             states(&applied),
             [
-                ("automations.auto_approve", StepState::Blocked),
-                ("automations.slack", StepState::Done),
-                ("automations.jobs.Brief", StepState::Blocked),
-                ("automations.jobs.Plain", StepState::Done),
+                ("automations.loops", StepState::Blocked),
+                ("automations.orchestrator", StepState::Done),
             ]
         );
         assert!(
-            step(&applied, "automations.auto_approve")
+            step(&applied, "automations.loops")
                 .detail
                 .contains("gh auth login")
-        );
-        assert!(
-            step(&applied, "automations.jobs.Brief")
-                .detail
-                .contains("user.name")
         );
         assert!(!applied.ok());
 
         let settings = machine.settings();
         // Nothing of a blocked step was written, least of all its braces.
-        assert!(!settings.automations.auto_approve.enabled);
-        assert!(settings.automations.auto_approve.authors.is_empty());
-        assert_eq!(settings.automations.slack.dm_user, "alice@example.com");
-        assert_eq!(settings.automations.jobs.len(), 1);
+        assert!(settings.automations.loops.merge.reviewers.is_empty());
+        assert!(settings.automations.orchestrator.enabled);
         let written = serde_json::to_string(&settings.automations).expect("json");
-        assert!(!written.contains("{github_login}") && !written.contains("{git_name}"));
-        // Doubled braces came out single; a job's own placeholder is kept.
-        assert!(written.contains("{literal} {job}"), "{written}");
+        assert!(!written.contains("{github_login}"));
+        // Doubled braces came out single, the placeholder filled in.
+        assert!(
+            written.contains("{notes} of alice@example.com"),
+            "{written}"
+        );
     }
 
     #[test]
@@ -2003,16 +1811,14 @@ mod tests {
             )
             .expect_err("refused")
         };
-        let typo = refused(json!({"version": 1, "automations": {"intake": {"lable_prefix": "x"}}}));
-        assert!(typo.contains("automations.intake.lable_prefix"), "{typo}");
-        let typo = refused(json!({"version": 1, "automations": {"intakes": {"enabled": true}}}));
-        assert!(typo.contains("automations.intakes"), "{typo}");
-        let typo = refused(json!({"version": 1, "automations": {"jobs": [
-            {"name": "A", "run": {"kind": "prompt", "prompt": "x"}, "projct": "app"}]}}));
-        assert!(typo.contains("projct"), "{typo}");
-        let wrong =
-            refused(json!({"version": 1, "automations": {"auto_approve": {"authors": "bob"}}}));
-        assert!(wrong.contains("automations.auto_approve"), "{wrong}");
+        let typo = refused(json!({"version": 1, "automations": {"loops": {"stal_minutes": 3}}}));
+        assert!(typo.contains("automations.loops.stal_minutes"), "{typo}");
+        let typo = refused(json!({"version": 1, "automations": {"loop": {"enabled": true}}}));
+        assert!(typo.contains("automations.loop"), "{typo}");
+        let wrong = refused(
+            json!({"version": 1, "automations": {"loops": {"merge": {"reviewers": "bob"}}}}),
+        );
+        assert!(wrong.contains("automations.loops"), "{wrong}");
         let wrong = refused(json!({"version": 1, "agent": {"permission_mode": "yolo"}}));
         assert!(wrong.contains("agent.permission_mode"), "{wrong}");
         assert!(machine.calls().is_empty());
@@ -2215,14 +2021,8 @@ mod tests {
             });
         }
         machine.patch(json!({"automations": {
-            "auto_approve": {"authors": ["bob", "alice", "carol"]},
-            "loops": {"merge": {"reviewers": ["Alice"]}},
-            "jobs": [
-                {"name": "Morning brief", "project": "p1",
-                 "trigger": {"kind": "schedule", "cron": "30 8 * * mon-fri", "timezone": "Europe/Amsterdam"},
-                 "run": {"kind": "prompt",
-                         "prompt": "Mail alice@example.com for Alice Example about {project}, {{literally}}"}}
-            ]
+            "loops": {"merge": {"reviewers": ["bob", "Alice", "carol"]}},
+            "orchestrator": {"project": "Notes of Alice Example, alice@example.com {{literally}}"}
         }}));
 
         let state = machine.state().expect("state");
@@ -2263,24 +2063,12 @@ mod tests {
 
         let automations = Value::Object(exported.automations.clone());
         assert_eq!(
-            automations["auto_approve"]["authors"],
+            automations["loops"]["merge"]["reviewers"],
             json!(["bob", "{github_login}", "carol"])
         );
         assert_eq!(
-            automations["loops"]["merge"]["reviewers"],
-            json!(["{github_login}"])
-        );
-        assert_eq!(automations["slack"]["dm_user"], "{git_email}");
-        let job = &automations["jobs"][0];
-        // The project by its name, not this machine's id for it.
-        assert_eq!(job["project"], "app");
-        assert_eq!(
-            job["run"]["prompt"],
-            "Mail {git_email} for {git_name} about {project}, {{{{literally}}}}"
-        );
-        assert!(
-            job.get("id").is_none() && job.get("enabled").is_none(),
-            "{job}"
+            automations["orchestrator"]["project"],
+            "Notes of {git_name}, {git_email} {{{{literally}}}}"
         );
 
         // It reads as a setup file, and this machine already is what it says.

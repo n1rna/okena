@@ -7,10 +7,11 @@
 //! race answers the caller without starting anything; a start that fails
 //! after its claim takes the claim back.
 //!
-//! A claim from a start that is not an automation's is kept in the ledger
+//! A claim from a start that is not a project run's is kept in the ledger
 //! (`<profile>/ticket_claims.json`) and followed each minute by [`tick`],
-//! which ends it by the rule in `okena_automations::claims::end`. The label
-//! intake and project runs end their own claims with their outcome.
+//! which ends it by the rule in `okena_automations::claims::end`. That covers
+//! starts sent from outside okena too (cmd-twr's `task_start_work`). Project
+//! runs end their own claims with their outcome.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,11 +63,9 @@ fn save(path: &Path, ledger: &[HeldClaim]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// The label prefix claims are written with: the intake's, whether or not
-/// the intake runs here.
+/// The label prefix claims are written with (`tickets.label_prefix`).
 fn prefix(settings: &AppSettings) -> String {
-    let p = settings.automations.intake.label_prefix.trim();
-    if p.is_empty() { "okena".to_string() } else { p.to_string() }
+    settings.tickets.prefix().to_string()
 }
 
 /// What a start claims: its task and every task in `also`, by id or key,
@@ -291,8 +290,8 @@ fn look(ws: &Workspace, session: Option<&str>) -> SessionLook {
     }
 }
 
-/// Follow every claim in the ledger to its end. Runs each minute, whether
-/// or not automations are enabled.
+/// Follow every claim in the ledger to its end. Runs each minute, on the
+/// supervisor loop.
 pub async fn tick(workspace: &Arc<Mutex<Workspace>>) {
     let held = with_ledger(|l| l.clone());
     for claim in held {
@@ -301,11 +300,9 @@ pub async fn tick(workspace: &Arc<Mutex<Workspace>>) {
         let pr = if repo.is_empty() || branch.is_empty() {
             Ok(None)
         } else {
-            tokio::task::spawn_blocking(move || {
-                crate::automations::gh::pr_for_branch(Path::new(&repo), &branch)
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
+            tokio::task::spawn_blocking(move || crate::gh::pr_for_branch(Path::new(&repo), &branch))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
         };
         let Ok(pr) = pr else {
             // GitHub unreachable: decide next minute.
@@ -394,7 +391,7 @@ pub async fn arrive(
     let rows = tokio::task::spawn_blocking(move || {
         let settings = okena_workspace::settings::load_settings();
         let prefix = prefix(&settings);
-        let fallback = crate::automations::intake_connection(&settings.automations);
+        let fallback = crate::automations::ticket_connection(&settings.tickets);
         let machine = okena_core::claims::machine_name();
         let mut rows = Vec::new();
         for t in tasks {

@@ -1,35 +1,33 @@
-//! The automations loop: scheduled and GitHub-triggered agent runs, the
-//! Linear label intake, PR auto-approve and Slack notifications.
+//! The supervisor loop: what okena does on its own to keep coding agents
+//! moving. It follows ticket claims, carries looped sessions' PRs through
+//! CI, review and merge, runs the orchestrator's wakes, the fleet curator and
+//! project runs, and answers the Fable-limit dialog.
 //!
 //! One task in the daemon's LocalSet. It wakes at each minute boundary (and
-//! on an `automations_*` action), reads `settings.automations`, and does
-//! everything else through the same `ActionRequest`s a client sends, over
-//! the daemon's own bridge into its command loop, so a run started here gets
-//! the locking, hooks and session bookkeeping a click would. Blocking I/O
-//! (gh, Linear, Slack) goes to the blocking pool. What it remembers is in
-//! `<profile>/automations_state.json`. The pure part, and what each piece
-//! means, is the `okena-automations` crate; see
+//! on a loop, orchestrator, fleet or project-run action), reads
+//! `settings.automations`, and does everything else through the same
+//! `ActionRequest`s a client sends, over the daemon's own bridge into its
+//! command loop, so a session started here gets the locking, hooks and
+//! session bookkeeping a click would. Blocking I/O (gh, Linear) goes to the
+//! blocking pool. What it remembers is in `<profile>/automations_state.json`.
+//! The pure part is the `okena-automations` crate; see
 //! `docs/reference/automations.md`.
+//!
+//! Schedules and triggers are not here: cmd-twr runs them and starts work
+//! through `task_start_work` and `agent_start_session` (ADR-0014).
 
-mod approve;
-mod chores;
+mod fable;
 mod fleet;
-pub(crate) mod gh;
-mod intake;
-pub mod integrations;
-mod jobs;
 mod loops;
-pub mod my_prs;
 mod orchestrator;
 pub mod project_run;
-pub(crate) mod slack;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use okena_automations::state::AutomationsState;
-use okena_automations::{AutomationsConfig, SlackConfig};
+use okena_automations::{AutomationsConfig, TicketsConfig};
 use okena_core::agent_activity::AgentActivity;
 use okena_core::api::{ActionRequest, CommandResult};
 use okena_hooks::{HookMonitor, HookRunner};
@@ -44,27 +42,25 @@ use crate::workspace_cx::DaemonWorkspaceCx;
 
 const STATE_FILE: &str = "automations_state.json";
 
-/// The task connection the intake reads (and claims made without a
-/// connection of their own fall back to).
-pub fn intake_connection(config: &AutomationsConfig) -> String {
-    intake::connection(config)
+/// The task connection claims and project runs fall back to:
+/// `tickets.connection`, else the first Linear one. Blocking (it reads the
+/// task store).
+pub fn ticket_connection(tickets: &TicketsConfig) -> String {
+    if !tickets.connection.trim().is_empty() {
+        return tickets.connection.trim().to_string();
+    }
+    okena_tasks::store::connections()
+        .into_iter()
+        .find(|c| c.kind == "linear")
+        .map(|c| c.id)
+        .unwrap_or_else(|| "linear".to_string())
 }
 
-/// What an `automations_*` action asks the loop.
+/// What an action asks the loop.
 pub enum Request {
+    /// Loops, the orchestrator and project runs at once
+    /// (`ActionRequest::SupervisorStatus`).
     Status(oneshot::Sender<serde_json::Value>),
-    RunJob {
-        job: String,
-        reply: oneshot::Sender<Result<serde_json::Value, String>>,
-    },
-    RunIntake {
-        dry_run: bool,
-        reply: oneshot::Sender<Result<serde_json::Value, String>>,
-    },
-    RunApprove {
-        dry_run: bool,
-        reply: oneshot::Sender<Result<serde_json::Value, String>>,
-    },
     /// Loop a session toward `goal` (empty: the default), or stop (`None`).
     LoopSet {
         project_id: String,
@@ -142,13 +138,13 @@ static REQUESTS: OnceLock<mpsc::UnboundedSender<Request>> = OnceLock::new();
 pub async fn ask<T>(make: impl FnOnce(oneshot::Sender<T>) -> Request) -> Result<T, String> {
     let tx = REQUESTS
         .get()
-        .ok_or("automations are not running in this daemon")?;
+        .ok_or("the supervisor loop is not running in this daemon")?;
     let (reply, answer) = oneshot::channel();
     tx.send(make(reply))
-        .map_err(|_| "the automations loop has stopped".to_string())?;
+        .map_err(|_| "the supervisor loop has stopped".to_string())?;
     answer
         .await
-        .map_err(|_| "the automations loop did not answer".to_string())
+        .map_err(|_| "the supervisor loop did not answer".to_string())
 }
 
 /// What the loop works with.
@@ -163,19 +159,10 @@ pub struct Engine {
     hook_runner: Option<HookRunner>,
     pub state: AutomationsState,
     state_path: Option<PathBuf>,
-    /// The last intake round, unix seconds.
-    intake_at: i64,
-    /// The last auto-approve pass, unix seconds.
-    approve_at: i64,
-    /// The last main pull, unix seconds.
-    main_pull_at: i64,
-    /// What the last intake round and auto-approve pass did, for status.
-    pub last_intake: Option<serde_json::Value>,
-    pub last_approve: Option<serde_json::Value>,
 }
 
 impl Engine {
-    /// The agent CLI a session the automations start runs: the one asked
+    /// The agent CLI a session the supervisor starts runs: the one asked
     /// for, else the harness default, else `claude`. Without the last step a
     /// machine with no default set got a bare shell where its agent should
     /// be, in a session nobody is watching to notice.
@@ -193,7 +180,7 @@ impl Engine {
             &projects, &settings, template, vars,
         );
         if !out.unknown.is_empty() {
-            log::warn!("[automations] prompt names unknown {:?}", out.unknown);
+            log::warn!("[supervisor] prompt names unknown {:?}", out.unknown);
         }
         out.text
     }
@@ -214,7 +201,7 @@ impl Engine {
     }
 }
 
-pub async fn run_automations(
+pub async fn run_supervisor(
     workspace: Arc<Mutex<Workspace>>,
     settings: Arc<Mutex<AppSettings>>,
     bridge: BridgeSender,
@@ -225,7 +212,7 @@ pub async fn run_automations(
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     if REQUESTS.set(tx).is_err() {
-        log::warn!("[automations] a second loop was started; this one stays idle");
+        log::warn!("[supervisor] a second loop was started; this one stays idle");
         return;
     }
     let state_path = okena_core::profiles::try_current().map(|p| p.root.join(STATE_FILE));
@@ -244,11 +231,6 @@ pub async fn run_automations(
         hook_runner,
         state,
         state_path,
-        intake_at: 0,
-        approve_at: 0,
-        main_pull_at: 0,
-        last_intake: None,
-        last_approve: None,
     };
     // Let the daemon restore its sessions before the first look at them.
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -290,38 +272,20 @@ impl Engine {
         self.settings.lock().automations.clone()
     }
 
+    /// `settings.tickets`: the claim prefix, the connection, team → project.
+    pub fn tickets(&self) -> TicketsConfig {
+        self.settings.lock().tickets.clone()
+    }
+
     async fn minute(&mut self) {
-        // Claims made by hand are followed whether or not automations run.
+        // Claims: every start of work on this machine, whoever asked for it
+        // (a person, an agent, cmd-twr), is followed to its end.
         crate::claims::tick(&self.workspace).await;
-        // So is the fleet curator: it has its own switch, checked on ask.
+        // The fleet curator has its own switch, checked on ask.
         self.deliver_fleet().await;
         let config = self.config();
-        if !config.enabled {
-            return;
-        }
-        jobs::tick(self, &config).await;
-        let now = now_secs();
-        if config.intake.enabled
-            && now - self.intake_at >= config.intake.interval_seconds.max(30) as i64 - 5
-        {
-            self.intake_at = now;
-            match intake::round(self, &config, false).await {
-                Ok(summary) => self.last_intake = Some(summary),
-                Err(e) => {
-                    log::warn!("[automations] intake: {e}");
-                    self.last_intake = Some(serde_json::json!({ "error": e }));
-                }
-            }
-        }
-        if config.auto_approve.enabled && now - self.approve_at >= 55 {
-            self.approve_at = now;
-            self.last_approve = Some(approve::pass(self, &config, false).await);
-        }
         if config.fable_fallback {
-            chores::fable(self).await;
-        }
-        if config.main_pull.enabled {
-            chores::main_pull(self, &config).await;
+            fable::fable(self).await;
         }
         loops::tick(self, &config).await;
         // After the loops, so each worker's loop phase is this minute's.
@@ -335,33 +299,6 @@ impl Engine {
         match request {
             Request::Status(reply) => {
                 let _ = reply.send(self.status(&config));
-            }
-            Request::RunJob { job, reply } => {
-                let result = jobs::run_now(self, &config, &job).await;
-                self.save();
-                let _ = reply.send(result);
-            }
-            Request::RunIntake { dry_run, reply } => {
-                let result = intake::round(self, &config, dry_run).await;
-                if !dry_run {
-                    self.intake_at = now_secs();
-                    if let Ok(summary) = &result {
-                        self.last_intake = Some(summary.clone());
-                    }
-                    self.save();
-                }
-                let _ = reply.send(result);
-            }
-            Request::RunApprove { dry_run, reply } => {
-                let summary = approve::pass(self, &config, dry_run).await;
-                if !dry_run {
-                    self.approve_at = now_secs();
-                    self.last_approve = Some(summary.clone());
-                }
-                let _ = reply.send(match summary.get("error").and_then(|e| e.as_str()) {
-                    Some(e) => Err(e.to_string()),
-                    None => Ok(summary),
-                });
             }
             Request::LoopSet {
                 project_id,
@@ -468,7 +405,7 @@ impl Engine {
             } => match self.project_run_control(&run_id, control).await {
                 Ok(run) => {
                     let _ = reply.send(Ok(serde_json::to_value(&run).unwrap_or_default()));
-                    if config.enabled && run.status == okena_core::project_run::RunStatus::Running {
+                    if run.status == okena_core::project_run::RunStatus::Running {
                         self.project_run_tick(&config, &run_id).await;
                     }
                 }
@@ -479,39 +416,9 @@ impl Engine {
         }
     }
 
+    /// What the supervisor is doing: `{loops, orchestrator, runs}`.
     fn status(&self, config: &AutomationsConfig) -> serde_json::Value {
-        let jobs: Vec<serde_json::Value> = config
-            .jobs
-            .iter()
-            .map(|job| {
-                let key = job.key();
-                let state = self.state.jobs.get(&key);
-                serde_json::json!({
-                    "id": key,
-                    "name": job.name,
-                    "enabled": job.enabled,
-                    "problem": job.problem(),
-                    "next_run": jobs::next_run(job),
-                    "open_sessions": state.map(|s| s.sessions.clone()).unwrap_or_default(),
-                    "pending": state.and_then(|s| s.pending.clone()),
-                    "last_poll_error": state.and_then(|s| s.last_poll_error.clone()),
-                    "runs": state.map(|s| s.runs.clone()).unwrap_or_default(),
-                })
-            })
-            .collect();
         serde_json::json!({
-            "enabled": config.enabled,
-            "jobs": jobs,
-            "intake": {
-                "enabled": config.intake.enabled,
-                "last_round": self.last_intake,
-                "entries": self.state.intake,
-            },
-            "auto_approve": {
-                "enabled": config.auto_approve.enabled,
-                "last_pass": self.last_approve,
-            },
-            "slack": { "configured": slack::configured(&config.slack) },
             "loops": self.loop_status(config),
             "orchestrator": self.orchestrator_status(config),
             "runs": self.state.runs,
@@ -523,7 +430,7 @@ impl Engine {
         if let Some(path) = &self.state_path
             && let Err(e) = self.state.save(path)
         {
-            log::warn!("[automations] could not save {}: {e}", path.display());
+            log::warn!("[supervisor] could not save {}: {e}", path.display());
         }
     }
 
@@ -581,7 +488,7 @@ impl Engine {
 
     /// Which of `sessions` are still open agent sessions, oldest first, and
     /// whether each one's agent is idle at its prompt.
-    pub fn live(&self, sessions: &[String]) -> Vec<okena_automations::plan::Live> {
+    pub fn live(&self, sessions: &[String]) -> Vec<okena_automations::Live> {
         let activities = self.activity.activities();
         let ws = self.workspace.lock();
         sessions
@@ -604,7 +511,7 @@ impl Engine {
                                 | AgentActivity::Done
                         )
                     });
-                Some(okena_automations::plan::Live {
+                Some(okena_automations::Live {
                     session: id.clone(),
                     idle,
                 })
@@ -637,18 +544,6 @@ impl Engine {
         if let Some(monitor) = &self.hook_monitor {
             monitor.push_toast(toast);
         }
-    }
-
-    /// Post to Slack off the loop; failures go to the log.
-    pub fn slack(&self, config: &SlackConfig, text: String) {
-        let config = config.clone();
-        tokio::task::spawn_blocking(move || {
-            if slack::configured(&config)
-                && let Err(e) = slack::post(&config, &text)
-            {
-                log::warn!("[automations] Slack: {e}");
-            }
-        });
     }
 
     /// This machine's name, for comments and messages.

@@ -2,8 +2,8 @@
 //!
 //! The ticket in the tracker is the only state every okena shares (a laptop
 //! and a devbox do not see each other's sessions), so a start of work claims
-//! it there: the `<prefix>:running` label, which every okena's label intake
-//! already skips, and a comment naming the machine and the session. Every
+//! it there: the `<prefix>:running` label, which a label intake (cmd-twr's,
+//! or an older okena's) already skips, and a comment naming the machine and the session. Every
 //! start reads the ticket first and leaves a claimed one alone, unless a
 //! person says to start anyway.
 //!
@@ -41,7 +41,7 @@ pub enum StartClaim {
     /// A person chose "Start anyway" over a claim they know is stale: claim
     /// it whoever holds it.
     Override,
-    /// An automation (the label intake, a project run) starts it: refuse a
+    /// An automation (a project run, cmd-twr's intake) starts it: refuse a
     /// claimed ticket, never override, and leave the release to the
     /// automation, which writes its own outcome.
     Automation,
@@ -144,7 +144,7 @@ fn quoted_after(body: &str, before: &str) -> Option<String> {
 }
 
 /// Read a claim comment: okena's own, or the pickup comment an older okena's
-/// intake or project run wrote. `None` for any other comment.
+/// intake or a project run wrote. `None` for any other comment.
 pub fn parse_claim(body: &str) -> Option<ParsedClaim> {
     if let Some(at) = body.find(MARKER) {
         let token: String = body[at + MARKER.len()..]

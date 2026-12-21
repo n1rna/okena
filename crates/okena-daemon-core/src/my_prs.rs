@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::gh;
+use crate::gh;
 
 const QUERY: &str = "query { viewer { login } \
 review: search(query: \"is:pr is:open review-requested:@me archived:false sort:updated-desc\", type: ISSUE, first: 30) { nodes { ...pr } } \

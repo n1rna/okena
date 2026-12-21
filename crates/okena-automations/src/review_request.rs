@@ -147,11 +147,9 @@ pub fn valid_login(login: &str) -> bool {
 }
 
 /// Why nothing can be asked on this machine, or `None` when a loop can run:
-/// `automations.enabled` pauses every loop, `loops.enabled` refuses one.
-pub fn unavailable(automations_enabled: bool, loops: &LoopsConfig) -> Option<String> {
-    if !automations_enabled {
-        Some("Automations are turned off on this machine (automations.enabled), so no loop can carry the PR to merge.".into())
-    } else if !loops.enabled {
+/// `loops.enabled` off refuses one.
+pub fn unavailable(loops: &LoopsConfig) -> Option<String> {
+    if !loops.enabled {
         Some("Loops are turned off on this machine (automations.loops.enabled), so no loop can carry the PR to merge.".into())
     } else {
         None
@@ -275,12 +273,7 @@ pub fn default_reviewer(
 }
 
 /// The picker's answer for a PR.
-pub fn picker(
-    facts: &ReviewFacts,
-    config: &LoopsConfig,
-    automations_enabled: bool,
-    rotation: usize,
-) -> ReviewCandidates {
+pub fn picker(facts: &ReviewFacts, config: &LoopsConfig, rotation: usize) -> ReviewCandidates {
     let offered = candidates(facts, &config.merge.reviewers, rotation);
     ReviewCandidates {
         pr_url: facts.url.clone(),
@@ -290,7 +283,7 @@ pub fn picker(
         requested: facts.requested.iter().map(|p| p.login.clone()).collect(),
         default_reviewer: default_reviewer(facts, &config.merge.reviewers, rotation, &offered),
         candidates: offered,
-        unavailable: unavailable(automations_enabled, config),
+        unavailable: unavailable(config),
     }
 }
 
@@ -511,14 +504,9 @@ mod tests {
     #[test]
     fn unavailable_says_which_switch_is_off() {
         let mut loops = LoopsConfig::default();
-        assert!(unavailable(true, &loops).is_none());
-        assert!(
-            unavailable(false, &loops)
-                .unwrap()
-                .contains("automations.enabled")
-        );
+        assert!(unavailable(&loops).is_none());
         loops.enabled = false;
-        assert!(unavailable(true, &loops).unwrap().contains("loops.enabled"));
+        assert!(unavailable(&loops).unwrap().contains("loops.enabled"));
     }
 
     #[test]
@@ -528,7 +516,7 @@ mod tests {
         f.requested = vec![person("dave", None)];
         let mut config = LoopsConfig::default();
         config.merge.reviewers = rotation();
-        let p = picker(&f, &config, true, 2);
+        let p = picker(&f, &config, 2);
         assert!(p.draft);
         assert_eq!(p.requested, ["dave"]);
         assert_eq!(p.default_reviewer.as_deref(), Some("dave"));

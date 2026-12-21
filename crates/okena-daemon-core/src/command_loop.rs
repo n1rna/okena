@@ -3017,13 +3017,10 @@ pub async fn daemon_command_loop(
         };
 
         let command = match command {
-            // Answered by the automations loop, which may be busy for a
+            // Answered by the supervisor loop, which may be busy for a
             // while (a run starts a session), so it is awaited off this loop.
             RemoteCommand::Action(
-                action @ (ActionRequest::AutomationsStatus
-                | ActionRequest::AutomationsRun { .. }
-                | ActionRequest::AutomationsIntakeRun { .. }
-                | ActionRequest::AutomationsApproveRun { .. }
+                action @ (ActionRequest::SupervisorStatus
                 | ActionRequest::LoopSet { .. }
                 | ActionRequest::LoopStatus
                 | ActionRequest::PrReviewCandidates { .. }
@@ -3056,22 +3053,7 @@ pub async fn daemon_command_loop(
                             .await
                             .and_then(|r| r)
                         }
-                        ActionRequest::AutomationsStatus => ask(Request::Status).await,
-                        ActionRequest::AutomationsRun { job } => {
-                            ask(|reply| Request::RunJob { job, reply })
-                                .await
-                                .and_then(|r| r)
-                        }
-                        ActionRequest::AutomationsIntakeRun { dry_run } => {
-                            ask(|reply| Request::RunIntake { dry_run, reply })
-                                .await
-                                .and_then(|r| r)
-                        }
-                        ActionRequest::AutomationsApproveRun { dry_run } => {
-                            ask(|reply| Request::RunApprove { dry_run, reply })
-                                .await
-                                .and_then(|r| r)
-                        }
+                        ActionRequest::SupervisorStatus => ask(Request::Status).await,
                         ActionRequest::LoopSet { project_id, goal } => {
                             ask(|reply| Request::LoopSet {
                                 project_id,
@@ -3168,7 +3150,7 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
-            // Read from the runs the automations loop last published, so a
+            // Read from the runs the supervisor loop last published, so a
             // studio polling it never waits on a minute that starts worktrees.
             RemoteCommand::Action(ActionRequest::ProjectRunStatus { group_id }) => {
                 if let Some(reply) = reply {
@@ -3179,7 +3161,7 @@ pub async fn daemon_command_loop(
                 continue;
             }
             // Secrets and integration checks touch the network and files,
-            // never the automations loop's state.
+            // never the supervisor loop's state.
             RemoteCommand::Action(
                 action @ (ActionRequest::AutomationsSetSecret { .. }
                 | ActionRequest::AutomationsIntegrations
@@ -3187,17 +3169,15 @@ pub async fn daemon_command_loop(
             ) => {
                 runtime.spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
-                        use crate::automations::integrations;
+                        use crate::integrations;
                         match action {
                             ActionRequest::AutomationsSetSecret { name, value } => {
                                 integrations::set_secret(&name, &value)
                             }
-                            ActionRequest::PullRequestsMine => {
-                                crate::automations::my_prs::fetch()
-                            }
+                            ActionRequest::PullRequestsMine => crate::my_prs::fetch(),
                             _ => {
                                 let settings = okena_workspace::settings::load_settings();
-                                Ok(integrations::check(&settings.automations.intake.connection))
+                                Ok(integrations::check(&settings.tickets.connection))
                             }
                         }
                     })

@@ -39,9 +39,11 @@ pub struct SetupFile {
     pub agent: Agent,
     #[serde(default, skip_serializing_if = "Tasks::is_unset")]
     pub tasks: Tasks,
-    /// A patch for `settings.automations`: `enabled`, `intake`, `loops`,
-    /// `auto_approve`, `jobs`, `main_pull`, `slack`, …. The daemon checks it
-    /// against the settings it would become.
+    /// A patch for `settings.automations`: `loops`, `orchestrator`,
+    /// `fleet_curator`, `fable_fallback`. The daemon checks it against the
+    /// settings it would become. The keys of schedules and triggers that
+    /// moved to cmd-twr (`jobs`, `intake`, `auto_approve`, `slack`,
+    /// `main_pull`, `enabled`) still read, and applying skips them.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub automations: serde_json::Map<String, Value>,
 }
@@ -218,8 +220,7 @@ impl SetupFile {
 }
 
 /// `automations` carries no `null` (a patch's `null` clears a key, which a
-/// setup file does not do), no key that names a secret, and no two jobs of
-/// one name.
+/// setup file does not do) and no key that names a secret.
 fn check_automations(automations: &serde_json::Map<String, Value>) -> Result<(), String> {
     fn walk(value: &Value, path: &str) -> Result<(), String> {
         match value {
@@ -251,22 +252,6 @@ fn check_automations(automations: &serde_json::Map<String, Value>) -> Result<(),
             return Err(format!("automations.{key}: a setup file holds no secrets"));
         }
         walk(value, &format!("automations.{key}"))?;
-    }
-    if let Some(jobs) = automations.get("jobs") {
-        let jobs = jobs.as_array().ok_or("automations.jobs is a list")?;
-        let mut names: Vec<&str> = Vec::new();
-        for job in jobs {
-            let name = job
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .ok_or("every job in automations.jobs has a name")?;
-            if names.contains(&name) {
-                return Err(format!("automations.jobs names {name:?} twice"));
-            }
-            names.push(name);
-        }
     }
     Ok(())
 }
@@ -561,10 +546,10 @@ impl StepState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupStep {
     /// Stable within a plan: `repositories.<name>`, `agent.command`,
-    /// `tasks.provider`, `automations.<key>`, `automations.jobs.<name>`.
+    /// `tasks.provider`, `automations.<key>`.
     pub id: String,
-    /// `repository`, `worktree_setup`, `agent`, `tasks`, `automations` or
-    /// `job`. A caller that adds steps of its own names its own kinds.
+    /// `repository`, `worktree_setup`, `agent`, `tasks` or `automations`. A
+    /// caller that adds steps of its own names its own kinds.
     pub kind: String,
     /// What the step is, to a person.
     pub title: String,
@@ -634,9 +619,8 @@ mod tests {
             "agent": {"command": "claude", "permission_mode": "auto", "model": "sonnet"},
             "tasks": {"provider": "linear"},
             "automations": {
-                "auto_approve": {"enabled": true, "authors": ["bob", "{github_login}"]},
-                "slack": {"dm_user": "{git_email}"},
-                "jobs": [{"name": "Morning brief", "project": "app"}]
+                "loops": {"merge": {"reviewers": ["bob", "{github_login}"]}},
+                "orchestrator": {"enabled": true}
             }
         }))
         .expect("parses");
@@ -722,24 +706,18 @@ mod tests {
     fn refuses_secrets_nulls_and_commands() {
         let refused = |value: Value| SetupFile::from_json(value).expect_err("refused");
         assert!(
-            refused(json!({"version": 1, "automations": {"slack": {"bot_token": "xoxb-1"}}}))
+            refused(json!({"version": 1, "automations": {"orchestrator": {"api_token": "x"}}}))
                 .contains("no secrets")
         );
         assert!(
-            refused(json!({"version": 1, "automations": {"intake": {"teams": null}}}))
+            refused(json!({"version": 1, "automations": {"loops": {"merge": null}}}))
                 .contains("null")
         );
         assert!(
-            refused(json!({"version": 1, "automations": {"jobs": [{"name": "a"}, {"name": "a"}]}}))
-                .contains("twice")
-        );
-        assert!(
-            refused(json!({"version": 1, "automations": {"jobs": [{"project": "a"}]}}))
-                .contains("name")
-        );
-        assert!(
-            refused(json!({"version": 1, "agent": {"command": "claude --dangerously-skip-permissions"}}))
-                .contains("one program")
+            refused(
+                json!({"version": 1, "agent": {"command": "claude --dangerously-skip-permissions"}})
+            )
+            .contains("one program")
         );
         assert!(refused(json!({"version": 1, "agent": {"model": "--flag"}})).contains("model"));
         assert!(

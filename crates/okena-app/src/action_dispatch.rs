@@ -2221,10 +2221,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::TaskConnectionRename { .. }
         | ActionRequest::TaskConnectionRemove { .. }
         | ActionRequest::AiProxy { .. }
-        | ActionRequest::AutomationsStatus
-        | ActionRequest::AutomationsRun { .. }
-        | ActionRequest::AutomationsIntakeRun { .. }
-        | ActionRequest::AutomationsApproveRun { .. }
+        | ActionRequest::SupervisorStatus
         | ActionRequest::AutomationsSetSecret { .. }
         | ActionRequest::AutomationsIntegrations
         | ActionRequest::PullRequestsMine

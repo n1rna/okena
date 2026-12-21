@@ -1135,7 +1135,7 @@ pub(crate) struct SystemGh;
 
 impl Gh for SystemGh {
     fn run(&self, args: &[&str], cwd: &Path) -> Result<String, String> {
-        crate::automations::gh::run(args, Some(cwd))
+        crate::gh::run(args, Some(cwd))
     }
 }
 

@@ -1,14 +1,16 @@
 ---
 name: setup-okena
-description: Set up Okena on a devbox or other always-on Linux box and the person's work environment on it, through an interview - the daemon, the web and desktop clients, GitHub and agent logins, repositories, the task tracker, automations and per-repository worktree setup. Use when someone says "set up okena", "get me started with okena", "move me to okena", "connect my devbox", or runs /setup-okena.
+description: Set up Okena on a devbox or other always-on Linux box and the person's work environment on it, through an interview - the daemon, the web and desktop clients, GitHub and agent logins, repositories, the task tracker, PR loops and the orchestrator, and per-repository worktree setup. Use when someone says "set up okena", "get me started with okena", "move me to okena", "connect my devbox", or runs /setup-okena.
 ---
 
 # Set up Okena
 
 Okena runs as a daemon on a box that stays on (a devbox) and as clients that
-only show it: the web client, the desktop app, the phone. Agents, worktrees,
-schedules and the task intake live in the daemon, so they keep going while the
-laptop sleeps. Your job is to get this person from wherever they are to a
+only show it: the web client, the desktop app, the phone. Agents, worktrees and
+the loops that carry their PRs live in the daemon, so they keep going while the
+laptop sleeps. Schedules, the Linear label intake, PR auto-approve and Slack
+are not okena's: on a cmd-twr devbox cmd-twr runs them and starts the work in
+okena, so do not set them up here. Your job is to get this person from wherever they are to a
 working setup, and to leave nothing half done without saying so.
 
 How to work:
@@ -48,14 +50,14 @@ okena setup status
 ```
 
 One line per row, `id<TAB>state<TAB>detail<TAB>hint`: `github`, `git_identity`,
-`agent`, `projects`, `tasks`, `slack`, `automations`, and `cmd_twr` on a box
-that has a cmd-twr config. `done` needs nothing; `todo` and `error` are yours
+`agent`, `projects`, `tasks`, `automations` (loops and the orchestrator), and
+`secrets` when a project names secret files, and `cmd_twr` on a box that has
+a cmd-twr config. `done` needs nothing; `todo` and `error` are yours
 to clear, and the hint names the next step; `optional` is for the interview to
 decide. It exits 0 when no row is `todo` or `error`. Where the daemon does not
 run yet (step 2 comes first) or is too old to know the command, check by hand:
 `gh auth status`, `git config --global user.name`, whether `claude` (or the
-agent CLI they use) is installed and logged in, and whether
-`/data/.config/cmd-twr` exists. Tell the person what you found in a short list.
+agent CLI they use) is installed and logged in. Tell the person what you found in a short list.
 
 ## 2. The daemon runs on the box
 
@@ -139,7 +141,7 @@ okena setup apply <file>
 
 A setup file never holds a key and never signs anything in. After applying,
 the person still enters their own: the tracker's key (Settings → Tasks), the
-Slack bot token, the agent's login. `okena setup status` lists them.
+agent's login. `okena setup status` lists them.
 
 Then interview **only for what is left**: what the file did not cover, what
 ended `blocked` or `skipped`, and what is this person's own (which
@@ -158,25 +160,22 @@ repositories already under the persistent disk, the teams their tracker shows).
    watching, `auto` keeps runs from stalling on a prompt; say that, and let them
    choose.
 3. **Tasks.** Do they use Linear (or another tracker okena connects to)?
-   Should tickets start agents by themselves when labelled (the intake)? Which
-   team goes to which repository? Only tickets assigned to them?
+   Which team goes to which repository (for project runs)? Tickets that
+   should start agents by themselves when labelled are cmd-twr's intake, not
+   okena's: say so, and leave it to cmd-twr.
 4. **Pull requests.** Should a session's PR be looped until reviewed or
-   merged? Who reviews? Should PRs from named colleagues be approved
-   automatically once their checks pass?
-5. **Schedules.** Anything that should run on a clock or after CI: a morning
-   brief, a diagnosis of failed runs on `main`, a QA pass after a release?
-6. **Notifications.** Slack, as a DM to them or to a channel? Which events?
-7. **Per-repository setup.** What does a fresh worktree of each repository need
+   merged? Who reviews? Should an orchestrator session watch the others?
+5. **Per-repository setup.** What does a fresh worktree of each repository need
    before an agent can work in it: dependencies, env files copied from the main
    checkout, ports? Which dev servers should okena run as services? Read the
    repository's README and `CLAUDE.md` first, and propose an answer.
-8. **Moving from cmd-twr** (only when `/data/.config/cmd-twr` exists). Run
+6. **Moving from cmd-twr** (only when `/data/.config/cmd-twr` exists). Run
    `okena import cmd-twr --dry-run` and show the plan grouped by state: what
    will be added (projects, worktrees, conversations as closed sessions),
    which keys will be stored (the plan names where each comes from, never
-   its value), which automations okena takes over, and what is `skipped` and
-   why. Ask whether to import it. Whatever okena takes over must later be
-   switched off there, or both will act on the same ticket or PR.
+   its value), and what is `skipped` and why. Its automations are not
+   imported: cmd-twr keeps running them and starts work in okena. Ask
+   whether to import it.
 
 Read back what you are going to do as one short list and get a yes before
 step 5.
@@ -209,32 +208,18 @@ okena action '{"action":"tasks_connect_api_key","provider":"linear","api_key":"<
 ```
 `okena action '{"action":"task_connections"}'` lists the connections.
 
-**Automations.** Everything is under `automations` in the box's settings;
-`okena settings show automations` reads it and `okena settings schema` lists
-every key. Set a whole object at a time and keep what is already there: arrays
-are replaced, so write `automations.jobs` as the full list.
+**Loops and the orchestrator.** They are under `automations` in the box's
+settings; `okena settings show automations` reads it and
+`okena settings schema` lists every key. Set a whole object at a time and keep
+what is already there: arrays are replaced.
 ```bash
-okena settings set automations.enabled true
-okena settings set automations.intake '{"enabled":true,"label_prefix":"okena","projects":{"<TEAM>":"<project>"},"require_assigned_to_me":true,"triggers":[{"name":"build"}]}'
-okena settings set automations.auto_approve '{"enabled":true,"authors":["<login>"]}'
 okena settings set automations.loops '{"enabled":true,"default_goal":"merged","merge":{"method":"squash","reviewers":["<login>"]}}'
-okena settings set automations.main_pull '{"enabled":true}'
-okena settings set automations.slack '{"dm_user":"<email>"}'
-okena settings set automations.jobs '[{"name":"Morning brief","project":"<project>","trigger":{"kind":"schedule","cron":"30 8 * * mon-fri","timezone":"<IANA zone>"},"run":{"kind":"prompt","prompt":"<what to do>"},"on_conflict":"restart"}]'
+okena settings set automations.orchestrator '{"enabled":true}'
+okena settings set tickets '{"projects":{"<TEAM>":"<project>"}}'
 ```
-A job's trigger is `schedule`, `github_runs` or `manual`; its run is a
-`prompt`, a `skill` or a `command`. The intake needs its trigger label
-(`okena:build`) to exist in the tracker: ask before creating a label in a
-shared workspace. The Slack bot token is a secret: the person sets it in
-Settings → Automations, or runs
-`okena action '{"action":"automations_set_secret","name":"slack_bot_token","value":"<token>"}'`
-themselves.
-
-Prove each with its dry run before leaving it on:
-`okena automations intake --dry-run`, `okena automations approve --dry-run`,
-`okena automations status`, and
-`okena action '{"action":"automations_integrations"}'` for whether GitHub, the
-tracker and Slack answer.
+`okena action '{"action":"automations_integrations"}'` says whether GitHub
+and the tracker answer. Schedules, the label intake, auto-approve and Slack
+go to cmd-twr; never set them here.
 
 **Per-repository setup.** Start with a `worktree_setup`: okena applies it to
 every worktree it creates, before any hook runs. It covers files brought over
@@ -312,15 +297,11 @@ Try it on a scratch worktree
 (`okena worktree add <project> <branch> --new-branch --wait`) and look at the
 result before leaving it.
 
-**cmd-twr.** On a yes to the import, run `okena import cmd-twr` (without
-`--disable-source`) and go through every line that is not `done`: a
-`failed` or `blocked` step is yours to clear, a `skipped` one is the
-person's to know about. Each imported conversation is a closed session:
-tell them to stop it in cmd-twr, then reopen it in okena. Then ask
-separately, and only then, whether to switch cmd-twr's automations off; on
-a yes run `okena import cmd-twr --disable-source`, which backs up
-`/data/.config/cmd-twr` first and switches off only what okena took over.
-Read them each step's undo line. Never edit cmd-twr's files by hand.
+**cmd-twr.** On a yes to the import, run `okena import cmd-twr` and go
+through every line that is not `done`: a `failed` or `blocked` step is yours
+to clear, a `skipped` one is the person's to know about. Each imported
+conversation is a closed session: tell them to stop it in cmd-twr, then
+reopen it in okena. Never edit cmd-twr's files.
 
 ## 6. Prove it and hand over
 
@@ -328,12 +309,11 @@ Read them each step's undo line. Never edit cmd-twr's files by hand.
    the repositories, and see it answer.
 2. Create one worktree and see its setup (files, ports) and the hook's result
    in it.
-3. `okena automations status` shows every job with a next run and no config
-   problem.
+3. `okena action '{"action":"supervisor_status"}'` answers, with loops on if
+   the person wanted them.
 4. `okena setup status` exits 0. A row still `todo` or `error` is not done:
    clear it, or hand it to the person with its hint when it needs them (a
-   login, a key). You are finished when it exits 0. The `cmd_twr` row is `done` once
-   `okena import cmd-twr` was applied with no step `failed` or `blocked`.
+   login, a key). You are finished when it exits 0.
 
 Finish with three short lists: what is set up, what the person still has to do
 themselves (logins, keys, a label), and what you left alone and why.

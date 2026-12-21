@@ -1,23 +1,33 @@
-//! Automations: agent runs started by a schedule, a GitHub workflow run or a
-//! Linear label, and the PR and Slack chores around them.
+//! What okena does to supervise coding agents on its own: loops that carry a
+//! PR through CI, review and merge, the orchestrator that steers sessions,
+//! the fleet curator, project runs, ticket claims and the Fable-limit
+//! fallback.
 //!
-//! This crate is the pure part: configuration, cron, run matching, the
-//! decisions a firing makes and the state kept between ticks. The daemon's
-//! `automations` loop does the I/O. See `docs/reference/automations.md`.
+//! This crate is the pure part: configuration, the decisions each minute
+//! makes and the state kept between minutes. The daemon's supervisor loop
+//! does the I/O. Schedules and triggers (cron, GitHub runs, the Linear label
+//! intake) are not okena's: cmd-twr runs them and drives okena through the
+//! daemon's actions (ADR-0014). See `docs/reference/automations.md`.
 
-pub mod chores;
 pub mod claims;
 pub mod config;
-pub mod cron;
+pub mod fable;
 pub mod fleet;
-pub mod github;
-pub mod intake;
 pub mod loops;
 pub mod orchestrator;
-pub mod plan;
 pub mod project_run;
 pub mod review_request;
 pub mod state;
 
-pub use chores::{FallbackKey, MainPullConfig, fable_fallback};
 pub use config::*;
+pub use fable::{FallbackKey, fable_fallback};
+
+/// An open agent session, and whether its agent is idle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Live {
+    /// The session's project id.
+    pub session: String,
+    /// Its agent is at its prompt, waiting for the next message: not working
+    /// and not on a permission or question prompt.
+    pub idle: bool,
+}

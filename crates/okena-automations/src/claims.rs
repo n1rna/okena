@@ -1,22 +1,21 @@
 //! Following a ticket claim to its end (`okena_core::claims`).
 //!
-//! Every start of work claims its ticket. The label intake and project runs
-//! end their own claims with their outcome (`<prefix>:done` / `:failed`). A
-//! claim any other start made (Tasks pane, launcher, an agent's
-//! `okena_start_work`) is kept in the daemon's claim ledger and ended here,
-//! by the same reading of session and PR the intake uses:
+//! Every start of work claims its ticket. Project runs end their own claims
+//! with their outcome (`<prefix>:done` / `:failed`). A claim any other start
+//! made (Tasks pane, launcher, an agent's `okena_start_work`, cmd-twr through
+//! `task_start_work`) is kept in the daemon's claim ledger and ended here, by
+//! reading the session and its PR:
 //!
 //! - the PR merged, the agent reported `done`, or the session closed or went
 //!   away (or waits for review) with its PR open: **done**;
 //! - the session closed or went away with no PR, or its PR closed unmerged:
 //!   **free** — the label and the claim comment are taken off, so the ticket
-//!   can be picked up again. (The intake writes `failed` there instead, so
-//!   its trigger label does not pick it up again at once.)
+//!   can be picked up again. (A project run writes `failed` there instead.)
 //! - otherwise the claim holds.
 
 use serde::{Deserialize, Serialize};
 
-/// A claim this machine holds for a start that is not an automation's.
+/// A claim this machine holds for a start that is not a project run's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldClaim {
     /// The task connection it was claimed through.

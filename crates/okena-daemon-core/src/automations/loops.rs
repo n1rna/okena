@@ -22,7 +22,8 @@ use okena_core::harness::{AgentAssetKind, AgentState};
 use okena_knowledge::prompts::{Flow, Vars};
 use okena_state::Toast;
 
-use super::{Engine, gh, now_secs};
+use super::{Engine, now_secs};
+use crate::gh;
 
 /// Lines of a failing run's log given to the agent.
 const LOG_LINES: usize = 60;
@@ -386,9 +387,6 @@ async fn perform(
             LoopAction::Escalate(text) => {
                 log::info!("[automations] loop {}: {text}", state.session);
                 engine.toast(Toast::warning(text.clone()));
-                if config.slack.events.loop_escalations {
-                    engine.slack(&config.slack, format!(":rotating_light: {text}"));
-                }
             }
             LoopAction::Finished(phase) => {
                 log::info!(
@@ -493,9 +491,7 @@ impl Engine {
         log::info!("[automations] loop on {name}: goal {}", goal.label());
         put_back(self, state);
         // Act at once: "Loop until merged" arms auto-merge now, not in a minute.
-        if self.config().enabled {
-            tick_one(self, config, &session).await;
-        }
+        tick_one(self, config, &session).await;
         let state = self.state.loops.iter().rfind(|l| l.session == session);
         Ok(serde_json::json!({
             "session": session,
@@ -568,12 +564,7 @@ impl Engine {
         let facts = read_review_facts(pr_url)
             .await?
             .ok_or_else(|| format!("no pull request at {pr_url}"))?;
-        let picker = review_request::picker(
-            &facts,
-            &config.loops,
-            config.enabled,
-            self.state.reviewer_rotation,
-        );
+        let picker = review_request::picker(&facts, &config.loops, self.state.reviewer_rotation);
         serde_json::to_value(picker).map_err(|e| e.to_string())
     }
 
@@ -588,7 +579,7 @@ impl Engine {
         pr_url: &str,
         reviewer: Option<&str>,
     ) -> Result<serde_json::Value, String> {
-        if let Some(why) = review_request::unavailable(config.enabled, &config.loops) {
+        if let Some(why) = review_request::unavailable(&config.loops) {
             return Err(why);
         }
         let (session, name) = self.loop_session(session)?;

@@ -11,7 +11,6 @@
 use std::sync::OnceLock;
 
 use okena_automations::AutomationsConfig;
-use okena_automations::intake;
 use okena_automations::project_run::{self as decide, ControlEffect, SessionView, Verification};
 use okena_core::api::VerificationStepState;
 use okena_core::project_run::{
@@ -141,10 +140,17 @@ fn with_session(
     reply: Result<Option<serde_json::Value>, String>,
 ) -> Result<serde_json::Value, String> {
     let reply = reply?.unwrap_or_default();
-    match super::intake::started_session(&reply) {
+    match started_session(&reply) {
         Some(_) => Ok(reply),
         None => Err(no_session_reason(&reply)),
     }
+}
+
+/// The agent session a `task_start_work` reply opened.
+fn started_session(reply: &serde_json::Value) -> Option<String> {
+    reply["agent_session"]["project_id"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// Why a start that answered opened no agent session, from its reply.
@@ -166,16 +172,13 @@ fn no_session_reason(reply: &serde_json::Value) -> String {
 }
 
 impl Engine {
-    /// Start a run: refused while automations or loops are off here, or
-    /// while the project has an active run.
+    /// Start a run: refused while loops are off here, or while the project
+    /// has an active run.
     pub async fn project_run_start(
         &mut self,
         config: &AutomationsConfig,
         mut spec: ProjectRunSpec,
     ) -> Result<String, String> {
-        if !config.enabled {
-            return Err("automations are turned off on this machine (automations.enabled)".into());
-        }
         if !config.loops.enabled {
             return Err("loops are turned off on this machine (automations.loops.enabled)".into());
         }
@@ -193,11 +196,16 @@ impl Engine {
         // The connection the client knows the project by may be named
         // differently here: fall back to this machine's Linear connection.
         let known = spec.provider.clone();
-        let has = tokio::task::spawn_blocking(move || okena_tasks::provider_for(&known).is_some())
-            .await
-            .unwrap_or(false);
-        if !has {
-            spec.provider = super::intake::connection(config);
+        let tickets = self.tickets();
+        let fallback = tickets.clone();
+        let fallback = tokio::task::spawn_blocking(move || {
+            (okena_tasks::provider_for(&known).is_none())
+                .then(|| super::ticket_connection(&fallback))
+        })
+        .await
+        .unwrap_or(None);
+        if let Some(connection) = fallback {
+            spec.provider = connection;
         }
         spec.max_parallel = spec
             .max_parallel
@@ -216,7 +224,7 @@ impl Engine {
         let repo = if spec.repo.trim().is_empty() {
             let Some(team) = tasks
                 .iter()
-                .map(|t| intake::team_of(&t.display_key).to_string())
+                .map(|t| okena_automations::team_of(&t.display_key).to_string())
                 .next()
             else {
                 return Err(
@@ -225,14 +233,13 @@ impl Engine {
                         .into(),
                 );
             };
-            config
-                .intake
+            tickets
                 .project_for(&team)
                 .and_then(|p| self.resolve_project(p))
                 .ok_or_else(|| {
                     format!(
                         "pick the repository to build in: none is set for team {team} \
-                         (automations.intake.projects)"
+                         (tickets.projects)"
                     )
                 })?
         } else {
@@ -336,10 +343,10 @@ impl Engine {
             Ok((tasks, blockers)) => {
                 run.last_error = None;
                 decide::merge_tickets(&mut run, &tasks, &blockers, now);
-                let prefix = &config.intake.label_prefix;
+                let tickets = self.tickets();
                 claimed = tasks
                     .iter()
-                    .filter(|t| okena_core::claims::is_claimed(&t.labels, prefix))
+                    .filter(|t| okena_core::claims::is_claimed(&t.labels, tickets.prefix()))
                     .map(|t| t.id.external_id.clone())
                     .collect();
             }
@@ -370,15 +377,8 @@ impl Engine {
         // The run's lead, before anything new starts, so it nests under it.
         let lead_opened_now = self.lead_minute(config, &mut run, now).await;
 
-        self.write_back(config, &mut run).await;
+        self.write_back(&mut run).await;
 
-        let owned: Vec<String> = self
-            .state
-            .intake
-            .iter()
-            .filter(|e| e.status.is_active())
-            .map(|e| e.issue_id.clone())
-            .collect();
         // A change that wants a wireframe holds its build tickets until a
         // person approves one (docs/reference/wireframes.md).
         let gate = match run.spec.change.as_deref() {
@@ -409,7 +409,7 @@ impl Engine {
             }
             run.wireframe_gate = waiting;
         }
-        let plan = decide::plan(&mut run, &owned, &claimed);
+        let plan = decide::plan(&mut run, &claimed);
         for issue in &plan.start {
             self.start_ticket(config, &mut run, issue).await;
             self.store(&run);
@@ -635,9 +635,14 @@ impl Engine {
         self.save();
     }
 
-    /// Start one ticket the way the intake does: `task_start_work`, a loop
+    /// Start one ticket: `task_start_work` as an automation's start, a loop
     /// on the run's goal, the `running` label, nested under the run's lead.
-    async fn start_ticket(&mut self, config: &AutomationsConfig, run: &mut ProjectRun, issue: &str) {
+    async fn start_ticket(
+        &mut self,
+        config: &AutomationsConfig,
+        run: &mut ProjectRun,
+        issue: &str,
+    ) {
         let now = now_secs();
         let agent = self.run_agent(run);
         let note = self.worker_note(run);
@@ -676,7 +681,7 @@ impl Engine {
         };
         match reply {
             Ok(reply) => {
-                t.session = super::intake::started_session(&reply);
+                t.session = started_session(&reply);
                 t.branch = reply["branch"].as_str().unwrap_or_default().to_string();
                 t.phase = TicketPhase::Building;
                 t.synced = true;
@@ -790,20 +795,21 @@ impl Engine {
         .await;
     }
 
-    /// Write finished tickets' outcomes to them: the intake's labels and a
-    /// comment. One try each: the run does not wait on Linear.
-    async fn write_back(&self, config: &AutomationsConfig, run: &mut ProjectRun) {
+    /// Write finished tickets' outcomes to them: the claim's outcome labels
+    /// and a comment. One try each: the run does not wait on Linear.
+    async fn write_back(&self, run: &mut ProjectRun) {
+        let tickets = self.tickets();
         for t in run.tickets.iter_mut().filter(|t| !t.synced) {
             t.synced = true;
-            let status = match t.phase {
-                TicketPhase::Done => intake::EntryStatus::Done,
-                TicketPhase::Failed => intake::EntryStatus::Failed,
+            let done = match t.phase {
+                TicketPhase::Done => true,
+                TicketPhase::Failed => false,
                 _ => continue,
             };
-            let (add, remove) = intake::outcome_labels(&config.intake, status);
-            let comment = match (&t.pr_url, status) {
-                (Some(url), intake::EntryStatus::Done) => format!("✅ Done: {url}"),
-                (None, intake::EntryStatus::Done) => "✅ Done.".to_string(),
+            let (add, remove) = okena_automations::outcome_labels(&tickets, done);
+            let comment = match (&t.pr_url, done) {
+                (Some(url), true) => format!("✅ Done: {url}"),
+                (None, true) => "✅ Done.".to_string(),
                 _ => format!("❌ The project run's agent failed: {}.", t.reason),
             };
             let provider = run.spec.provider.clone();
@@ -852,7 +858,7 @@ impl Engine {
         };
         match reply {
             Ok(reply) => {
-                let session = super::intake::started_session(&reply);
+                let session = started_session(&reply);
                 run.qa.session = session.clone();
                 run.qa.phase = QaPhase::Testing;
                 run.qa.rounds = round;
@@ -1020,5 +1026,18 @@ mod tests {
             .map(|r| r["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["b", "a"]);
+    }
+}
+
+#[cfg(test)]
+mod started_tests {
+    #[test]
+    fn the_session_is_read_from_the_start_reply() {
+        let reply = serde_json::json!({
+            "branch": "chore/nan-1-x",
+            "agent_session": { "project_id": "s1", "name": "NAN-1", "root": "/w" },
+        });
+        assert_eq!(super::started_session(&reply).as_deref(), Some("s1"));
+        assert_eq!(super::started_session(&serde_json::json!({})), None);
     }
 }

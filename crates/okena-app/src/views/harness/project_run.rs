@@ -120,7 +120,7 @@ impl HarnessPane {
 
     /// The repository a new run on `machine` starts on: the one the
     /// selected project's change or agents live in, else the machine's only
-    /// or first repository. `None` (the intake's mapping by team) only when
+    /// or first repository. `None` (`tickets.projects` by team) only when
     /// the machine has no repository at all.
     pub(super) fn default_run_repo(&self, machine: &str, cx: &App) -> Option<String> {
         let repos = self.run_repos(machine, cx);

@@ -17,8 +17,8 @@ use okena_core::process::is_process_alive;
 use okena_transport::client::{LocalEndpoint, RemoteConnectionConfig, TOKEN_REFRESH_AGE_SECS};
 use okena_workspace::persistence::config_dir;
 use parser::{
-    AgentCmd, AiCmd, AutomationsCmd, ClaudeCmd, ClaudeHookCmd, ClaudeRemoteCmd, Cli, Command,
-    FolderCmd, MachineCmd, PaletteCmd, ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd,
+    AgentCmd, AiCmd, ClaudeCmd, ClaudeHookCmd, ClaudeRemoteCmd, Cli, Command, FolderCmd,
+    MachineCmd, PaletteCmd, ProjectCmd, ServiceCmd, SettingsCmd, SkillCmd, StatusCmd,
     StatusColumnCmd, TermCmd, ThemeCmd, UpdateCmd, WindowCmd, WorktreeCmd,
 };
 use serde::{Deserialize, Serialize};
@@ -471,12 +471,6 @@ fn dispatch(cli: Cli) -> i32 {
             Some(parser::OrchestratorCmd::Status { json }) => {
                 commands::cli_orchestrator_status(json)
             }
-        },
-        Command::Automations { cmd } => match cmd {
-            AutomationsCmd::Status { json } => commands::cli_automations_status(json),
-            AutomationsCmd::Run { job } => commands::cli_automations_run(&job),
-            AutomationsCmd::Intake { dry_run } => commands::cli_automations_intake(dry_run),
-            AutomationsCmd::Approve { dry_run } => commands::cli_automations_approve(dry_run),
         },
         Command::Settings { cmd } => match cmd {
             SettingsCmd::Show { key } => commands::cli_settings_show(key.as_deref()),

@@ -3055,7 +3055,7 @@ pub enum ActionRequest {
     /// work is kept, and the reply names it with the reason. One already
     /// closed is not an error. The reply has one entry per session, with
     /// `result` `closed`, `already_closed` or `failed`. Answered by the
-    /// daemon's automations loop, which agents' `okena_close_sessions` uses
+    /// daemon's supervisor loop, which agents' `okena_close_sessions` uses
     /// too. `remove_worktrees` off keeps every checkout.
     AgentCloseSessions {
         project_ids: Vec<String>,
@@ -3328,31 +3328,16 @@ pub enum ActionRequest {
         patch: serde_json::Value,
     },
 
-    // ── Automations (handled by the daemon's automations loop) ─────────
-    /// What the automations are doing: each job with its next run, open
-    /// sessions and recent runs; the intake's ledger; the last auto-approve
-    /// pass. See `docs/reference/automations.md`.
-    AutomationsStatus,
-    /// Fire an automation job now, whatever its trigger says. `job` is its
-    /// id or name. Replies with the run it recorded.
-    AutomationsRun {
-        job: String,
-    },
-    /// Run one Linear intake round now. With `dry_run` it only reports what
-    /// it would start, and writes nothing.
-    AutomationsIntakeRun {
-        #[serde(default)]
-        dry_run: bool,
-    },
-    /// Run one PR auto-approve pass now. With `dry_run` it reports what it
-    /// would approve, and approves nothing.
-    AutomationsApproveRun {
-        #[serde(default)]
-        dry_run: bool,
-    },
-    /// Set a secret on this machine (`slack_bot_token`, or `onepassword_token`:
-    /// the 1Password service-account token secret files are fetched with), or
-    /// remove it with an empty `value`. Written to the profile's
+    // ── Supervisor (handled by the daemon's supervisor loop) ───────────
+    /// What the supervisor is doing on this machine: `{loops, orchestrator,
+    /// runs}`, each as `LoopStatus`, `OrchestratorStatus` and
+    /// `ProjectRunStatus` answer it. For the Home page, and for a dashboard
+    /// driving okena from outside (cmd-twr). See
+    /// `docs/reference/automations.md`.
+    SupervisorStatus,
+    /// Set a secret on this machine (`onepassword_token`: the 1Password
+    /// service-account token secret files are fetched with), or remove it
+    /// with an empty `value`. Written to the profile's
     /// `automations_secrets.json`, never to settings; the reply says which
     /// secrets are set, never their values.
     AutomationsSetSecret {
@@ -3360,8 +3345,8 @@ pub enum ActionRequest {
         #[serde(default)]
         value: String,
     },
-    /// Whether GitHub, Linear and Slack answer on this machine, and which
-    /// secrets are set: `{github, linear, slack: {ok, detail}, secrets}`.
+    /// Whether GitHub and Linear answer on this machine, and which secrets
+    /// are set: `{github, linear: {ok, detail}, secrets}`.
     AutomationsIntegrations,
     /// The open pull requests with `gh`'s user's name on them, across every
     /// repository it can see: `{login, review_requested: [pr], authored:
@@ -3381,7 +3366,7 @@ pub enum ActionRequest {
     /// Every loop: running ones, then the newest that ended.
     LoopStatus,
 
-    // ── Orchestrator (handled by the daemon's automations loop) ─────────
+    // ── Orchestrator (handled by the daemon's supervisor loop) ──────────
     /// A tool of okena's MCP for steering sessions (`okena_list_sessions`,
     /// `okena_message_session`, …), called by the agent running in
     /// `terminal_id`. `tool` is its name with or without `okena_`. The daemon
@@ -3414,7 +3399,7 @@ pub enum ActionRequest {
     /// session is doing, and the wakes sessions have set.
     OrchestratorStatus,
 
-    // ── Fleet curator (handled by the daemon's automations loop) ────────
+    // ── Fleet curator (handled by the daemon's supervisor loop) ─────────
     /// Ask this machine's fleet curator to sort `snapshot` (every agent
     /// session the desktop sees, across machines) into the fleet map. Starts
     /// the curator when none is open; otherwise it is told once its agent is
@@ -3601,8 +3586,8 @@ pub enum ActionRequest {
         share: bool,
     },
     /// What is set up on this machine and what is left: GitHub, git
-    /// identity, the agent CLI, projects, the task tracker, Slack,
-    /// automations, and a cmd-twr config to import when there is one.
+    /// identity, the agent CLI, projects, the task tracker, loops and the
+    /// orchestrator, secret files.
     /// Replies a [`crate::setup::SetupStatus`]: `{rows: [{id, title, state,
     /// detail, hint}]}`. See `docs/reference/devbox.md` § Setup checklist.
     MachineSetupStatus,
@@ -3618,20 +3603,21 @@ pub enum ActionRequest {
         dry_run: bool,
     },
     /// This machine's setup as a setup file: its repositories, the agent
-    /// settings, the task tracker's kind and the automations, with what is
+    /// settings, the task tracker's kind and the supervisor settings, with what is
     /// personal replaced by a placeholder. Replies the
     /// [`crate::setup_file::SetupFile`].
     MachineSetupExport,
     /// Bring another tool's setup on this machine into okena. `source` is
     /// `cmd-twr`, the only one there is: its projects, worktrees, in-flight
-    /// agent conversations, credentials and automations. With `dry_run` it
-    /// only says what would happen and writes nothing. `disable_source` also
-    /// switches off, in the source, each automation whose okena counterpart
-    /// ended `done`, after backing its config up; without it those steps stay
-    /// `todo` and both tools act on the same tickets and pull requests.
-    /// Replies a [`crate::setup_file::SetupPlan`], like `MachineSetupApply`.
-    /// No reply, step or log line carries a credential's value. See
-    /// `docs/reference/devbox.md` § Import from cmd-twr.
+    /// agent conversations, worktree setup and credentials (the Linear key,
+    /// the 1Password token). Its automations are neither imported nor
+    /// switched off: cmd-twr keeps running them (ADR-0014). With `dry_run`
+    /// it only says what would happen and writes nothing. `disable_source`
+    /// is kept for older clients and does nothing but add a `skipped` step
+    /// saying so. Replies a [`crate::setup_file::SetupPlan`], like
+    /// `MachineSetupApply`. No reply, step or log line carries a
+    /// credential's value. See `docs/reference/devbox.md` § Import from
+    /// cmd-twr.
     MachineImport {
         source: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3902,8 +3888,8 @@ pub enum ActionRequest {
     /// Run every ticket of one project (a Linear project, as `/build` files
     /// an OpenSpec change): agents in blocked-by order, up to
     /// `spec.max_parallel` at a time, each looped to `spec.goal`, then QA on
-    /// the Verify ticket. Run by the daemon's automations loop, so it goes on
-    /// with no client connected. Refused while automations or loops are off
+    /// the Verify ticket. Run by the daemon's supervisor loop, so it goes on
+    /// with no client connected. Refused while loops are off
     /// on this machine, or while another run on the same project is active.
     /// Replies the [`crate::project_run::ProjectRun`].
     ProjectRunStart {

@@ -1487,10 +1487,7 @@ pub fn execute_action(
         | ActionRequest::AiProxy { .. } => {
             ActionResult::Err("app-scoped action must be handled by the remote bridge".to_string())
         }
-        ActionRequest::AutomationsStatus
-        | ActionRequest::AutomationsRun { .. }
-        | ActionRequest::AutomationsIntakeRun { .. }
-        | ActionRequest::AutomationsApproveRun { .. }
+        ActionRequest::SupervisorStatus
         | ActionRequest::AutomationsSetSecret { .. }
         | ActionRequest::AutomationsIntegrations
         | ActionRequest::PullRequestsMine
@@ -1509,7 +1506,7 @@ pub fn execute_action(
         | ActionRequest::ProjectRunStart { .. }
         | ActionRequest::ProjectRunStatus { .. }
         | ActionRequest::ProjectRunControl { .. } => {
-            ActionResult::Err("automations are handled by the daemon".to_string())
+            ActionResult::Err("the supervisor is handled by the daemon".to_string())
         }
         ActionRequest::AgentHandover { .. }
         | ActionRequest::AgentHandoverUpload { .. }

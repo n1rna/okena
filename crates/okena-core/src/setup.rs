@@ -41,7 +41,7 @@ impl SetupState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupRow {
     /// Stable id: `github`, `git_identity`, `agent`, `projects`, `tasks`,
-    /// `slack`, `automations`, `cmd_twr`.
+    /// `automations` (loops and the orchestrator), `secrets`.
     pub id: String,
     /// What the row is called to a person.
     pub title: String,

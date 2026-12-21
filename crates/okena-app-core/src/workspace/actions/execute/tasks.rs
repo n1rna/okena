@@ -36,12 +36,7 @@ fn resolve(provider: &str) -> Result<Box<dyn TaskProvider>, String> {
 }
 
 /// Map a provider's live auth state onto the shared wire type.
-fn provider_status(
-    id: &str,
-    name: &str,
-    kind: &str,
-    p: &dyn TaskProvider,
-) -> TaskProviderStatus {
+fn provider_status(id: &str, name: &str, kind: &str, p: &dyn TaskProvider) -> TaskProviderStatus {
     let auth = match p.auth_status() {
         AuthStatus::Disconnected => TaskAuthState::Disconnected,
         AuthStatus::Connected { account } => TaskAuthState::Connected { account },
@@ -158,10 +153,7 @@ pub(super) fn connect_api_key(
             let connection = okena_tasks::store::connection(&provider);
             let (name, kind) = match &connection {
                 Some(c) => (c.name.clone(), c.kind.clone()),
-                None => (
-                    okena_tasks::kind_display_name(&provider),
-                    provider.clone(),
-                ),
+                None => (okena_tasks::kind_display_name(&provider), provider.clone()),
             };
             let stored = match resolve(&provider) {
                 Ok(p) => provider_status(&provider, &name, &kind, p.as_ref()),
@@ -218,10 +210,7 @@ fn containers_in_scope(
     if narrowed.is_empty() { list } else { narrowed }
 }
 
-pub(super) fn containers(
-    provider: String,
-    scope: &okena_core::tasks::TaskScope,
-) -> ActionResult {
+pub(super) fn containers(provider: String, scope: &okena_core::tasks::TaskScope) -> ActionResult {
     let p = match resolve(&provider) {
         Ok(p) => p,
         Err(e) => return ActionResult::Err(e),
@@ -533,14 +522,20 @@ pub(super) fn list(provider: String, scope: &okena_core::tasks::TaskScope) -> Ac
 /// Open groups the user leads or belongs to, inside the space's scope,
 /// started first and then the most recently updated. One provider request;
 /// a provider with no such notion answers none.
-pub(super) fn member_groups(provider: String, scope: &okena_core::tasks::TaskScope) -> ActionResult {
+pub(super) fn member_groups(
+    provider: String,
+    scope: &okena_core::tasks::TaskScope,
+) -> ActionResult {
     let p = match resolve(&provider) {
         Ok(p) => p,
         Err(e) => return ActionResult::Err(e),
     };
     match p.list_member_groups() {
         Ok(groups) => {
-            let mut groups: Vec<_> = groups.into_iter().filter(|g| scope.admits_group(g)).collect();
+            let mut groups: Vec<_> = groups
+                .into_iter()
+                .filter(|g| scope.admits_group(g))
+                .collect();
             okena_core::tasks::sort_member_groups(&mut groups);
             match serde_json::to_value(groups) {
                 Ok(v) => ActionResult::Ok(Some(serde_json::json!({
@@ -959,7 +954,7 @@ fn start_work_with(
 
     // ── A start an agent makes: settled before anything is created ───────────
     let strict = started_by.is_some();
-    // An automation's start (the label intake, a project run) is watched by
+    // An automation's start (a project run, cmd-twr's intake) is watched by
     // nobody either: it runs an agent or creates nothing, and picks up the
     // worktree an earlier start of the same ticket left.
     let automation = !strict
@@ -1153,10 +1148,7 @@ fn start_work_with(
         ));
     }
     if no_worktrees_is_fatal(lone_coordinator, &created, &failed) {
-        return ActionResult::Err(format!(
-            "no worktrees were created — {}",
-            failures(&failed)
-        ));
+        return ActionResult::Err(format!("no worktrees were created — {}", failures(&failed)));
     }
 
     // ── Agent session ────────────────────────────────────────────────────────
@@ -1627,13 +1619,18 @@ fn worktree_on_branch<'a>(
     branch: &str,
 ) -> Option<&'a crate::workspace::state::ProjectData> {
     let repo = ws.project(repo_id)?;
-    let (checkout, _) = okena_git::repository::list_linked_git_worktrees(std::path::Path::new(&repo.path))
-        .into_iter()
-        .find(|(_, on)| on == branch)?;
+    let (checkout, _) =
+        okena_git::repository::list_linked_git_worktrees(std::path::Path::new(&repo.path))
+            .into_iter()
+            .find(|(_, on)| on == branch)?;
     let at = Workspace::physical_path_identity(std::path::Path::new(&checkout));
     ws.data.projects.iter().find(|p| {
         p.worktree_info.as_ref().is_some_and(|w| {
-            let root = if w.worktree_path.is_empty() { &p.path } else { &w.worktree_path };
+            let root = if w.worktree_path.is_empty() {
+                &p.path
+            } else {
+                &w.worktree_path
+            };
             w.parent_project_id == repo_id
                 && Workspace::physical_path_identity(std::path::Path::new(root)) == at
         })
@@ -2089,7 +2086,6 @@ mod tests {
         assert_eq!(containers_in_scope(list.clone(), &scope), list);
     }
 
-
     #[test]
     fn one_agent_on_picked_tasks_is_told_every_other_one() {
         // The session is named after the first task; the brief is where the
@@ -2230,10 +2226,7 @@ mod tests {
             err_of(connect_api_key("jira".into(), "k".into(), None))
                 .contains("unknown task provider")
         );
-        assert!(
-            err_of(list("jira".into(), &Default::default()))
-                .contains("unknown task provider")
-        );
+        assert!(err_of(list("jira".into(), &Default::default())).contains("unknown task provider"));
     }
 
     #[test]
@@ -2489,8 +2482,17 @@ pub(super) mod agent_shell_tests {
     #[test]
     fn a_started_task_is_told_to_plan_and_verify_its_work() {
         // With no per-project configuration: the built-in carries it.
-        let brief =
-            super::task_brief(&task(), "b1", &[], None, None, &[], false, &Vec::new(), true);
+        let brief = super::task_brief(
+            &task(),
+            "b1",
+            &[],
+            None,
+            None,
+            &[],
+            false,
+            &Vec::new(),
+            true,
+        );
         for needle in [
             "okena_test_plan",
             "okena_test_step_start",
@@ -3112,7 +3114,8 @@ pub(super) mod agent_shell_tests {
             &["/wt/okena-fix-lin-7".into(), "/wt/web-fix-lin-7".into()],
             &Vec::new(),
         );
-        let note = super::compose_note(None, &[], &[line], true, &task(), &Vec::new()).expect("a note");
+        let note =
+            super::compose_note(None, &[], &[line], true, &task(), &Vec::new()).expect("a note");
         assert!(
             note.contains("- LIN-7 on `fix/lin-7`: /wt/okena-fix-lin-7, /wt/web-fix-lin-7"),
             "{note}"
@@ -3171,8 +3174,9 @@ pub(super) mod agent_shell_tests {
 
     #[test]
     fn a_coordinators_group_keeps_the_sub_task_wording() {
-        let grouped = super::compose_note(None, &["LIN-7".into()], &[], false, &task(), &Vec::new())
-            .expect("a note");
+        let grouped =
+            super::compose_note(None, &["LIN-7".into()], &[], false, &task(), &Vec::new())
+                .expect("a note");
         assert!(grouped.contains("verified apart"), "{grouped}");
     }
 }
@@ -4197,10 +4201,7 @@ fn task_brief(
         _ if !worktrees => "given-projects",
         _ => "given-worktrees",
     };
-    vars.insert(
-        "projects",
-        briefs::project_block(heading, context, prompts),
-    );
+    vars.insert("projects", briefs::project_block(heading, context, prompts));
     vars.insert("note", briefs::block(note.unwrap_or_default()));
     vars.insert(
         "context",
@@ -4533,7 +4534,8 @@ pub(super) fn delete_workspace(
         let checkout = ws
             .project(&id)
             .map(okena_workspace::actions::worktree::LinkedCheckout::resolve);
-        match super::project::delete_project(ws, focus_manager, id.clone(), checkout, settings, cx) {
+        match super::project::delete_project(ws, focus_manager, id.clone(), checkout, settings, cx)
+        {
             ActionResult::Ok(_) => removed.push(serde_json::json!({
                 "project": name,
                 "kind": "agent session",
@@ -5105,14 +5107,13 @@ mod delete_workspace_tests {
 mod custom_session_tests {
     use super::agent_shell_tests::{custom_args, settings_with_mcp_marker};
     use super::{
-        bare_label, custom_brief, machine_brief, resolve_session_root, session_flow,
-        session_label,
+        bare_label, custom_brief, machine_brief, resolve_session_root, session_flow, session_label,
     };
-    use okena_terminal::brief_file;
     use crate::workspace::persistence::AppSettings;
     use crate::workspace::state::{WindowState, Workspace, WorkspaceData};
     use okena_core::harness::SessionBrief;
     use okena_knowledge::prompts::Flow;
+    use okena_terminal::brief_file;
 
     fn ctx(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
@@ -5221,7 +5222,8 @@ mod custom_session_tests {
             &Default::default(),
         ));
         assert!(
-            args.iter().all(|a| brief_file::path_of(a).is_none() && !a.is_empty()),
+            args.iter()
+                .all(|a| brief_file::path_of(a).is_none() && !a.is_empty()),
             "{args:?}"
         );
     }
@@ -5271,13 +5273,29 @@ mod custom_session_tests {
         });
         let mut settings = AppSettings::default();
         settings.automations.orchestrator.mode = okena_automations::orchestrator::Mode::Nudge;
-        let b = machine_brief(Flow::Orchestrator, &ws, &settings, "", &[], false, &Vec::new());
+        let b = machine_brief(
+            Flow::Orchestrator,
+            &ws,
+            &settings,
+            "",
+            &[],
+            false,
+            &Vec::new(),
+        );
         assert!(b.contains("**nudge**"), "{b}");
         assert!(b.contains("- nance: /p/nance"), "{b}");
         assert!(b.contains("okena_wake_me"), "{b}");
 
         // The fleet curator: the same projects, its own tools, no mode.
-        let b = machine_brief(Flow::FleetCurator, &ws, &settings, "", &[], false, &Vec::new());
+        let b = machine_brief(
+            Flow::FleetCurator,
+            &ws,
+            &settings,
+            "",
+            &[],
+            false,
+            &Vec::new(),
+        );
         assert!(b.contains("- nance: /p/nance"), "{b}");
         assert!(b.contains("okena_fleet_snapshot"), "{b}");
         assert!(b.contains("okena_fleet_publish"), "{b}");
@@ -5342,8 +5360,8 @@ mod custom_session_tests {
             .expect("context-lookup partial");
         let reporting = okena_knowledge::prompts::defaults::partial_body("reporting")
             .expect("reporting partial");
-        let naming = okena_knowledge::prompts::defaults::partial_body("naming")
-            .expect("naming partial");
+        let naming =
+            okena_knowledge::prompts::defaults::partial_body("naming").expect("naming partial");
         assert_eq!(
             b,
             format!("Do the thing\n\n{naming}\n\n{lookup}\n\n{reporting}")

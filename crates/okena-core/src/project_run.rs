@@ -42,7 +42,7 @@ pub struct ProjectRunSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<String>,
     /// The repository the tickets are built in: a project on the daemon by
-    /// id, name or path. Empty: `automations.intake.projects` by team.
+    /// id, name or path. Empty: `tickets.projects` by team.
     #[serde(default)]
     pub repo: String,
     #[serde(default = "default_parallel")]
@@ -158,7 +158,7 @@ pub enum TicketPhase {
     Failed,
     /// Cancelled in the provider, or skipped by a person.
     Skipped,
-    /// Someone else owns it (the label intake, another machine): followed
+    /// Someone else owns it (a session started elsewhere, another machine): followed
     /// by its state only.
     External,
     #[serde(other)]

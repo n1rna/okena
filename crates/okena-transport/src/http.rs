@@ -38,8 +38,7 @@ pub enum Method {
     Post,
     /// Partial update. Azure DevOps takes work item edits as a JSON Patch.
     Patch,
-    /// cmd-twr's local API takes its settings switches as a `PUT`
-    /// (`okena import cmd-twr --disable-source`).
+    /// Full replace, for the APIs that take their updates as a `PUT`.
     Put,
 }
 

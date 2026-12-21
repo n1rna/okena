@@ -84,12 +84,9 @@ impl Engine {
                     .await;
             }
             Tool::ReadSession => {
-                return self.read_session(config, args, &peer_caller).await;
+                return self.read_session(args, &peer_caller).await;
             }
-            Tool::MessageSession
-            | Tool::StartAgent
-            | Tool::AnswerQuestion
-            | Tool::LoopSession => {
+            Tool::MessageSession | Tool::StartAgent | Tool::AnswerQuestion | Tool::LoopSession => {
                 return self
                     .steer_session(
                         config,
@@ -201,15 +198,7 @@ impl Engine {
                     .filter(|t| !t.is_empty())
                     .unwrap_or("Orchestrator");
                 self.toast(okena_state::Toast::info(title.to_string()).with_detail(text.clone()));
-                let slack =
-                    config.slack.events.orchestrator && super::slack::configured(&config.slack);
-                if slack {
-                    self.slack(
-                        &config.slack,
-                        format!("*{title}* ({})\n{text}", self.host()),
-                    );
-                }
-                Ok(json!({ "notified": true, "slack": slack }))
+                Ok(json!({ "notified": true }))
             }
         }
     }
@@ -405,13 +394,9 @@ impl Engine {
         permit(caller, tool)?;
         let peers = self.peer_connections().await;
         if peers.is_empty() {
-            return Err(self
-                .not_found_error(config, &spec, &peers, &[], &[], &[])
-                .await);
+            return Err(self.not_found_error(&spec, &peers, &[], &[], &[]).await);
         }
-        let (conn, peer_session_id) = self
-            .locate_on_peers(config, &spec, &peers, peer_caller)
-            .await?;
+        let (conn, peer_session_id) = self.locate_on_peers(&spec, &peers, peer_caller).await?;
         let peer_args = with_session_without_machine(args, &peer_session_id);
         self.forward_peer_steer(&conn, peer_caller, tool, &peer_args)
             .await
@@ -1076,12 +1061,7 @@ impl Engine {
         Ok(json!({ "machine": self.host(), "sessions": list }))
     }
 
-    async fn read_session(
-        &self,
-        config: &AutomationsConfig,
-        args: &Value,
-        peer_caller: &PeerCaller,
-    ) -> Result<Value, String> {
+    async fn read_session(&self, args: &Value, peer_caller: &PeerCaller) -> Result<Value, String> {
         let spec = required(args, "session")?;
         let machine_arg = args
             .get("machine")
@@ -1121,9 +1101,7 @@ impl Engine {
 
         let peers = self.peer_connections().await;
         if peers.is_empty() {
-            return Err(self
-                .not_found_error(config, &spec, &peers, &[], &[], &[])
-                .await);
+            return Err(self.not_found_error(&spec, &peers, &[], &[], &[]).await);
         }
         let peer_args = without_machine(args);
         let results = fan_out_peers(
@@ -1156,7 +1134,7 @@ impl Engine {
             1 => Ok(found.remove(0).1),
             n if n > 1 => Err(ambiguous_across_machines(&spec, &found)),
             _ => Err(self
-                .not_found_error(config, &spec, &peers, &unreachable, &too_old, &refused)
+                .not_found_error(&spec, &peers, &unreachable, &too_old, &refused)
                 .await),
         }
     }
@@ -1216,7 +1194,6 @@ impl Engine {
     /// call never goes to more than one machine.
     async fn locate_on_peers(
         &self,
-        config: &AutomationsConfig,
         spec: &str,
         peers: &[RemoteConnectionConfig],
         peer_caller: &PeerCaller,
@@ -1260,14 +1237,13 @@ impl Engine {
                 Err(ambiguous_across_machines(spec, &pairs))
             }
             _ => Err(self
-                .not_found_error(config, spec, peers, &unreachable, &too_old, &refused)
+                .not_found_error(spec, peers, &unreachable, &too_old, &refused)
                 .await),
         }
     }
 
     async fn not_found_error(
         &self,
-        config: &AutomationsConfig,
         spec: &str,
         peers: &[RemoteConnectionConfig],
         unreachable: &[(String, String)],
@@ -1275,7 +1251,7 @@ impl Engine {
         refused: &[(String, String)],
     ) -> String {
         let claimed_by = if self.state_path.is_some() && looks_like_ticket_key(spec) {
-            check_claim_holder(config, spec).await
+            check_claim_holder(&self.tickets(), spec).await
         } else {
             None
         };
@@ -1858,21 +1834,15 @@ fn looks_like_ticket_key(spec: &str) -> bool {
 
 /// Read the task provider to see if `spec` carries an active claim by another
 /// machine. Returns that machine's name when found.
-async fn check_claim_holder(config: &AutomationsConfig, spec: &str) -> Option<String> {
-    let conn = super::intake_connection(config);
-    if conn.is_empty() {
-        return None;
-    }
-    let prefix = {
-        let p = config.intake.label_prefix.trim();
-        if p.is_empty() {
-            "okena".to_string()
-        } else {
-            p.to_string()
-        }
-    };
+async fn check_claim_holder(
+    tickets: &okena_automations::TicketsConfig,
+    spec: &str,
+) -> Option<String> {
+    let prefix = tickets.prefix().to_string();
+    let tickets = tickets.clone();
     let spec = spec.trim().to_string();
     tokio::task::spawn_blocking(move || {
+        let conn = super::ticket_connection(&tickets);
         let provider = okena_tasks::provider_for(&conn)?;
         let id = okena_core::tasks::TaskId::new(provider.id(), spec);
         let task = provider.get_task(&id).ok()?;
@@ -2106,11 +2076,6 @@ pub(super) mod tests {
             hook_runner: None,
             state: Default::default(),
             state_path: None,
-            intake_at: 0,
-            approve_at: 0,
-            main_pull_at: 0,
-            last_intake: None,
-            last_approve: None,
         };
         engine.state.orchestrator.session = Some("orch".into());
         (engine, rx)
@@ -2565,11 +2530,6 @@ pub(super) mod tests {
             hook_runner: None,
             state: Default::default(),
             state_path: None,
-            intake_at: 0,
-            approve_at: 0,
-            main_pull_at: 0,
-            last_intake: None,
-            last_approve: None,
         };
         let sent = Arc::new(Mutex::new(Vec::new()));
         let seen = sent.clone();

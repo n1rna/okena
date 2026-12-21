@@ -1,7 +1,6 @@
 //! Tests of the cmd-twr import over an invented installation: a config
 //! directory, a checkout and a worktree in a temporary folder, okena as a
-//! fake that keeps what it is told, and cmd-twr's API as a fake or a local
-//! HTTP server. Every name, key and id here is made up.
+//! fake that keeps what it is told. Every name, key and id here is made up.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -141,7 +140,6 @@ impl Fixture {
             config_dir: config,
             worktrees_dir: None,
             home: root.join("home"),
-            api_url: None,
         };
         Self {
             _dir: dir,
@@ -395,67 +393,15 @@ impl Okena for Fake {
     }
 }
 
-/// cmd-twr's API, faked. With `config`, it writes the change to cmd-twr's
-/// files, as cmd-twr would.
-#[derive(Default)]
-struct FakeApi {
-    up: bool,
-    config: Option<PathBuf>,
-    calls: RefCell<Vec<ApiCall>>,
-}
-
-impl SourceApi for FakeApi {
-    fn alive(&self) -> bool {
-        self.up
-    }
-
-    fn send(&self, call: &ApiCall) -> Result<(), String> {
-        self.calls.borrow_mut().push(call.clone());
-        let Some(dir) = &self.config else {
-            return Ok(());
-        };
-        let app = dir.join("projects").join("app.toml");
-        let change = match (call.path.as_str(), &call.body) {
-            ("/api/settings/config", body) if body.get("auto_approve_prs_enabled").is_some() => {
-                FileChange::TomlOff {
-                    file: dir.join("config.toml"),
-                    table: vec![],
-                    key: "auto_approve_prs_enabled",
-                }
-            }
-            ("/api/settings/config", _) => FileChange::TomlOff {
-                file: app,
-                table: vec!["project"],
-                key: "auto_pull_enabled",
-            },
-            ("/api/linear-intake/schedule", _) => FileChange::TomlOff {
-                file: app,
-                table: vec!["linear_intake"],
-                key: "enabled",
-            },
-            ("/api/tower/mode", _) => FileChange::TowerMode {
-                file: dir.join("tower.json"),
-                mode: "observe",
-            },
-            (path, _) => FileChange::CronOff {
-                file: dir.join("crons.json"),
-                id: path.rsplit('/').next().unwrap_or("").to_string(),
-            },
-        };
-        apply_change(&change)
-    }
-}
-
-fn options(dry_run: bool, disable_source: bool) -> Options {
+fn options(dry_run: bool) -> Options {
     Options {
         dry_run,
-        disable_source,
         stamp: "20261209-141500".into(),
     }
 }
 
-fn run(fixture: &Fixture, okena: &Fake, api: &dyn SourceApi, options: &Options) -> SetupPlan {
-    import(&fixture.roots, &fixture.read(), okena, api, options)
+fn run(fixture: &Fixture, okena: &Fake, options: &Options) -> SetupPlan {
+    import(&fixture.roots, &fixture.read(), okena, options)
 }
 
 fn step<'a>(plan: &'a SetupPlan, id: &str) -> &'a SetupStep {
@@ -463,15 +409,6 @@ fn step<'a>(plan: &'a SetupPlan, id: &str) -> &'a SetupStep {
         .iter()
         .find(|s| s.id == id)
         .unwrap_or_else(|| panic!("no step {id} in {:#?}", plan.steps))
-}
-
-fn automation(okena: &Fake, key: &str) -> Value {
-    okena
-        .files
-        .borrow()
-        .iter()
-        .find_map(|file| file["automations"].get(key).cloned())
-        .unwrap_or_else(|| panic!("no automations.{key}"))
 }
 
 // ── Reading ──────────────────────────────────────────────────────────────
@@ -520,7 +457,6 @@ fn a_missing_installation_reads_as_nothing() {
         config_dir: dir.path().join("nowhere"),
         worktrees_dir: None,
         home: dir.path().to_path_buf(),
-        api_url: None,
     });
     assert!(source.projects.is_empty() && source.problems.is_empty());
 }
@@ -531,7 +467,7 @@ fn a_missing_installation_reads_as_nothing() {
 fn the_plan_maps_every_part() {
     let fixture = Fixture::new();
     let okena = Fake::default();
-    let plan = run(&fixture, &okena, &FakeApi::default(), &options(true, false));
+    let plan = run(&fixture, &okena, &options(true));
 
     // The checkout, added where it is, with its worktree setup.
     let files = okena.files.borrow().clone();
@@ -571,54 +507,17 @@ fn the_plan_maps_every_part() {
 
     // Credentials: said where from, never what.
     assert_eq!(step(&plan, "credentials.linear").state, StepState::Todo);
-    assert_eq!(
-        step(&plan, "credentials.slack_bot_token").state,
-        StepState::Todo
-    );
+    assert!(plan.steps.iter().all(|s| s.id != "credentials.slack_bot_token"));
     assert_eq!(
         step(&plan, "credentials.onepassword_token").state,
         StepState::Todo
     );
     assert_eq!(files.last().expect("file")["tasks"]["provider"], "linear");
 
-    // Automations.
-    let intake = automation(&okena, "intake");
-    assert_eq!(intake["label_prefix"], "twr");
-    assert_eq!(intake["teams"], serde_json::json!(["ACME"]));
-    assert_eq!(intake["projects"]["ACME"], "app");
-    assert_eq!(intake["interval_seconds"], 120);
-    let approve = automation(&okena, "auto_approve");
-    assert_eq!(approve["authors"], serde_json::json!(["alice", "bob"]));
-    assert_eq!(approve["enabled"], true);
-    let loops = automation(&okena, "loops");
-    assert_eq!(loops["enabled"], true);
-    assert_eq!(loops["merge"]["method"], "rebase");
-    assert_eq!(loops["merge"]["remind_minutes"], 30);
-    assert_eq!(loops["merge"]["reviewers"], serde_json::json!(["carol"]));
-    let pull = automation(&okena, "main_pull");
-    assert_eq!(pull["interval_minutes"], 15);
-    assert_eq!(pull["projects"], serde_json::json!(["app"]));
-    assert_eq!(automation(&okena, "orchestrator")["mode"], "nudge");
-    assert_eq!(automation(&okena, "fable_fallback"), false);
-    assert_eq!(automation(&okena, "slack")["dm_user"], "U0FAKE");
-    let jobs = automation(&okena, "jobs");
-    let brief = &jobs[0];
-    assert_eq!(brief["name"], "Morning brief");
-    assert_eq!(brief["trigger"]["cron"], "0 8 * * 1-5");
-    // A prompt's braces are escaped, not read as a setup file's placeholder.
+    // Automations stay cmd-twr's.
     assert_eq!(
-        brief["run"]["prompt"],
-        "Summarise {yesterday} for {{github_login}}"
-    );
-    let deploy = &jobs[1];
-    assert_eq!(deploy["trigger"]["kind"], "github_runs");
-    assert_eq!(deploy["trigger"]["repo"], "acme/app");
-    assert_eq!(deploy["run"]["name"], "smoke");
-    assert_eq!(step(&plan, "skipped.crons.c3").state, StepState::Skipped);
-    assert!(
-        step(&plan, "skipped.crons.c1.options")
-            .detail
-            .contains("effort")
+        step(&plan, "skipped.automations").state,
+        StepState::Skipped
     );
 
     // What okena has no place for, each with its reason.
@@ -629,29 +528,10 @@ fn the_plan_maps_every_part() {
         "skipped.app.service_commands",
         "skipped.app.bootstrap_script",
         "skipped.app.ports",
-        "skipped.linear_intake.analyze",
     ] {
         let skipped = step(&plan, id);
         assert_eq!(skipped.state, StepState::Skipped, "{id}");
         assert!(!skipped.detail.is_empty(), "{id}");
-    }
-
-    // cmd-twr stays on, and the plan says what that means.
-    let still = step(&plan, "cmd_twr.still_on");
-    assert_eq!(still.state, StepState::Todo);
-    assert!(still.detail.contains("same tickets and pull requests"));
-    for id in [
-        "cmd_twr.off.auto_approve",
-        "cmd_twr.off.intake.app",
-        "cmd_twr.off.loops.app",
-        "cmd_twr.off.main_pull.app",
-        "cmd_twr.off.orchestrator",
-        "cmd_twr.off.crons.c1",
-        "cmd_twr.off.crons.c2",
-    ] {
-        let off = step(&plan, id);
-        assert_eq!(off.state, StepState::Todo, "{id}");
-        assert!(off.detail.contains("--disable-source"), "{id}");
     }
 }
 
@@ -683,13 +563,8 @@ fn no_credential_leaves_in_a_plan_a_file_or_a_log() {
     let fixture = Fixture::new();
     let okena = Fake::default();
     let mut texts = Vec::new();
-    for (dry, disable) in [(true, false), (false, false), (false, true)] {
-        let plan = run(
-            &fixture,
-            &okena,
-            &FakeApi::default(),
-            &options(dry, disable),
-        );
+    for dry in [true, false] {
+        let plan = run(&fixture, &okena, &options(dry));
         texts.push(serde_json::to_string(&plan).expect("plan json"));
         texts.push(format!("{plan:?}"));
     }
@@ -703,14 +578,8 @@ fn no_credential_leaves_in_a_plan_a_file_or_a_log() {
     }
     // And yet each reached its store.
     assert_eq!(okena.linear.borrow().as_deref(), Some(LINEAR_KEY));
-    assert_eq!(
-        okena
-            .secrets
-            .borrow()
-            .get("slack_bot_token")
-            .map(String::as_str),
-        Some(SLACK_TOKEN)
-    );
+    // Slack is cmd-twr's: its token stays there.
+    assert!(!okena.secrets.borrow().contains_key("slack_bot_token"));
     assert_eq!(
         okena
             .secrets
@@ -773,8 +642,7 @@ fn a_credential_in_an_error_is_cut_out() {
         &fixture.roots,
         &fixture.read(),
         &okena,
-        &FakeApi::default(),
-        &options(false, false),
+        &options(false),
     );
     let text = serde_json::to_string(&plan).expect("json");
     for secret in [LINEAR_KEY, SLACK_TOKEN, OP_TOKEN, "ghp_FAKE0000tokeninurl"] {
@@ -801,12 +669,7 @@ fn a_malformed_project_file_fails_only_its_own_steps() {
     let fixture = Fixture::new();
     fixture.broken_project();
     let okena = Fake::default();
-    let plan = run(
-        &fixture,
-        &okena,
-        &FakeApi::default(),
-        &options(false, false),
-    );
+    let plan = run(&fixture, &okena, &options(false));
     let failed: Vec<&SetupStep> = plan
         .steps
         .iter()
@@ -837,12 +700,7 @@ fn a_malformed_project_file_fails_only_its_own_steps() {
 fn a_second_import_imports_nothing_twice() {
     let fixture = Fixture::new();
     let okena = Fake::default();
-    let first = run(
-        &fixture,
-        &okena,
-        &FakeApi::default(),
-        &options(false, false),
-    );
+    let first = run(&fixture, &okena, &options(false));
     assert!(first.ok(), "{:#?}", first.steps);
     let writes = okena.writes();
     let projects = okena.projects().len();
@@ -853,12 +711,7 @@ fn a_second_import_imports_nothing_twice() {
         StepState::Done
     );
 
-    let second = run(
-        &fixture,
-        &okena,
-        &FakeApi::default(),
-        &options(false, false),
-    );
+    let second = run(&fixture, &okena, &options(false));
     assert!(second.ok());
     // Only the marker is written again.
     let again: Vec<String> = okena.writes.borrow()[writes..].to_vec();
@@ -866,7 +719,7 @@ fn a_second_import_imports_nothing_twice() {
     assert_eq!(okena.projects().len(), projects);
     for s in &second.steps {
         assert!(
-            matches!(s.state, StepState::Done | StepState::Skipped) || s.id.starts_with("cmd_twr."),
+            matches!(s.state, StepState::Done | StepState::Skipped),
             "{s:?}"
         );
     }
@@ -878,277 +731,44 @@ fn a_dry_run_writes_nothing_anywhere() {
     let fixture = Fixture::new();
     let okena = Fake::default();
     let before = fixture.snapshot();
-    for disable in [false, true] {
-        let plan = run(
-            &fixture,
-            &okena,
-            &FakeApi {
-                up: true,
-                ..FakeApi::default()
-            },
-            &options(true, disable),
-        );
-        assert!(plan.steps.iter().any(|s| s.state == StepState::Todo));
-    }
+    let plan = run(&fixture, &okena, &options(true));
+    assert!(plan.steps.iter().any(|s| s.state == StepState::Todo));
     assert_eq!(fixture.snapshot(), before);
     assert_eq!(okena.writes(), 0);
     assert!(okena.marker().is_none());
 }
 
-// ── Switching cmd-twr off ────────────────────────────────────────────────
+// ── cmd-twr's automations ────────────────────────────────────────────────
 
 #[test]
-fn disabling_backs_up_first_then_uses_the_api_or_the_config() {
+fn cmd_twr_keeps_its_automations_and_nothing_is_switched_off() {
     let fixture = Fixture::new();
     let okena = Fake::default();
-    let api = FakeApi {
-        up: true,
-        config: Some(fixture.roots.config_dir.clone()),
-        ..FakeApi::default()
-    };
-    let plan = run(&fixture, &okena, &api, &options(false, true));
-    assert!(plan.ok(), "{:#?}", plan.steps);
-    assert!(plan.steps.iter().all(|s| s.id != "cmd_twr.still_on"));
-
-    let backup = fixture
-        .roots
-        .config_dir
-        .with_file_name("config.okena-backup-20261209-141500");
-    assert_eq!(step(&plan, "cmd_twr.backup").state, StepState::Done);
-    assert!(backup.join("projects").join("app.toml").is_file());
-    assert!(backup.join("crons.json").is_file());
-
-    let calls: Vec<String> = api
-        .calls
-        .borrow()
-        .iter()
-        .map(|c| format!("{} {}", c.verb.as_str(), c.path))
-        .collect();
-    assert_eq!(
-        calls,
-        [
-            "PUT /api/settings/config",
-            "PUT /api/linear-intake/schedule",
-            "PUT /api/settings/config",
-            "PUT /api/tower/mode",
-            "PATCH /api/crons/c1",
-            "PATCH /api/crons/c2",
-        ]
-    );
-    // Loops have no endpoint: the key, with the file's comment kept.
-    let loops = step(&plan, "cmd_twr.off.loops.app");
-    assert_eq!(loops.state, StepState::Done);
-    assert!(loops.detail.contains("loops.enabled = false"));
-    assert!(loops.detail.contains("undo"));
-    let app = std::fs::read_to_string(fixture.roots.config_dir.join("projects/app.toml"))
-        .expect("app.toml");
-    assert!(app.starts_with("# the person's own comment"));
-    let table: toml::Table = toml::from_str(&app).expect("still TOML");
-    assert_eq!(table["loops"]["enabled"].as_bool(), Some(false));
-    // Through the API, cmd-twr wrote its file itself.
-    assert_eq!(table["linear_intake"]["enabled"].as_bool(), Some(false));
-
-    for id in [
-        "cmd_twr.off.auto_approve",
-        "cmd_twr.off.intake.app",
-        "cmd_twr.off.orchestrator",
-        "cmd_twr.off.crons.c1",
-    ] {
-        let off = step(&plan, id);
-        assert_eq!(off.state, StepState::Done, "{id}");
-        assert!(off.detail.contains("cmd-twr's API"), "{id}");
-        assert!(off.detail.contains(&backup.display().to_string()), "{id}");
+    let before = fixture.snapshot();
+    let plan = run(&fixture, &okena, &options(false));
+    // Not one automation reaches okena's settings.
+    for file in okena.files.borrow().iter() {
+        let automations = &file["automations"];
+        assert!(
+            automations.is_null() || automations.as_object().is_some_and(|a| a.is_empty()),
+            "{file}"
+        );
     }
-    let marker = okena.marker().expect("marker");
-    assert_eq!(marker.still_on, 0);
-    assert_eq!(marker.backups, [backup.display().to_string()]);
-    assert_eq!(marker.switched_off.len(), 7);
-
-    // Again: what was switched off stays done, and okena's side stays on.
-    let applied = okena.writes();
-    let again = run(&fixture, &okena, &api, &options(false, true));
-    assert!(again.ok(), "{:#?}", again.steps);
-    assert_eq!(api.calls.borrow().len(), 6);
-    assert_eq!(okena.writes.borrow()[applied..], ["marker".to_string()]);
-    assert_eq!(step(&again, "cmd_twr.off.loops.app").state, StepState::Done);
-}
-
-#[test]
-fn without_cmd_twr_running_the_config_keys_are_set() {
-    let fixture = Fixture::new();
-    let okena = Fake::default();
-    let plan = run(&fixture, &okena, &FakeApi::default(), &options(false, true));
-    assert!(plan.ok(), "{:#?}", plan.steps);
-    let config =
-        std::fs::read_to_string(fixture.roots.config_dir.join("config.toml")).expect("config");
-    let config: toml::Table = toml::from_str(&config).expect("toml");
-    assert_eq!(config["auto_approve_prs_enabled"].as_bool(), Some(false));
-    // The key cmd-twr does not know is kept.
-    assert_eq!(config["some_future_key"].as_integer(), Some(3));
-    let app: toml::Table = toml::from_str(
-        &std::fs::read_to_string(fixture.roots.config_dir.join("projects/app.toml")).expect("app"),
-    )
-    .expect("toml");
-    assert_eq!(app["linear_intake"]["enabled"].as_bool(), Some(false));
-    assert_eq!(app["project"]["auto_pull_enabled"].as_bool(), Some(false));
-    let crons: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixture.roots.config_dir.join("crons.json")).expect("crons"),
-    )
-    .expect("json");
-    assert_eq!(crons[0]["enabled"], false);
-    assert_eq!(crons[1]["enabled"], false);
-    // The job okena could not take over stays on.
-    assert_eq!(crons[2]["enabled"], true);
-    let tower: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixture.roots.config_dir.join("tower.json")).expect("tower"),
-    )
-    .expect("json");
-    assert_eq!(tower["mode"], "observe");
-    assert_eq!(tower["home_project"], "app");
-    assert!(
-        step(&plan, "cmd_twr.off.auto_approve")
-            .detail
-            .contains("does not answer")
-    );
-
-    // A re-import reads the switched-off keys as cmd-twr's doing, not the
-    // person's: okena's jobs stay on.
-    let again = run(
-        &fixture,
-        &okena,
-        &FakeApi::default(),
-        &options(false, false),
-    );
-    assert!(again.ok(), "{:#?}", again.steps);
-    let jobs = okena
-        .applied
-        .borrow()
-        .get("jobs.Morning brief")
-        .cloned()
-        .expect("job");
-    assert_eq!(jobs["enabled"], true);
-    assert_eq!(okena.applied.borrow()["orchestrator"]["mode"], "nudge");
-}
-
-#[test]
-fn what_okena_did_not_take_over_is_left_on() {
-    let fixture = Fixture::new();
-    let okena = Fake {
-        failing: vec!["intake".into(), "jobs.After deploy".into()],
-        ..Fake::default()
-    };
-    let api = FakeApi {
-        up: true,
-        ..FakeApi::default()
-    };
-    let before = std::fs::read(fixture.roots.config_dir.join("projects/app.toml")).expect("app");
-    let plan = run(&fixture, &okena, &api, &options(false, true));
-    for id in ["cmd_twr.off.intake.app", "cmd_twr.off.crons.c2"] {
-        let left = step(&plan, id);
-        assert_eq!(left.state, StepState::Skipped, "{id}");
-        assert!(left.detail.contains("left on"), "{id}");
-        assert!(left.detail.contains("failed"), "{id}");
+    let note = step(&plan, "skipped.automations");
+    assert_eq!(note.state, StepState::Skipped);
+    for what in ["auto-approve", "the Linear intake", "loops", "main pull", "jobs", "its orchestrator"] {
+        assert!(note.detail.contains(what), "{what} in {}", note.detail);
     }
-    assert!(
-        api.calls
-            .borrow()
-            .iter()
-            .all(|c| c.path != "/api/linear-intake/schedule" && c.path != "/api/crons/c2")
-    );
-    assert_eq!(step(&plan, "cmd_twr.off.crons.c1").state, StepState::Done);
-    // The loops key was set, the intake key was not.
-    let app: toml::Table = toml::from_str(
-        &std::fs::read_to_string(fixture.roots.config_dir.join("projects/app.toml")).expect("app"),
-    )
-    .expect("toml");
-    assert_ne!(
-        std::fs::read(fixture.roots.config_dir.join("projects/app.toml")).expect("app"),
-        before
-    );
-    assert_eq!(app["linear_intake"]["enabled"].as_bool(), Some(true));
-    assert_eq!(okena.marker().expect("marker").still_on, 2);
-}
-
-/// cmd-twr's API over real HTTP, from a local server that records what it
-/// was asked.
-#[test]
-fn the_http_api_is_probed_then_called() {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().take(2) {
-            let mut stream = stream.expect("stream");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut request = String::new();
-            reader.read_line(&mut request).expect("line");
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                reader.read_line(&mut header).expect("header");
-                if header.trim().is_empty() {
-                    break;
-                }
-                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).expect("body");
-            log.lock().expect("log").push(format!(
-                "{} {}",
-                request.trim(),
-                String::from_utf8_lossy(&body)
-            ));
-            let reply = r#"{"mode":"act","scope":"all","home_project":""}"#;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-                reply.len()
-            )
-            .expect("reply");
-        }
-    });
-    let fixture = Fixture::new();
-    let source = fixture.read();
-    let api = HttpApi::new(
-        &Roots {
-            api_url: Some(format!("http://127.0.0.1:{port}/")),
-            ..fixture.roots.clone()
-        },
-        &source,
-    );
-    assert!(api.alive());
-    api.send(&ApiCall {
-        verb: Verb::Put,
-        path: "/api/tower/mode".into(),
-        body: serde_json::json!({"mode": "observe"}),
-    })
-    .expect("sent");
-    let seen = seen.lock().expect("seen").clone();
-    assert_eq!(seen[0], "GET /api/tower/mode HTTP/1.1 ");
-    assert_eq!(
-        seen[1],
-        r#"PUT /api/tower/mode HTTP/1.1 {"mode":"observe"}"#
-    );
+    assert!(plan.steps.iter().all(|s| !s.id.starts_with("cmd_twr.off.")));
+    // cmd-twr's own files are left alone.
+    assert_eq!(fixture.snapshot(), before);
 }
 
 #[test]
-fn a_port_that_is_not_cmd_twr_is_not_called() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    // Nothing listens there.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
-    let roots = Roots {
-        config_dir: dir.path().to_path_buf(),
-        worktrees_dir: None,
-        home: dir.path().to_path_buf(),
-        api_url: Some(format!("http://127.0.0.1:{port}")),
-    };
-    assert!(!HttpApi::new(&roots, &Source::default()).alive());
+fn disable_source_only_says_there_is_nothing_to_switch_off() {
+    let note = disable_source_note();
+    assert_eq!(note.state, StepState::Skipped);
+    assert!(note.detail.contains("nothing to switch off"));
 }
 
 // ── The checklist ────────────────────────────────────────────────────────
@@ -1157,17 +777,10 @@ fn a_port_that_is_not_cmd_twr_is_not_called() {
 fn a_completed_import_leaves_a_marker_the_checklist_reads() {
     let fixture = Fixture::new();
     let okena = Fake::default();
-    run(
-        &fixture,
-        &okena,
-        &FakeApi::default(),
-        &options(false, false),
-    );
+    run(&fixture, &okena, &options(false));
     let marker = okena.marker().expect("marker");
     assert!(marker.complete());
     assert_eq!(marker.imported_at, "20261209-141500");
-    // Seven automations are on in both tools.
-    assert_eq!(marker.still_on, 7);
 
     let profile = tempfile::tempdir().expect("profile");
     marker.write(profile.path()).expect("written");

@@ -1,17 +1,20 @@
-//! What the automations need from outside, set and checked from Settings:
-//! secrets written into `<profile>/automations_secrets.json` (never into
-//! settings, which every client is sent), and whether GitHub, Linear and
-//! Slack answer on this machine. Blocking: call from the blocking pool.
+//! What the daemon needs from outside, set and checked from Settings and the
+//! setup checklist: secrets written into `<profile>/automations_secrets.json`
+//! (never into settings, which every client is sent), and whether GitHub and
+//! Linear answer on this machine. Blocking: call from the blocking pool.
 
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use super::slack;
+/// Where the daemon's secrets are kept. The name is from when automations
+/// kept their Slack token there too; an old `slack_bot_token` in it is left
+/// alone and never read.
+pub(crate) const SECRETS_FILE: &str = "automations_secrets.json";
 
 /// The secrets Settings may write. A closed set, so a typo is refused rather
 /// than kept in a file nothing reads.
-pub const SECRET_NAMES: &[&str] = &["slack_bot_token", ONEPASSWORD_TOKEN];
+pub const SECRET_NAMES: &[&str] = &[ONEPASSWORD_TOKEN];
 
 /// The 1Password service-account token secret files are fetched with
 /// (`crate::secret_files`).
@@ -24,7 +27,7 @@ pub fn set_secret(name: &str, value: &str) -> Result<Value, String> {
         return Err(format!("unknown secret `{name}`"));
     }
     let profile = okena_core::profiles::try_current().ok_or("no profile")?;
-    let path = profile.root.join(slack::SECRETS_FILE);
+    let path = profile.root.join(SECRETS_FILE);
     let mut secrets = read(&path);
     let value = value.trim();
     if value.is_empty() {
@@ -43,7 +46,7 @@ pub fn set_secret(name: &str, value: &str) -> Result<Value, String> {
 /// never put it in a reply, a log line or an argument list.
 pub fn secret(name: &str) -> Option<String> {
     let profile = okena_core::profiles::try_current()?;
-    read(&profile.root.join(slack::SECRETS_FILE))
+    read(&profile.root.join(SECRETS_FILE))
         .get(name)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -54,7 +57,7 @@ pub fn secret(name: &str) -> Option<String> {
 /// Which secrets have a value.
 pub fn secrets_set() -> Value {
     let secrets = okena_core::profiles::try_current()
-        .map(|p| read(&p.root.join(slack::SECRETS_FILE)))
+        .map(|p| read(&p.root.join(SECRETS_FILE)))
         .unwrap_or_default();
     let set: Map<String, Value> = SECRET_NAMES
         .iter()
@@ -70,17 +73,18 @@ pub fn secrets_set() -> Value {
 }
 
 /// Whether each integration answers here: `{ok, detail}` per service.
-pub fn check(intake_connection: &str) -> Value {
+/// `connection` is the task connection to check (`tickets.connection`),
+/// empty for the first Linear one.
+pub fn check(connection: &str) -> Value {
     json!({
         "github": github(),
-        "linear": linear(intake_connection),
-        "slack": slack_check(),
+        "linear": linear(connection),
         "secrets": secrets_set(),
     })
 }
 
 fn github() -> Value {
-    match super::gh::run(&["api", "user", "--jq", ".login"], None) {
+    match crate::gh::run(&["api", "user", "--jq", ".login"], None) {
         Ok(login) => json!({ "ok": true, "detail": format!("signed in as {}", login.trim()) }),
         Err(e) => json!({ "ok": false, "detail": e }),
     }
@@ -101,16 +105,6 @@ fn linear(configured: &str) -> Value {
         None => {
             json!({ "ok": false, "detail": "no Linear connection: add one in Settings → Tasks" })
         }
-    }
-}
-
-fn slack_check() -> Value {
-    if !slack::has_token() {
-        return json!({ "ok": false, "detail": "no bot token" });
-    }
-    match slack::auth_test() {
-        Ok(who) => json!({ "ok": true, "detail": who }),
-        Err(e) => json!({ "ok": false, "detail": e }),
     }
 }
 

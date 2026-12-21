@@ -2,9 +2,9 @@
 //!
 //! Read-only over what okena already knows. The agents come from the
 //! workspace mirror, which holds every connected machine's sessions; their
-//! state is the daemon's, the same the sidebar shows. Background work,
-//! schedules and auto-approve come from each machine's `automations_status`;
-//! the pull requests with your name on them from the local daemon's `gh`
+//! state is the daemon's, the same the sidebar shows. Background work (the
+//! loops in flight) comes from each machine's `supervisor_status`; the pull
+//! requests with your name on them from the local daemon's `gh`
 //! (`pull_requests_mine`). Refreshed while the page shows: the machines'
 //! status every 30 s, the pull requests every two minutes, and both on the
 //! Refresh button.
@@ -35,7 +35,7 @@ const PR_EVERY: u32 = 4;
 /// The Home page's state.
 #[derive(Default)]
 pub(crate) struct HomeState {
-    /// Each machine's `automations_status`, local first.
+    /// Each machine's `supervisor_status`, local first.
     pub(crate) machines: Vec<MachineStatus>,
     /// The local daemon's `pull_requests_mine`, once read.
     pub(crate) prs: Option<Result<Value, String>>,
@@ -43,8 +43,6 @@ pub(crate) struct HomeState {
     pub(crate) updated: Option<Instant>,
     /// Whether the poll loop runs, so a second show does not start another.
     pub(crate) polling: bool,
-    /// The job whose Run now is in flight, as `machine/job`.
-    pub(crate) running_job: Option<String>,
 }
 
 pub(crate) struct MachineStatus {
@@ -89,7 +87,7 @@ impl HarnessPane {
                         id,
                         name,
                         status: client.and_then(|c| {
-                            c.post_action(ActionRequest::AutomationsStatus)
+                            c.post_action(ActionRequest::SupervisorStatus)
                                 .map(|v| v.unwrap_or(Value::Null))
                         }),
                     })
@@ -145,35 +143,6 @@ impl HarnessPane {
                     break;
                 }
             }
-        })
-        .detach();
-    }
-
-    fn run_job_now(&mut self, machine: String, job: String, cx: &mut Context<Self>) {
-        let client = match host_route::client_for_host(&self.client, &machine, cx) {
-            Ok(client) => client,
-            Err(e) => {
-                crate::views::panels::toast::ToastManager::error(e, cx);
-                return;
-            }
-        };
-        self.home.running_job = Some(format!("{machine}/{job}"));
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = crate::blocking::unblock(move || {
-                client.post_action(ActionRequest::AutomationsRun { job })
-            })
-            .await;
-            let _ = this.update(cx, |this, cx| {
-                this.home.running_job = None;
-                if let Err(e) = result {
-                    crate::views::panels::toast::ToastManager::error(
-                        format!("Could not run the job: {e}"),
-                        cx,
-                    );
-                }
-                this.refresh_home(false, cx);
-            });
         })
         .detach();
     }
@@ -252,7 +221,6 @@ impl HarnessPane {
         let need_you = agents.iter().filter(|a| a.state.wants_attention()).count();
         let idle = agents.len() - working - need_you;
         let background = self.home_background(cx);
-        let schedules = self.home_schedules();
         let (review, mine) = self.home_prs();
 
         let header = h_flex()
@@ -306,8 +274,12 @@ impl HarnessPane {
             .child(stat_tile("Working", working, t.success, cx))
             .child(stat_tile("Need you", need_you, t.warning, cx))
             .child(stat_tile("Idle or done", idle, t.text_muted, cx))
-            .child(stat_tile("In the background", background.len(), t.term_cyan, cx))
-            .child(stat_tile("Scheduled", schedules.len(), t.term_magenta, cx))
+            .child(stat_tile(
+                "In the background",
+                background.len(),
+                t.term_cyan,
+                cx,
+            ))
             .child(stat_tile(
                 "PRs to review",
                 review.as_ref().map_or(0, |r| r.len()),
@@ -331,7 +303,7 @@ impl HarnessPane {
                 "In the background",
                 Some(background.len()),
                 if background.is_empty() {
-                    vec![empty_line("No loops, job sessions or held firings.", cx)]
+                    vec![empty_line("No loops in flight.", cx)]
                 } else {
                     background
                 },
@@ -341,8 +313,7 @@ impl HarnessPane {
             .flex_1()
             .min_w_0()
             .gap(px(12.0))
-            .child(self.render_prs(review, mine, cx))
-            .child(self.render_schedules(schedules, cx));
+            .child(self.render_prs(review, mine, cx));
 
         v_flex()
             .id("home-view")
@@ -569,7 +540,7 @@ impl HarnessPane {
         card("Machines", None, blocks, cx)
     }
 
-    /// Loops in flight, sessions jobs started, firings held, intake.
+    /// Loops in flight.
     fn home_background(&self, cx: &App) -> Vec<AnyElement> {
         let t = theme(cx);
         let mut rows = Vec::new();
@@ -591,171 +562,8 @@ impl HarnessPane {
                 }
                 rows.push(line_row("Loop", &text, &m.name, t.term_cyan, cx));
             }
-            for job in status["jobs"].as_array().into_iter().flatten() {
-                let name = job["name"].as_str().unwrap_or("a job");
-                let open = job["open_sessions"].as_array().map_or(0, |s| s.len());
-                if open > 0 {
-                    let text = format!(
-                        "{name} · {open} session{} open",
-                        if open == 1 { "" } else { "s" }
-                    );
-                    rows.push(line_row("Job", &text, &m.name, t.term_magenta, cx));
-                }
-                if let Some(p) = job["pending"].as_object() {
-                    let text = format!(
-                        "{name} · held until its session is idle ({})",
-                        p.get("trigger").and_then(Value::as_str).unwrap_or("firing")
-                    );
-                    rows.push(line_row("Held", &text, &m.name, t.warning, cx));
-                }
-                if let Some(e) = job["last_poll_error"].as_str() {
-                    rows.push(line_row("Error", &format!("{name} · {e}"), &m.name, t.error, cx));
-                }
-            }
-            if status["intake"]["enabled"].as_bool() == Some(true) {
-                let entries = status["intake"]["entries"]
-                    .as_object()
-                    .map(|o| o.len())
-                    .or_else(|| status["intake"]["entries"].as_array().map(|a| a.len()))
-                    .unwrap_or(0);
-                rows.push(line_row(
-                    "Intake",
-                    &format!("Linear label intake on · {entries} ticket(s) seen"),
-                    &m.name,
-                    t.text_secondary,
-                    cx,
-                ));
-            }
         }
         rows
-    }
-
-    /// Every job, scheduled ones first by when they next run.
-    fn home_schedules(&self) -> Vec<Schedule> {
-        let mut out = Vec::new();
-        for m in &self.home.machines {
-            let Ok(status) = &m.status else { continue };
-            for job in status["jobs"].as_array().into_iter().flatten() {
-                let last = job["runs"].as_array().and_then(|r| r.first());
-                out.push(Schedule {
-                    machine: m.id.clone(),
-                    machine_name: m.name.clone(),
-                    id: job["id"].as_str().unwrap_or_default().to_string(),
-                    name: job["name"].as_str().unwrap_or("job").to_string(),
-                    enabled: job["enabled"].as_bool().unwrap_or(true),
-                    next_run: job["next_run"].as_str().map(str::to_string),
-                    last_run: last.map(|r| {
-                        (
-                            r["status"].as_str().unwrap_or("").replace('_', " "),
-                            r["started_at"].as_str().unwrap_or("").to_string(),
-                        )
-                    }),
-                    problem: job["problem"].as_str().map(str::to_string),
-                });
-            }
-        }
-        out.sort_by(|a, b| match (&a.next_run, &b.next_run) {
-            (Some(x), Some(y)) => x.cmp(y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.name.cmp(&b.name),
-        });
-        out
-    }
-
-    fn render_schedules(&self, schedules: Vec<Schedule>, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let now = jiff::Timestamp::now();
-        let rows: Vec<AnyElement> = if schedules.is_empty() {
-            vec![empty_line("No automation jobs on any machine.", cx)]
-        } else {
-            schedules
-                .into_iter()
-                .map(|s| {
-                    let when = match &s.next_run {
-                        Some(at) => relative(at, now).unwrap_or_else(|| at.clone()),
-                        None => "on its trigger".to_string(),
-                    };
-                    let last = s.last_run.as_ref().map(|(status, at)| {
-                        format!(
-                            "last {status} {}",
-                            relative(at, now).unwrap_or_default()
-                        )
-                    });
-                    let key = format!("{}/{}", s.machine, s.id);
-                    let running = self.home.running_job.as_deref() == Some(key.as_str());
-                    let (machine, job) = (s.machine.clone(), s.id.clone());
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .gap(px(8.0))
-                        .items_center()
-                        .when(!s.enabled, |d| d.opacity(0.55))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.0))
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(ui_text_md(cx))
-                                                .text_color(rgb(t.text_primary))
-                                                .child(s.name.clone()),
-                                        )
-                                        .child(chip(s.machine_name.clone(), t.term_cyan, cx))
-                                        .when(!s.enabled, |d| d.child(chip("off".into(), t.text_muted, cx))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ui_text_ms(cx))
-                                        .text_color(rgb(if s.problem.is_some() {
-                                            t.error
-                                        } else {
-                                            t.text_muted
-                                        }))
-                                        .child(
-                                            s.problem.clone().unwrap_or_else(|| {
-                                                [Some(format!("next {when}")), last]
-                                                    .into_iter()
-                                                    .flatten()
-                                                    .collect::<Vec<_>>()
-                                                    .join(" · ")
-                                            }),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("home-run-{key}")))
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .px(px(8.0))
-                                .py(px(2.0))
-                                .rounded(px(5.0))
-                                .border_1()
-                                .border_color(rgb(t.border))
-                                .hover(|d| d.bg(rgb(t.bg_hover)))
-                                .text_size(ui_text_ms(cx))
-                                .text_color(rgb(t.text_secondary))
-                                .child(if running { "Starting…" } else { "Run now" })
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    if this.home.running_job.is_none() {
-                                        this.run_job_now(machine.clone(), job.clone(), cx);
-                                    }
-                                })),
-                        )
-                        .into_any_element()
-                })
-                .collect()
-        };
-        card("Schedules and jobs", None, rows, cx)
     }
 
     /// Review requests and your own, each `None` until read.
@@ -769,36 +577,6 @@ impl HarnessPane {
         }
     }
 
-    /// What auto-approve made of each PR on its last pass, by `repo#number`,
-    /// with the machine that ran it.
-    fn auto_approve_outcomes(&self) -> std::collections::HashMap<String, (String, String)> {
-        let mut out = std::collections::HashMap::new();
-        for m in &self.home.machines {
-            let Ok(status) = &m.status else { continue };
-            for item in status["auto_approve"]["last_pass"]["items"].as_array().into_iter().flatten() {
-                if let (Some(pr), Some(outcome)) = (item["pr"].as_str(), item["outcome"].as_str()) {
-                    out.insert(pr.to_string(), (outcome.to_string(), m.name.clone()));
-                }
-            }
-        }
-        out
-    }
-
-    fn auto_approve_line(&self) -> Option<String> {
-        let on: Vec<&str> = self
-            .home
-            .machines
-            .iter()
-            .filter(|m| {
-                m.status
-                    .as_ref()
-                    .is_ok_and(|s| s["auto_approve"]["enabled"].as_bool() == Some(true))
-            })
-            .map(|m| m.name.as_str())
-            .collect();
-        (!on.is_empty()).then(|| format!("Auto-approve runs on {}", on.join(", ")))
-    }
-
     fn render_prs(
         &self,
         review: Option<Vec<Value>>,
@@ -806,7 +584,6 @@ impl HarnessPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let outcomes = self.auto_approve_outcomes();
         let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(Err(e)) = &self.home.prs {
             rows.push(
@@ -826,18 +603,7 @@ impl HarnessPane {
                 rows.push(empty_line("No review requests.", cx));
             }
             for pr in &review {
-                let key = format!(
-                    "{}#{}",
-                    pr["repo"].as_str().unwrap_or_default(),
-                    pr["number"].as_u64().unwrap_or_default()
-                );
-                let auto = outcomes
-                    .get(&key)
-                    .and_then(|(o, machine)| approve_label(o).map(|l| (l, machine.clone())));
-                rows.push(self.pr_row(pr, true, auto, cx));
-            }
-            if let Some(line) = self.auto_approve_line() {
-                rows.push(empty_line(&line, cx));
+                rows.push(self.pr_row(pr, true, cx));
             }
         }
         if let Some(mine) = mine {
@@ -846,19 +612,13 @@ impl HarnessPane {
                 rows.push(empty_line("No open pull requests.", cx));
             }
             for pr in &mine {
-                rows.push(self.pr_row(pr, false, None, cx));
+                rows.push(self.pr_row(pr, false, cx));
             }
         }
         card("Pull requests", None, rows, cx)
     }
 
-    fn pr_row(
-        &self,
-        pr: &Value,
-        show_author: bool,
-        auto: Option<(&'static str, String)>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn pr_row(&self, pr: &Value, show_author: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let url = pr["url"].as_str().unwrap_or_default().to_string();
         let repo = pr["repo"].as_str().unwrap_or_default();
@@ -916,19 +676,7 @@ impl HarnessPane {
                             .text_size(ui_text_md(cx))
                             .text_color(rgb(t.text_primary))
                             .child(pr["title"].as_str().unwrap_or_default().to_string()),
-                    )
-                    .children(auto.map(|(label, machine)| {
-                        chip(format!("auto-approve: {label}"), t.term_magenta, cx).id(
-                            SharedString::from(format!("home-pr-auto-{repo}-{number}")),
-                        )
-                        .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(format!(
-                                "What auto-approve on {machine} made of it on its last pass"
-                            ))
-                            .build(window, cx)
-                        })
-                        .into_any_element()
-                    })),
+                    ),
             )
             .child(
                 h_flex()
@@ -952,34 +700,6 @@ impl HarnessPane {
     }
 }
 
-struct Schedule {
-    machine: String,
-    machine_name: String,
-    id: String,
-    name: String,
-    enabled: bool,
-    next_run: Option<String>,
-    last_run: Option<(String, String)>,
-    problem: Option<String>,
-}
-
-/// What an auto-approve outcome says on a PR; `None` for one it was never
-/// going to approve (an author not on its list).
-fn approve_label(outcome: &str) -> Option<&'static str> {
-    Some(match outcome {
-        "approved" => "approved",
-        "would_approve" => "would approve",
-        "already_approved" => "already approved",
-        "checks_pending" => "waiting on checks",
-        "checks_failing" => "checks failing",
-        "no_checks" => "no checks",
-        "draft" => "draft",
-        "author_not_allowed" => return None,
-        o if o.starts_with("error") => "error",
-        _ => return None,
-    })
-}
-
 /// `seconds` ago, short.
 fn ago(seconds: i64) -> String {
     match seconds {
@@ -992,7 +712,7 @@ fn ago(seconds: i64) -> String {
 }
 
 /// An RFC 3339 time relative to `now`: "in 2h", "5m ago". Seconds may be
-/// left out, as the schedules' next runs do.
+/// left out.
 fn relative(at: &str, now: jiff::Timestamp) -> Option<String> {
     let at: jiff::Timestamp = at.parse().ok()?;
     let delta = at.as_second() - now.as_second();
@@ -1133,7 +853,7 @@ fn stat_tile(label: &str, value: usize, color: u32, cx: &App) -> AnyElement {
 mod tests {
     // Not `use super::*`: the gpui glob would shadow `#[test]` with
     // `gpui::test`, which expands into itself forever.
-    use super::{ago, approve_label, relative};
+    use super::{ago, relative};
 
     #[test]
     fn times_read_relative_to_now_both_ways() {
@@ -1143,12 +863,5 @@ mod tests {
         assert_eq!(relative("2026-12-06T12:00:00Z", now).as_deref(), Some("in 2d"));
         assert_eq!(relative("not a time", now), None);
         assert_eq!(ago(3), "just now");
-    }
-
-    #[test]
-    fn auto_approve_says_nothing_about_authors_it_does_not_approve() {
-        assert_eq!(approve_label("checks_pending"), Some("waiting on checks"));
-        assert_eq!(approve_label("author_not_allowed"), None);
-        assert_eq!(approve_label("error: boom"), Some("error"));
     }
 }

@@ -479,8 +479,9 @@ pub enum AgentPurpose {
     FreeformDraft { root: String },
     /// Changing one document of a freeform origin, by path relative to it.
     FreeformEdit { root: String, path: String },
-    /// Started by an automation job (`settings.automations.jobs`), by its
-    /// key.
+    /// Started by the daemon on its own, under a key: a project run's lead
+    /// (`okena_core::project_run::lead_job`). Sessions from before schedules
+    /// moved to cmd-twr (ADR-0014) carry an automation job's key here.
     Automation { job: String },
     /// This machine's orchestrator, started by `OrchestratorOpen`.
     Orchestrator,

@@ -141,7 +141,7 @@ impl SpecLink {
 /// ``Part of OpenSpec change `<id>`. `` — or, failing that, the change folder
 /// it says to read (`openspec/changes/<id>/`).
 ///
-/// This is how a ticket agent the intake started is linked without anyone
+/// This is how a ticket agent an intake started is linked without anyone
 /// telling okena: the brief is the ticket's description.
 pub fn change_from_brief(text: &str) -> Option<String> {
     const MARKER: &str = "OpenSpec change `";
@@ -475,8 +475,8 @@ pub struct TicketFacts {
     pub labels: Vec<String>,
 }
 
-/// The dispatch label prefixes that flag a ticket: okena's intake and the
-/// cmd-twr one a repository's `/build` may still write.
+/// The dispatch label prefixes that flag a ticket: okena's (cmd-twr's intake
+/// and older okenas) and the cmd-twr one a repository's `/build` may still write.
 const LABEL_PREFIXES: &[&str] = &["okena:", "cmd-twr:"];
 
 fn has_flag(labels: &[String], flag: &str) -> bool {

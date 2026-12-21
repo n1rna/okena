@@ -13,7 +13,8 @@
 //! set up on it (`MachineSetupStatus`). So is [`setup_apply`]: it plans and
 //! applies a setup file here, and writes this machine's own
 //! (`MachineSetupApply`, `MachineSetupExport`). [`import_cmd_twr`] brings a
-//! cmd-twr installation on this machine into okena (`MachineImport`).
+//! cmd-twr installation on this machine into okena (`MachineImport`): its
+//! projects, worktrees, conversations and keys, not its automations.
 //!
 //! `call_back` pairs back with every machine that shares itself through
 //! this daemon's relay, and keeps the tokens of all saved connections fresh.
@@ -117,7 +118,9 @@ async fn reconcile() {
 /// The hubs to keep relay links to: connections marked `share_through` that
 /// have a token (`docs/reference/remote.md` § Reaching a machine through
 /// another).
-fn relay_targets(connections: &[RemoteConnectionConfig]) -> Vec<okena_remote_server::relay::LinkTarget> {
+fn relay_targets(
+    connections: &[RemoteConnectionConfig],
+) -> Vec<okena_remote_server::relay::LinkTarget> {
     connections
         .iter()
         .filter_map(okena_remote_server::relay::LinkTarget::from_config)

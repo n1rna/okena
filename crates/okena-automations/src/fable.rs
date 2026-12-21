@@ -1,28 +1,5 @@
-//! What an unattended box does for itself: carry an agent past the Fable
-//! limit, and keep each main checkout's default branch current.
-
-use serde::{Deserialize, Serialize};
-
-/// Keep main checkouts current.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MainPullConfig {
-    pub enabled: bool,
-    pub interval_minutes: u32,
-    /// Projects by name, id or path. Empty is every project that is not a
-    /// worktree.
-    pub projects: Vec<String>,
-}
-
-impl Default for MainPullConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            interval_minutes: 30,
-            projects: Vec::new(),
-        }
-    }
-}
+//! Carrying an agent past Claude's Fable-limit dialog, so a session nobody
+//! watches does not sit on it.
 
 /// What to press on Claude's "You've reached your Fable limit" dialog to
 /// switch models and continue the turn: the row's number when the dialog
@@ -84,7 +61,10 @@ mod tests {
 
     #[test]
     fn talk_about_the_limit_is_not_the_dialog() {
-        assert_eq!(fable_fallback("We reached your Fable limit yesterday."), None);
+        assert_eq!(
+            fable_fallback("We reached your Fable limit yesterday."),
+            None
+        );
         // Answered long ago, scrolled up out of the bottom of the screen.
         let old = format!("{DIALOG}{}", "\n".repeat(30));
         assert_eq!(fable_fallback(&old), None);

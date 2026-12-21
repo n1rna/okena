@@ -244,12 +244,6 @@ pub enum Command {
         cmd: SkillCmd,
     },
 
-    /// Scheduled and triggered agent runs, the Linear intake, PR
-    /// auto-approve (configured under `automations` in settings)
-    Automations {
-        #[command(subcommand)]
-        cmd: AutomationsCmd,
-    },
     /// This machine's orchestrator: the agent session that sees and steers
     /// the others. Without a subcommand, `open`.
     Orchestrator {
@@ -541,32 +535,6 @@ pub enum UpdateCmd {
 }
 
 #[derive(Subcommand)]
-pub enum AutomationsCmd {
-    /// Run one PR auto-approve pass now
-    Approve {
-        /// Report what would be approved; approve nothing
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Each job with its next run and last outcome, then the intake's tickets
-    Status {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Fire a job now, whatever its trigger says
-    Run {
-        /// The job's id or name
-        job: String,
-    },
-    /// Run a Linear intake round now
-    Intake {
-        /// Only say which tickets it would start; write nothing
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-#[derive(Subcommand)]
 pub enum OrchestratorCmd {
     /// Start it, or find the open one; prints its session's project id
     Open,
@@ -715,8 +683,8 @@ pub enum MachineCmd {
 #[derive(Subcommand)]
 pub enum SetupCmd {
     /// The setup checklist of the daemon's machine: GitHub, git identity,
-    /// the agent CLI, projects, the task tracker, Slack, automations, and a
-    /// cmd-twr config to import when the box has one
+    /// the agent CLI, projects, the task tracker, loops and the
+    /// orchestrator, secret files
     ///
     /// One tab-separated line per row: id, state (`done`, `todo`, `error`
     /// or `optional`), what was found, and the one thing to do next. Exits 0
@@ -727,7 +695,7 @@ pub enum SetupCmd {
         json: bool,
     },
     /// Apply a team's setup file to the daemon's machine: its repositories,
-    /// agent settings, task tracker and automations
+    /// agent settings, task tracker and supervisor settings
     ///
     /// One tab-separated line per step: state (`todo`, `done`, `blocked`,
     /// `failed` or `skipped`), kind, title, and what it does or why not.
@@ -755,21 +723,23 @@ pub enum SetupCmd {
 
 #[derive(Subcommand)]
 pub enum ImportCmd {
-    /// Import cmd-twr's projects, worktrees, agent conversations, keys and
-    /// automations from its config on the daemon's machine
+    /// Import cmd-twr's projects, worktrees, agent conversations, worktree
+    /// setup and keys from its config on the daemon's machine
     ///
-    /// One tab-separated line per step: state, kind, title, and what it does
-    /// or why not. No line carries a key's value. Running it again imports
-    /// nothing twice. Exits 1 when a step is `failed` or `blocked`.
+    /// cmd-twr's automations (intake, loops, jobs, auto-approve, its
+    /// orchestrator, Slack) are not imported: cmd-twr keeps running them and
+    /// starts work in okena. One tab-separated line per step: state, kind,
+    /// title, and what it does or why not. No line carries a key's value.
+    /// Running it again imports nothing twice. Exits 1 when a step is
+    /// `failed` or `blocked`.
     #[command(name = "cmd-twr")]
     CmdTwr {
         /// Only say what importing would do; write nothing anywhere
         #[arg(long)]
         dry_run: bool,
-        /// Also switch off, in cmd-twr, each automation okena took over
-        /// (after backing up cmd-twr's config). Without it both tools act on
-        /// the same tickets and pull requests
-        #[arg(long)]
+        /// Deprecated, does nothing: cmd-twr keeps its automations, so there
+        /// is nothing to switch off there
+        #[arg(long, hide = true)]
         disable_source: bool,
         /// Output the daemon's reply as JSON instead
         #[arg(long)]

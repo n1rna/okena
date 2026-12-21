@@ -156,10 +156,6 @@ pub const PARTIALS: &[(&str, &str)] = &[
         include_str!("templates/partials/context-more.md"),
     ),
     (
-        "automation-append",
-        include_str!("templates/partials/automation-append.md"),
-    ),
-    (
         "loop-remind-reviewer",
         include_str!("templates/partials/loop-remind-reviewer.md"),
     ),

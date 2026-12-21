@@ -10,7 +10,7 @@ pub(in crate::views::overlays) enum SettingsCategory {
     /// The Library's origins of every type: knowledge, specs and freeform.
     Library,
     Tasks,
-    /// Jobs, the Linear intake, PR auto-approve and Slack, per machine.
+    /// Loops, the orchestrator and the Fable fallback, per machine.
     Automations,
     Hooks,
     Extensions,

@@ -240,9 +240,10 @@ pub fn cli_apply(source: &str, dry_run: bool, json: bool) -> i32 {
     print_plan(reply, json)
 }
 
-/// `okena import <source> [--dry-run] [--disable-source] [--json]`
+/// `okena import <source> [--dry-run] [--json]`
 /// (`machine_import`): the same plan lines and exit code as `setup apply`.
-/// The config is read by the daemon, on its machine.
+/// The config is read by the daemon, on its machine. `disable_source` is
+/// deprecated: the daemon only answers that there is nothing to switch off.
 pub fn cli_import(source: &str, dry_run: bool, disable_source: bool, json: bool) -> i32 {
     let reply = ensure_token().and_then(|token| {
         let body = serde_json::to_string(&ActionRequest::MachineImport {
@@ -364,6 +365,48 @@ mod tests {
     }
 
     #[test]
+    fn import_cmd_twr_parses() {
+        use crate::parser::{Cli, Command, ImportCmd};
+        use clap::Parser as _;
+        let parse = |args: &[&str]| match Cli::try_parse_from(args) {
+            Ok(Cli {
+                command: Command::Import { cmd },
+                ..
+            }) => Some(cmd),
+            _ => None,
+        };
+        assert!(matches!(
+            parse(&["okena", "import", "cmd-twr"]),
+            Some(ImportCmd::CmdTwr {
+                dry_run: false,
+                disable_source: false,
+                json: false
+            })
+        ));
+        assert!(matches!(
+            parse(&["okena", "import", "cmd-twr", "--dry-run", "--disable-source", "--json"]),
+            Some(ImportCmd::CmdTwr {
+                dry_run: true,
+                disable_source: true,
+                json: true
+            })
+        ));
+        assert!(parse(&["okena", "import"]).is_none());
+        assert!(parse(&["okena", "import", "other-tool"]).is_none());
+        // What the daemon is sent: the web client sends the same.
+        let body = serde_json::to_value(ActionRequest::MachineImport {
+            source: "cmd-twr".into(),
+            dry_run: true,
+            disable_source: false,
+        })
+        .expect("json");
+        assert_eq!(
+            body,
+            serde_json::json!({"action": "machine_import", "source": "cmd-twr", "dry_run": true})
+        );
+    }
+
+    #[test]
     fn sources() {
         assert_eq!(parse_source("-"), Ok(Source::Stdin));
         assert_eq!(
@@ -450,13 +493,17 @@ mod tests {
              agent:\n\
              \x20 command: claude\n\
              automations:\n\
-             \x20 auto_approve:\n\
-             \x20   authors: [bob, '{github_login}']\n",
+             \x20 loops:\n\
+             \x20   merge:\n\
+             \x20     reviewers: [bob, '{github_login}']\n",
         )
         .expect("parses");
-        assert_eq!(value["repositories"][0]["worktree_setup"]["copy"][0], ".env");
         assert_eq!(
-            value["automations"]["auto_approve"]["authors"][1],
+            value["repositories"][0]["worktree_setup"]["copy"][0],
+            ".env"
+        );
+        assert_eq!(
+            value["automations"]["loops"]["merge"]["reviewers"][1],
             "{github_login}"
         );
         // JSON is YAML too.
@@ -556,56 +603,13 @@ mod tests {
     }
 
     #[test]
-    fn import_cmd_twr_parses() {
-        use crate::parser::{Cli, Command, ImportCmd};
-        use clap::Parser as _;
-        let parse = |args: &[&str]| match Cli::try_parse_from(args) {
-            Ok(Cli {
-                command: Command::Import { cmd },
-                ..
-            }) => Some(cmd),
-            _ => None,
-        };
-        assert!(matches!(
-            parse(&["okena", "import", "cmd-twr"]),
-            Some(ImportCmd::CmdTwr {
-                dry_run: false,
-                disable_source: false,
-                json: false
-            })
-        ));
-        assert!(matches!(
-            parse(&["okena", "import", "cmd-twr", "--dry-run", "--disable-source", "--json"]),
-            Some(ImportCmd::CmdTwr {
-                dry_run: true,
-                disable_source: true,
-                json: true
-            })
-        ));
-        assert!(parse(&["okena", "import"]).is_none());
-        assert!(parse(&["okena", "import", "other-tool"]).is_none());
-        // What the daemon is sent: the web client sends the same.
-        let body = serde_json::to_value(ActionRequest::MachineImport {
-            source: "cmd-twr".into(),
-            dry_run: true,
-            disable_source: false,
-        })
-        .expect("json");
-        assert_eq!(
-            body,
-            serde_json::json!({"action": "machine_import", "source": "cmd-twr", "dry_run": true})
-        );
-    }
-
-    #[test]
     fn an_export_is_yaml_that_reads_back() {
         let file = SetupFile::from_json(serde_json::json!({
             "version": 1,
             "repositories": [{"url": "git@example.com:acme/app.git", "dir": "app-main"}],
             "agent": {"command": "claude", "permission_mode": "auto"},
             "tasks": {"provider": "linear"},
-            "automations": {"slack": {"dm_user": "{git_email}"},
-                            "jobs": [{"name": "Brief", "run": {"kind": "prompt", "prompt": "{>brief}"}}]}
+            "automations": {"loops": {"merge": {"reviewers": ["{github_login}"]}}}
         }))
         .expect("a setup file");
         let yaml = to_yaml(&file).expect("yaml");

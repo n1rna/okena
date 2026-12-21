@@ -7,11 +7,13 @@
 //!   [`Source`]. It tolerates missing files and unknown keys; a file that
 //!   does not parse becomes a [`Problem`] and the rest is still read.
 //! - [`convert`] turns a `Source` into setup files (`okena_core::setup_file`)
-//!   plus what a setup file cannot say: worktrees, conversations, credentials,
-//!   what okena has no equivalent for, and how each cmd-twr automation is
-//!   switched off.
+//!   plus what a setup file cannot say: worktrees, conversations, credentials
+//!   and what okena has no equivalent for. cmd-twr's automations (intake,
+//!   loops, jobs, auto-approve, main pull, its orchestrator, Slack) are not
+//!   imported and not switched off: cmd-twr keeps running them and drives
+//!   okena from outside (ADR-0014).
 //! - [`import`] plans or applies all of it through [`Okena`] (the daemon, or
-//!   a fake in tests) and [`SourceApi`] (cmd-twr's local HTTP API).
+//!   a fake in tests).
 //!
 //! A credential's value is held in a [`Secret`], whose `Debug` does not print
 //! it, and every step's text passes through a [`Redactor`] before it leaves.
@@ -21,12 +23,10 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use okena_core::api::ActionRequest;
 use okena_core::setup_file::{
-    Agent, Repository, SetupFile, SetupPlan, SetupStep, StepState, Tasks, check_url, escape,
-    map_strings, repo_key,
+    Agent, Repository, SetupFile, SetupPlan, SetupStep, StepState, Tasks, check_url, repo_key,
 };
 use okena_core::tasks::{TaskId, TaskRef};
 use okena_core::worktree_setup::{PortSpec, SecretFile, WorktreeSetup};
@@ -39,24 +39,17 @@ use super::setup::{CMD_TWR_DIR, CMD_TWR_DIR_ENV};
 /// project's `[worktree] base_dir`. For tests.
 pub const WORKTREES_DIR_ENV: &str = "OKENA_CMD_TWR_WORKTREES_DIR";
 
-/// Names cmd-twr's local API, instead of `http://127.0.0.1:<[server] port>`.
-/// For tests.
-pub const API_URL_ENV: &str = "OKENA_CMD_TWR_URL";
-
 /// What was imported, in okena's profile directory.
 pub const MARKER_FILE: &str = "import_cmd_twr.json";
 
 /// The only source there is.
 pub const SOURCE: &str = "cmd-twr";
 
-const DEFAULT_PORT: u16 = 8081;
 const DEFAULT_WORKTREES: &str = "~/.cmd-twr/worktrees";
 /// 1Password's own name for a note's text: the field a mapping without one
 /// reads.
 const DEFAULT_SECRET_FIELD: &str = "notesPlain";
 
-const API_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-const API_TIMEOUT: Duration = Duration::from_secs(15);
 
 // ── Secrets ──────────────────────────────────────────────────────────────
 
@@ -127,8 +120,6 @@ pub struct Roots {
     pub worktrees_dir: Option<PathBuf>,
     /// What `~` in cmd-twr's paths stands for.
     pub home: PathBuf,
-    /// cmd-twr's local API. `None` is loopback on its configured port.
-    pub api_url: Option<String>,
 }
 
 impl Roots {
@@ -141,7 +132,6 @@ impl Roots {
                 .unwrap_or_else(|| PathBuf::from(CMD_TWR_DIR)),
             worktrees_dir: var(WORKTREES_DIR_ENV).map(PathBuf::from),
             home: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
-            api_url: var(API_URL_ENV).map(|url| url.to_string_lossy().into_owned()),
         }
     }
 
@@ -966,88 +956,6 @@ pub struct OwnProject {
     pub why: &'static str,
 }
 
-/// A change to one of cmd-twr's files.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FileChange {
-    /// Set a boolean key of a TOML file to `false`.
-    TomlOff {
-        file: PathBuf,
-        table: Vec<&'static str>,
-        key: &'static str,
-    },
-    /// Set `enabled` of one job in `crons.json` to `false`.
-    CronOff { file: PathBuf, id: String },
-    /// Set `mode` in `tower.json`.
-    TowerMode { file: PathBuf, mode: &'static str },
-}
-
-impl FileChange {
-    fn file(&self) -> &Path {
-        match self {
-            Self::TomlOff { file, .. }
-            | Self::CronOff { file, .. }
-            | Self::TowerMode { file, .. } => file,
-        }
-    }
-
-    fn describe(&self) -> String {
-        let name = |file: &Path| {
-            file.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        match self {
-            Self::TomlOff { file, table, key } => {
-                let mut path: Vec<&str> = table.clone();
-                path.push(key);
-                format!("{} = false in {}", path.join("."), name(file))
-            }
-            Self::CronOff { file, id } => format!("enabled = false for job {id} in {}", name(file)),
-            Self::TowerMode { file, mode } => format!("mode = {mode} in {}", name(file)),
-        }
-    }
-}
-
-/// A request to cmd-twr's local API.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ApiCall {
-    pub verb: Verb,
-    pub path: String,
-    pub body: Value,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verb {
-    Put,
-    Patch,
-}
-
-impl Verb {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Put => "PUT",
-            Self::Patch => "PATCH",
-        }
-    }
-}
-
-/// One automation of cmd-twr that okena takes over, and how to stop it there.
-#[derive(Clone, Debug)]
-pub struct OffItem {
-    /// `cmd_twr.off.<what>`.
-    pub id: String,
-    pub title: String,
-    /// The okena step that has to end `done` first. `None`: okena got no
-    /// counterpart, so this stays on.
-    pub counterpart: Option<String>,
-    /// cmd-twr's own way, when it has an endpoint for it.
-    pub api: Option<ApiCall>,
-    /// The config key, used where there is no endpoint or it does not answer.
-    pub change: FileChange,
-    /// The key is only read when cmd-twr starts.
-    pub needs_restart: bool,
-}
-
 /// What a [`Source`] becomes.
 #[derive(Clone, Debug, Default)]
 pub struct Converted {
@@ -1057,7 +965,6 @@ pub struct Converted {
     pub own_projects: Vec<OwnProject>,
     /// Steps that are decided by reading alone.
     pub notes: Vec<SetupStep>,
-    pub off: Vec<OffItem>,
 }
 
 fn parent_and_name(path: &str) -> Option<(String, String)> {
@@ -1067,26 +974,13 @@ fn parent_and_name(path: &str) -> Option<(String, String)> {
     (!parent.is_empty() && !name.is_empty() && !name.starts_with('-')).then_some((parent, name))
 }
 
-fn union(into: &mut Vec<String>, more: &[String]) {
-    for item in more {
-        if !into.iter().any(|have| have.eq_ignore_ascii_case(item)) {
-            into.push(item.clone());
-        }
-    }
-}
-
 /// Turn what was read into setup files and the rest. `origin_of` says where
-/// a checkout's `origin` fetches from. `switched_off` is what an earlier
-/// import switched off in cmd-twr ([`Marker::switched_off`]): read as off
-/// now, but on in okena, and the import never switches okena's side off.
+/// a checkout's `origin` fetches from.
 pub fn convert(
     source: &Source,
-    config_dir: &Path,
-    switched_off: &BTreeMap<String, String>,
     origin_of: &dyn Fn(&Path) -> Option<String>,
 ) -> Converted {
     let mut out = Converted::default();
-    let dir_of = |file: &str| -> PathBuf { config_dir.join(file) };
     let active = source.active_project().to_string();
 
     // ── Projects ─────────────────────────────────────────────────────────
@@ -1191,406 +1085,50 @@ pub fn convert(
     }
 
     // ── Automations ──────────────────────────────────────────────────────
-    let mut automations: Map<String, Value> = Map::new();
+    // cmd-twr keeps its schedules and triggers and drives okena from
+    // outside (ADR-0014): nothing of them is imported, and nothing is
+    // switched off there.
     let global = &source.global;
-    let toml_off = |file: PathBuf, table: &[&'static str], key: &'static str| FileChange::TomlOff {
-        file,
-        table: table.to_vec(),
-        key,
-    };
-
-    // Auto-approve. cmd-twr approves unless the key says no.
-    let approve_on = global.auto_approve_enabled.unwrap_or(true);
-    match &global.auto_approve_authors {
-        Some(authors) => {
-            let mut approve = json!({"authors": authors});
-            if approve_on {
-                approve["enabled"] = true.into();
-            }
-            automations.insert("auto_approve".into(), approve);
-        }
-        None if approve_on && !source.projects.is_empty() => out.notes.push(SetupStep::new(
-            "skipped.auto_approve",
-            "not_imported",
-            "Auto-approve",
-            "config.toml names no auto_approve_prs_authors, so cmd-twr approves for its built-in list, which okena does not know: set automations.auto_approve.authors yourself",
-            StepState::Skipped,
-        )),
-        None => {}
-    }
-    if approve_on && !source.projects.is_empty() {
-        out.off.push(OffItem {
-            id: "cmd_twr.off.auto_approve".into(),
-            title: "cmd-twr: auto-approve off".into(),
-            counterpart: global
-                .auto_approve_authors
-                .is_some()
-                .then(|| "automations.auto_approve".to_string()),
-            api: Some(ApiCall {
-                verb: Verb::Put,
-                path: "/api/settings/config".into(),
-                body: json!({"auto_approve_prs_enabled": false}),
-            }),
-            change: toml_off(dir_of("config.toml"), &[], "auto_approve_prs_enabled"),
-            needs_restart: false,
-        });
-    }
-
-    // Linear intake: per project in cmd-twr, one in okena.
-    let taking: Vec<(&Project, &Intake)> = source
+    let taking = source
         .projects
         .iter()
-        .filter_map(|p| p.intake.as_ref().filter(|i| i.enabled).map(|i| (p, i)))
-        .collect();
-    if let Some((_, first)) = taking.first() {
-        let mut teams: Vec<String> = Vec::new();
-        let mut projects: BTreeMap<String, String> = BTreeMap::new();
-        let mut aliases: BTreeMap<String, String> = BTreeMap::new();
-        for (project, intake) in &taking {
-            let own = if intake.teams.is_empty() && !project.default_team.is_empty() {
-                vec![project.default_team.clone()]
-            } else {
-                intake.teams.clone()
-            };
-            if own.is_empty() {
-                projects
-                    .entry("*".into())
-                    .or_insert_with(|| project.name.clone());
-            }
-            for team in &own {
-                projects
-                    .entry(team.to_uppercase())
-                    .or_insert_with(|| project.name.clone());
-            }
-            union(&mut teams, &own);
-            aliases.extend(intake.model_aliases.clone());
-            for extra in &intake.extras {
-                out.notes.push(SetupStep::new(
-                    format!("skipped.{}.linear_intake.{extra}", project.name),
-                    "not_imported",
-                    format!("Intake {extra} of {}", project.name),
-                    "okena's intake has no such setting; a trigger's note and model say it per label",
-                    StepState::Skipped,
-                ));
-            }
-        }
-        let prefix = if first.label_prefix.is_empty() {
-            SOURCE
-        } else {
-            &first.label_prefix
-        };
-        let mut intake = json!({
-            "enabled": true,
-            // Kept, so tickets that already carry a label keep working.
-            "label_prefix": prefix,
-            "projects": projects,
-            "triggers": [{"name": "build"}, {"name": "build-n-merge", "loop": "merged"}],
-        });
-        if !teams.is_empty() {
-            intake["teams"] = json!(teams);
-        }
-        if !aliases.is_empty() {
-            intake["model_aliases"] = json!(aliases);
-        }
-        if let Some(value) = first.require_assigned_to_me {
-            intake["require_assigned_to_me"] = value.into();
-        }
-        if let Some(value) = first.interval_seconds {
-            intake["interval_seconds"] = value.into();
-        }
-        if let Some(value) = first.max_concurrent {
-            intake["max_concurrent"] = value.into();
-        }
-        automations.insert("intake".into(), intake);
-        // cmd-twr's built-in playbooks also claim `analyze`: an analysis
-        // that waits for a person's approval before any code is written.
-        out.notes.push(SetupStep::new(
-            "skipped.linear_intake.analyze",
-            "not_imported",
-            format!("Intake label {prefix}:analyze"),
-            "okena's intake has no analysis gated on a person's approval; only build and build-n-merge are taken over, so analyze tickets stay cmd-twr's",
-            StepState::Skipped,
-        ));
-        for (project, _) in &taking {
-            let is_active = project.name == active;
-            out.off.push(OffItem {
-                id: format!("cmd_twr.off.intake.{}", project.name),
-                title: format!("cmd-twr: Linear intake of {} off", project.name),
-                counterpart: Some("automations.intake".into()),
-                // The endpoint acts on the active project only.
-                api: is_active.then(|| ApiCall {
-                    verb: Verb::Put,
-                    path: "/api/linear-intake/schedule".into(),
-                    body: json!({"enabled": false}),
-                }),
-                change: toml_off(project.file.clone(), &["linear_intake"], "enabled"),
-                needs_restart: true,
-            });
-        }
+        .any(|p| p.intake.as_ref().is_some_and(|i| i.enabled));
+    let mut running: Vec<&str> = Vec::new();
+    if global.auto_approve_enabled.unwrap_or(true) && !source.projects.is_empty() {
+        running.push("auto-approve");
     }
-
-    // Loops and their reviewers. cmd-twr starts its one loop supervisor when
-    // the active project's `[loops] enabled` says so, and reads it only then.
-    let looping: Vec<&Project> = source
-        .projects
-        .iter()
-        .filter(|p| p.name == active && p.loops.enabled)
-        .collect();
-    let from = source
-        .projects
-        .iter()
-        .find(|p| p.name == active)
-        .or(source.projects.first());
-    if let Some(from) = from {
-        let mut merge = Map::new();
-        if let Some(method) = from
-            .loops
-            .method
-            .as_deref()
-            .filter(|m| ["squash", "merge", "rebase"].contains(m))
-        {
-            merge.insert("method".into(), method.into());
-        }
-        if let Some(minutes) = from.loops.remind_minutes {
-            merge.insert("remind_minutes".into(), minutes.into());
-        }
-        if let Some(minutes) = from.loops.escalate_minutes {
-            merge.insert("escalate_minutes".into(), minutes.into());
-        }
-        if let Some(wait) = from.loops.wait_for_ci {
-            merge.insert("wait_for_ci_before_review".into(), wait.into());
-        }
-        let mut reviewers: Vec<String> = Vec::new();
-        for project in &source.projects {
-            match &project.reviewers {
-                Some(list) => union(&mut reviewers, list),
-                None => out.notes.push(SetupStep::new(
-                    format!("skipped.{}.reviewers", project.name),
-                    "not_imported",
-                    format!("Reviewers of {}", project.name),
-                    "its file names no reviewers, so cmd-twr asks its built-in list, which okena does not know: set automations.loops.merge.reviewers yourself",
-                    StepState::Skipped,
-                )),
-            }
-        }
-        if !reviewers.is_empty() {
-            merge.insert("reviewers".into(), json!(reviewers));
-        }
-        let mut loops = Map::new();
-        if !looping.is_empty() {
-            loops.insert("enabled".into(), true.into());
-        }
-        if let Some(goal) = from
-            .loops
-            .default_goal
-            .as_deref()
-            .filter(|g| ["reviewed", "merged"].contains(g))
-        {
-            loops.insert("default_goal".into(), goal.into());
-        }
-        if !merge.is_empty() {
-            loops.insert("merge".into(), Value::Object(merge));
-        }
-        if !loops.is_empty() {
-            automations.insert("loops".into(), Value::Object(loops));
-        }
+    if taking {
+        running.push("the Linear intake");
     }
-    for project in &looping {
-        out.off.push(OffItem {
-            id: format!("cmd_twr.off.loops.{}", project.name),
-            title: format!("cmd-twr: loops of {} off", project.name),
-            counterpart: Some("automations.loops".into()),
-            api: None,
-            change: toml_off(project.file.clone(), &["loops"], "enabled"),
-            needs_restart: true,
-        });
+    if source.projects.iter().any(|p| p.name == active && p.loops.enabled) {
+        running.push("loops");
     }
-
-    // Main pull. cmd-twr pulls the active project's checkout only.
-    let pulling: Vec<&Project> = source
-        .projects
-        .iter()
-        .filter(|p| p.name == active && p.auto_pull && !p.main_repo.is_empty())
-        .collect();
-    for project in source
-        .projects
-        .iter()
-        .filter(|p| p.name != active && p.auto_pull)
+    if source.projects.iter().any(|p| p.name == active && p.auto_pull) {
+        running.push("main pull");
+    }
+    if source.crons.iter().any(|c| c.enabled) {
+        running.push("jobs");
+    }
+    if source
+        .tower
+        .as_ref()
+        .is_some_and(|t| ["nudge", "act"].contains(&t.mode.as_str()))
     {
+        running.push("its orchestrator");
+    }
+    if !running.is_empty() {
         out.notes.push(SetupStep::new(
-            format!("skipped.{}.main_pull", project.name),
+            "skipped.automations",
             "not_imported",
-            format!("Main pull of {}", project.name),
-            "cmd-twr only pulls its active project, so this one was not being pulled; add it to automations.main_pull.projects if it should be",
+            "cmd-twr's automations",
+            format!(
+                "{} stay in cmd-twr, which starts work in okena through the daemon; nothing is imported or switched off",
+                running.join(", ")
+            ),
             StepState::Skipped,
         ));
     }
-    if !pulling.is_empty() {
-        let minutes = pulling
-            .iter()
-            .filter_map(|p| p.auto_pull_minutes)
-            .min()
-            .unwrap_or(30);
-        automations.insert(
-            "main_pull".into(),
-            json!({
-                "enabled": true,
-                "interval_minutes": minutes.max(1),
-                "projects": pulling.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
-            }),
-        );
-        for project in &pulling {
-            out.off.push(OffItem {
-                id: format!("cmd_twr.off.main_pull.{}", project.name),
-                title: format!("cmd-twr: main pull of {} off", project.name),
-                counterpart: Some("automations.main_pull".into()),
-                api: (project.name == active).then(|| ApiCall {
-                    verb: Verb::Put,
-                    path: "/api/settings/config".into(),
-                    body: json!({"auto_pull_enabled": false}),
-                }),
-                change: toml_off(project.file.clone(), &["project"], "auto_pull_enabled"),
-                needs_restart: true,
-            });
-        }
-    }
-
-    // The orchestrator's mode.
-    if let Some(tower) = &source.tower {
-        // `observe` an earlier import wrote there is not the person's choice.
-        let ours = switched_off.contains_key("cmd_twr.off.orchestrator");
-        if ["observe", "nudge", "act"].contains(&tower.mode.as_str()) && !ours {
-            let mut orchestrator = json!({"mode": tower.mode});
-            if source.projects.iter().any(|p| p.name == tower.home_project) {
-                orchestrator["project"] = tower.home_project.clone().into();
-            }
-            automations.insert("orchestrator".into(), orchestrator);
-            if tower.mode != "observe" {
-                out.off.push(OffItem {
-                    id: "cmd_twr.off.orchestrator".into(),
-                    title: "cmd-twr: orchestrator to observe".into(),
-                    counterpart: Some("automations.orchestrator".into()),
-                    api: Some(ApiCall {
-                        verb: Verb::Put,
-                        path: "/api/tower/mode".into(),
-                        body: json!({"mode": "observe"}),
-                    }),
-                    change: FileChange::TowerMode {
-                        file: dir_of("tower.json"),
-                        mode: "observe",
-                    },
-                    needs_restart: true,
-                });
-            }
-        }
-        if !tower.scope.is_empty() && tower.scope != "all" {
-            out.notes.push(SetupStep::new(
-                "skipped.orchestrator_scope",
-                "not_imported",
-                "Orchestrator scope",
-                "okena's orchestrator sees every project of its space",
-                StepState::Skipped,
-            ));
-        }
-    }
-
-    // The Fable-limit fallback: on in cmd-twr unless the key says no.
-    if !source.projects.is_empty() || global.fable_fallback.is_some() {
-        automations.insert(
-            "fable_fallback".into(),
-            global.fable_fallback.unwrap_or(true).into(),
-        );
-    }
-
-    // Slack: where to post. The token is a credential step.
-    if let Some(slack) = source.projects.iter().map(|p| &p.slack).find(|s| {
-        !(s.dm_user_id.is_empty() && s.dm_user_email.is_empty() && s.channel_id.is_empty())
-    }) {
-        let mut to = Map::new();
-        let dm = if slack.dm_user_id.is_empty() {
-            &slack.dm_user_email
-        } else {
-            &slack.dm_user_id
-        };
-        if !dm.is_empty() {
-            to.insert("dm_user".into(), dm.clone().into());
-        }
-        if !slack.channel_id.is_empty() {
-            to.insert("channel".into(), slack.channel_id.clone().into());
-        }
-        automations.insert("slack".into(), Value::Object(to));
-    }
-
-    // Crons.
-    let mut jobs: Vec<Value> = Vec::new();
-    let mut job_names: Vec<String> = Vec::new();
-    for cron in &source.crons {
-        let Some(job) = &cron.job else {
-            out.notes.push(SetupStep::new(
-                format!("skipped.crons.{}", cron.id),
-                "not_imported",
-                format!("Job {}", cron.name),
-                "it names nothing to run",
-                StepState::Skipped,
-            ));
-            continue;
-        };
-        let name = [
-            cron.name.clone(),
-            format!("{} ({})", cron.name, cron.project),
-            format!("{} ({})", cron.name, cron.id),
-        ]
-        .into_iter()
-        .find(|name| !job_names.contains(name))
-        .unwrap_or_else(|| format!("{} {}", cron.name, jobs.len()));
-        job_names.push(name.clone());
-        let mut job = job.clone();
-        job["name"] = name.clone().into();
-        if switched_off.contains_key(&format!("cmd_twr.off.crons.{}", cron.id)) {
-            job["enabled"] = true.into();
-        }
-        jobs.push(job);
-        if !cron.dropped.is_empty() {
-            out.notes.push(SetupStep::new(
-                format!("skipped.crons.{}.options", cron.id),
-                "not_imported",
-                format!("Options of job {name}"),
-                format!("okena's jobs have no {}", cron.dropped.join(" and no ")),
-                StepState::Skipped,
-            ));
-        }
-        if cron.enabled {
-            out.off.push(OffItem {
-                id: format!("cmd_twr.off.crons.{}", cron.id),
-                title: format!("cmd-twr: job {} off", cron.name),
-                counterpart: Some(format!("automations.jobs.{name}")),
-                api: (!cron.id.is_empty()).then(|| ApiCall {
-                    verb: Verb::Patch,
-                    path: format!("/api/crons/{}", cron.id),
-                    body: json!({"enabled": false}),
-                }),
-                change: FileChange::CronOff {
-                    file: dir_of("crons.json"),
-                    id: cron.id.clone(),
-                },
-                needs_restart: false,
-            });
-        }
-    }
-    if !jobs.is_empty() {
-        automations.insert("jobs".into(), Value::Array(jobs));
-    }
-    if automations
-        .keys()
-        .any(|key| key != "fable_fallback" && key != "slack")
-    {
-        automations.insert("enabled".into(), true.into());
-    }
-    // A prompt's own braces are not a setup file's placeholders.
-    let automations: Map<String, Value> = automations
-        .into_iter()
-        .map(|(key, value)| (key, map_strings(&value, &mut |text| escape(text))))
-        .collect();
+    let automations: Map<String, Value> = Map::new();
 
     // ── The file that carries it ─────────────────────────────────────────
     let cli = source
@@ -1627,7 +1165,7 @@ pub fn convert(
             ..Agent::default()
         },
         tasks: Tasks {
-            provider: (has_linear_key || !taking.is_empty()).then(|| "linear".to_string()),
+            provider: (has_linear_key || taking).then(|| "linear".to_string()),
         },
         automations,
     };
@@ -1736,67 +1274,6 @@ pub trait Okena {
     fn write_marker(&self, marker: &Marker) -> Result<(), String>;
 }
 
-/// cmd-twr's local HTTP API. It asks for no credential on the box.
-pub trait SourceApi {
-    /// Whether cmd-twr answers there.
-    fn alive(&self) -> bool;
-    fn send(&self, call: &ApiCall) -> Result<(), String>;
-}
-
-/// The API over HTTP.
-pub struct HttpApi {
-    base: String,
-}
-
-impl HttpApi {
-    pub fn new(roots: &Roots, source: &Source) -> Self {
-        let base = roots.api_url.clone().unwrap_or_else(|| {
-            format!(
-                "http://127.0.0.1:{}",
-                source.global.port.unwrap_or(DEFAULT_PORT)
-            )
-        });
-        Self {
-            base: base.trim_end_matches('/').to_string(),
-        }
-    }
-}
-
-impl SourceApi for HttpApi {
-    fn alive(&self) -> bool {
-        use okena_transport::http::{self, HttpRequest};
-        let request = HttpRequest::get(format!("{}/api/tower/mode", self.base))
-            .timeout(API_PROBE_TIMEOUT)
-            .label("cmd-twr");
-        // Something else may listen on that port: only cmd-twr answers this
-        // with a mode.
-        http::send(request).is_ok_and(|response| {
-            response.is_success()
-                && response
-                    .json::<Value>()
-                    .is_ok_and(|body| body.get("mode").is_some_and(Value::is_string))
-        })
-    }
-
-    fn send(&self, call: &ApiCall) -> Result<(), String> {
-        use okena_transport::http::{self, HttpRequest};
-        let url = format!("{}{}", self.base, call.path);
-        let request = match call.verb {
-            Verb::Put => HttpRequest::put(url),
-            Verb::Patch => HttpRequest::patch(url),
-        }
-        .json(&call.body)
-        .timeout(API_TIMEOUT)
-        .label("cmd-twr");
-        // The answer repeats cmd-twr's settings, so only its status is kept.
-        match http::send(request) {
-            Ok(response) if response.is_success() => Ok(()),
-            Ok(response) => Err(format!("it answered {}", response.status())),
-            Err(_) => Err("it did not answer".to_string()),
-        }
-    }
-}
-
 // ── The marker ───────────────────────────────────────────────────────────
 
 /// What was imported, kept in okena's profile so the checklist and the next
@@ -1810,12 +1287,6 @@ pub struct Marker {
     pub imported_at: String,
     /// Steps of that import that ended `failed` or `blocked`.
     pub unfinished: usize,
-    /// cmd-twr automations okena has taken over that are still on there.
-    pub still_on: usize,
-    /// What was switched off in cmd-twr: step id to what was changed.
-    pub switched_off: BTreeMap<String, String>,
-    /// The copies of cmd-twr's config made before switching anything off.
-    pub backups: Vec<String>,
 }
 
 impl Marker {
@@ -1845,10 +1316,7 @@ impl Marker {
 pub struct Options {
     /// Say what would happen; write nothing anywhere.
     pub dry_run: bool,
-    /// Also switch off in cmd-twr what okena took over.
-    pub disable_source: bool,
-    /// Now, as it goes into the backup's name and the marker:
-    /// `20261209-141500`.
+    /// Now, as it goes into the marker: `20261209-141500`.
     pub stamp: String,
 }
 
@@ -1869,12 +1337,10 @@ pub fn import(
     roots: &Roots,
     source: &Source,
     okena: &dyn Okena,
-    api: &dyn SourceApi,
     options: &Options,
 ) -> SetupPlan {
     let dry = options.dry_run;
     let redactor = std::cell::RefCell::new(source.redactor());
-    let earlier = okena.marker().map(|m| m.switched_off).unwrap_or_default();
     let mut steps: Vec<SetupStep> = Vec::new();
 
     for problem in &source.problems {
@@ -1902,7 +1368,7 @@ pub fn import(
         ));
     }
 
-    let converted = convert(source, &roots.config_dir, &earlier, &|path| {
+    let converted = convert(source, &|path| {
         let origin = okena.origin(path)?;
         // A user or token inside an origin is a credential.
         if let Some((_, rest)) = origin.split_once("://")
@@ -1919,30 +1385,13 @@ pub fn import(
     for file in &converted.files {
         match okena.setup(file, dry) {
             Ok(plan) => steps.extend(plan.steps),
-            Err(error) => {
-                // One refused job must not cost the repositories.
-                let mut without = file.clone();
-                let had_jobs = without.automations.remove("jobs").is_some();
-                match had_jobs.then(|| okena.setup(&without, dry)) {
-                    Some(Ok(plan)) => {
-                        steps.extend(plan.steps);
-                        steps.push(SetupStep::new(
-                            "automations.jobs",
-                            "job",
-                            "Jobs",
-                            format!("okena refused cmd-twr's jobs: {error}"),
-                            StepState::Failed,
-                        ));
-                    }
-                    _ => steps.push(SetupStep::new(
-                        "setup",
-                        "setup",
-                        "Converted setup",
-                        format!("okena refused what cmd-twr's config converts to: {error}"),
-                        StepState::Failed,
-                    )),
-                }
-            }
+            Err(error) => steps.push(SetupStep::new(
+                "setup",
+                "setup",
+                "Converted setup",
+                format!("okena refused what cmd-twr's config converts to: {error}"),
+                StepState::Failed,
+            )),
         }
     }
 
@@ -2033,15 +1482,6 @@ pub fn import(
 
     credential_steps(source, okena, dry, &mut steps);
     steps.extend(converted.notes.iter().cloned());
-    let (still_on, switched, backup) = off_steps(
-        roots,
-        &converted.off,
-        &earlier,
-        okena,
-        api,
-        options,
-        &mut steps,
-    );
 
     let redactor = redactor.into_inner();
     for step in &mut steps {
@@ -2060,9 +1500,6 @@ pub fn import(
             .iter()
             .filter(|s| matches!(s.state, StepState::Failed | StepState::Blocked))
             .count();
-        marker.still_on = still_on;
-        marker.switched_off.extend(switched);
-        marker.backups.extend(backup);
         if let Err(error) = okena.write_marker(&marker) {
             log::warn!("[import] could not write {MARKER_FILE}: {error}");
         }
@@ -2289,16 +1726,6 @@ fn credential_steps(source: &Source, okena: &dyn Okena, dry: bool, steps: &mut V
         others = keys[1..].iter().map(|(from, _)| from.clone()).collect();
     }
 
-    if let Some(project) = source.projects.iter().find(|p| p.slack.bot_token.is_set()) {
-        store(
-            "slack_bot_token",
-            "Slack bot token",
-            format!("project {}", project.name),
-            okena.secret_is_set("slack_bot_token"),
-            &|| okena.set_secret("slack_bot_token", &project.slack.bot_token),
-        );
-    }
-
     let wants_secrets = source
         .projects
         .iter()
@@ -2332,321 +1759,6 @@ fn credential_steps(source: &Source, okena: &dyn Okena, dry: bool, steps: &mut V
 /// The steps that switch cmd-twr off. Replies how many automations are
 /// still on in both tools, what was switched off, and the backup made.
 #[allow(clippy::too_many_arguments)]
-fn off_steps(
-    roots: &Roots,
-    items: &[OffItem],
-    earlier: &BTreeMap<String, String>,
-    _okena: &dyn Okena,
-    api: &dyn SourceApi,
-    options: &Options,
-    steps: &mut Vec<SetupStep>,
-) -> (usize, BTreeMap<String, String>, Option<String>) {
-    let mut switched = BTreeMap::new();
-    // What an earlier import switched off is read as off now, so it is no
-    // longer among `items`.
-    for (id, what) in earlier {
-        if !items.iter().any(|item| item.id == *id) {
-            steps.push(SetupStep::new(
-                id.clone(),
-                "cmd_twr_off",
-                format!("cmd-twr: {} off", id.trim_start_matches("cmd_twr.off.")),
-                format!("by an earlier import: {what}"),
-                StepState::Done,
-            ));
-        }
-    }
-    if items.is_empty() {
-        return (0, switched, None);
-    }
-    let state_of =
-        |steps: &[SetupStep], id: &str| steps.iter().find(|s| s.id == id).map(|s| s.state);
-    let acting = !options.dry_run && options.disable_source;
-    let how = |item: &OffItem| match &item.api {
-        Some(call) => format!(
-            "cmd-twr's API ({} {}), else {}",
-            call.verb.as_str(),
-            call.path,
-            item.change.describe()
-        ),
-        None => item.change.describe(),
-    };
-
-    if !options.disable_source {
-        steps.push(SetupStep::new(
-            "cmd_twr.still_on",
-            "cmd_twr_off",
-            "cmd-twr is still on",
-            format!(
-                "until you run again with --disable-source, okena and cmd-twr both act on the same tickets and pull requests: {} of cmd-twr's automations are on",
-                items.len()
-            ),
-            StepState::Todo,
-        ));
-    }
-
-    // Which ones would be switched off: okena has to have its side first.
-    let ready: Vec<bool> = items
-        .iter()
-        .map(|item| match &item.counterpart {
-            Some(id) if acting => state_of(steps, id) == Some(StepState::Done),
-            Some(_) => true,
-            None => false,
-        })
-        .collect();
-
-    let backup_dir = {
-        let name = roots
-            .config_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| SOURCE.to_string());
-        roots
-            .config_dir
-            .with_file_name(format!("{name}.okena-backup-{}", options.stamp))
-    };
-    let mut backup: Option<Result<String, String>> = None;
-    if acting && ready.iter().any(|r| *r) {
-        let made = copy_dir(&roots.config_dir, &backup_dir)
-            .map(|()| backup_dir.display().to_string())
-            .map_err(|e| {
-                format!(
-                    "could not copy {} to {}: {e}",
-                    roots.config_dir.display(),
-                    backup_dir.display()
-                )
-            });
-        steps.push(match &made {
-            Ok(to) => SetupStep::new(
-                "cmd_twr.backup",
-                "cmd_twr_off",
-                "Back up cmd-twr's config",
-                format!("copied {} to {to}; it holds cmd-twr's keys, delete it when you no longer need it", roots.config_dir.display()),
-                StepState::Done,
-            ),
-            Err(error) => SetupStep::new(
-                "cmd_twr.backup",
-                "cmd_twr_off",
-                "Back up cmd-twr's config",
-                error.clone(),
-                StepState::Failed,
-            ),
-        });
-        backup = Some(made);
-    } else if !acting {
-        steps.push(SetupStep::new(
-            "cmd_twr.backup",
-            "cmd_twr_off",
-            "Back up cmd-twr's config",
-            if options.disable_source {
-                format!("copy {} to a timestamped folder beside it", roots.config_dir.display())
-            } else {
-                format!(
-                    "run again with --disable-source: copies {} to a timestamped folder beside it first",
-                    roots.config_dir.display()
-                )
-            },
-            StepState::Todo,
-        ));
-    }
-
-    // Asked once, and only when something is about to be switched off.
-    let mut alive: Option<bool> = None;
-    let mut still_on = 0;
-    for (item, ready) in items.iter().zip(ready) {
-        let step = |detail: String, state| {
-            SetupStep::new(
-                item.id.clone(),
-                "cmd_twr_off",
-                item.title.clone(),
-                detail,
-                state,
-            )
-        };
-        let Some(counterpart) = &item.counterpart else {
-            steps.push(step(
-                "left on: okena has no counterpart for it yet (see its skipped step)".to_string(),
-                StepState::Skipped,
-            ));
-            continue;
-        };
-        if !acting {
-            still_on += 1;
-            steps.push(step(
-                if options.disable_source {
-                    format!("through {}", how(item))
-                } else {
-                    format!("run again with --disable-source: through {}", how(item))
-                },
-                StepState::Todo,
-            ));
-            continue;
-        }
-        if !ready {
-            still_on += 1;
-            let ended = state_of(steps, counterpart).map_or("is missing", |state| state.as_str());
-            steps.push(step(
-                format!("left on: okena's step {counterpart} {ended}, not done"),
-                StepState::Skipped,
-            ));
-            continue;
-        }
-        let backup_at = match &backup {
-            Some(Ok(at)) => at.clone(),
-            _ => {
-                still_on += 1;
-                steps.push(step(
-                    "left on: cmd-twr's config could not be backed up first".to_string(),
-                    StepState::Skipped,
-                ));
-                continue;
-            }
-        };
-        let file = item
-            .change
-            .file()
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let restart = if item.needs_restart {
-            "; restart cmd-twr to be sure it reads it"
-        } else {
-            ""
-        };
-        let undo = format!(
-            "undo: switch it on again in cmd-twr, or copy {file} back from {backup_at} and restart cmd-twr"
-        );
-        let through_api = item.api.as_ref().and_then(|call| {
-            if !*alive.get_or_insert_with(|| api.alive()) {
-                return None;
-            }
-            Some((call, api.send(call)))
-        });
-        let done = match through_api {
-            Some((call, Ok(()))) => Ok(format!(
-                "switched off through cmd-twr's API ({} {})",
-                call.verb.as_str(),
-                call.path
-            )),
-            Some((_, Err(refused))) => apply_change(&item.change).map(|()| {
-                format!(
-                    "cmd-twr's API did not take it ({refused}), so set {}{restart}",
-                    item.change.describe()
-                )
-            }),
-            None => apply_change(&item.change).map(|()| {
-                let why = if item.api.is_some() {
-                    "cmd-twr's API does not answer, so set"
-                } else {
-                    "set"
-                };
-                format!("{why} {}{restart}", item.change.describe())
-            }),
-        };
-        steps.push(match done {
-            Ok(what) => {
-                switched.insert(item.id.clone(), what.clone());
-                step(format!("{what}; {undo}"), StepState::Done)
-            }
-            Err(error) => {
-                still_on += 1;
-                step(error, StepState::Failed)
-            }
-        });
-    }
-    (still_on, switched, backup.and_then(Result::ok))
-}
-
-// ── Changing cmd-twr's files ─────────────────────────────────────────────
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir(to)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // It holds the same keys as the original.
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700))?;
-    }
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)?;
-        } else if kind.is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &target)?;
-        }
-    }
-    Ok(())
-}
-
-/// Replace a file's contents, keeping its permissions.
-fn rewrite(file: &Path, contents: &str) -> Result<(), String> {
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = file.with_file_name(format!(".{name}.okena-tmp"));
-    std::fs::write(&tmp, contents).map_err(|e| format!("{name}: {e}"))?;
-    if let Ok(meta) = std::fs::metadata(file) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-    }
-    std::fs::rename(&tmp, file).map_err(|e| format!("{name}: {e}"))
-}
-
-fn apply_change(change: &FileChange) -> Result<(), String> {
-    let file = change.file();
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let read = || std::fs::read_to_string(file).map_err(|e| format!("{name}: {e}"));
-    match change {
-        FileChange::TomlOff { table, key, .. } => {
-            // Edited in place: the person's comments and layout stay.
-            let mut document: toml_edit::DocumentMut = read()?
-                .parse()
-                .map_err(|_| format!("{name} is not valid TOML"))?;
-            let mut at: &mut dyn toml_edit::TableLike = document.as_table_mut();
-            for part in table {
-                at = at
-                    .entry(part)
-                    .or_insert(toml_edit::table())
-                    .as_table_like_mut()
-                    .ok_or_else(|| format!("{name}: {part} is not a table"))?;
-            }
-            at.insert(key, toml_edit::value(false));
-            rewrite(file, &document.to_string())
-        }
-        FileChange::CronOff { id, .. } => {
-            let mut jobs: Value =
-                serde_json::from_str(&read()?).map_err(|_| format!("{name} is not valid JSON"))?;
-            let job = jobs
-                .as_array_mut()
-                .and_then(|jobs| {
-                    jobs.iter_mut()
-                        .find(|job| job.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                })
-                .and_then(Value::as_object_mut)
-                .ok_or_else(|| format!("{name} has no job {id}"))?;
-            job.insert("enabled".into(), false.into());
-            let text = serde_json::to_string_pretty(&jobs).map_err(|e| e.to_string())?;
-            rewrite(file, &format!("{text}\n"))
-        }
-        FileChange::TowerMode { mode, .. } => {
-            let mut tower: Value = std::fs::read_to_string(file)
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({}));
-            tower["mode"] = (*mode).into();
-            rewrite(file, &tower.to_string())
-        }
-    }
-}
-
 // ── The daemon ───────────────────────────────────────────────────────────
 
 /// The daemon as the okena side: reads its workspace and stores, and acts by
@@ -2776,11 +1888,11 @@ impl Okena for Daemon {
     }
 
     fn secret_is_set(&self, name: &str) -> bool {
-        crate::automations::integrations::secret(name).is_some()
+        crate::integrations::secret(name).is_some()
     }
 
     fn set_secret(&self, name: &str, value: &Secret) -> Result<(), String> {
-        crate::automations::integrations::set_secret(name, value.expose()).map(|_| ())
+        crate::integrations::set_secret(name, value.expose()).map(|_| ())
     }
 
     fn marker(&self) -> Option<Marker> {
@@ -2827,24 +1939,33 @@ pub(super) async fn handle(
             ));
         }
         let read = read(&roots);
-        let api = HttpApi::new(&roots, &read);
         let options = Options {
             dry_run,
-            disable_source,
             stamp: jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string(),
         };
-        Ok(import(
-            &roots,
-            &read,
-            &Daemon { ctx, runtime },
-            &api,
-            &options,
-        ))
+        let mut plan = import(&roots, &read, &Daemon { ctx, runtime }, &options);
+        if disable_source {
+            plan.steps.push(disable_source_note());
+        }
+        Ok(plan)
     })
     .await
     .map_err(|e| format!("import task failed: {e}"))?;
     drop(importing);
     serde_json::to_value(plan?).map_err(|e| e.to_string())
+}
+
+/// `disable_source` is kept so an older client's request still parses: there
+/// is nothing left to switch off, since cmd-twr keeps its automations and
+/// okena takes none of them over (ADR-0014).
+pub fn disable_source_note() -> SetupStep {
+    SetupStep::new(
+        "cmd_twr.disable_source",
+        "source",
+        "Switch cmd-twr off",
+        "nothing to switch off: cmd-twr keeps its intake, loops, jobs, auto-approve and orchestrator, and starts work in okena; --disable-source does nothing any more",
+        StepState::Skipped,
+    )
 }
 
 #[cfg(test)]
