@@ -262,6 +262,7 @@ async fn start_session(id: &str, agent: &ExtAgentLaunch, cx: &Context) -> Result
         task: None,
         purpose: Some(extension_purpose(id, agent)),
         context: agent.context.clone(),
+        launch: None,
     });
     cx.bridge
         .send(okena_remote_server::bridge::BridgeMessage {

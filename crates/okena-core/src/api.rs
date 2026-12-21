@@ -2314,6 +2314,13 @@ pub enum ActionRequest {
         /// which intake label picked it up.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claim_note: Option<String>,
+        /// Options for this launch alone, on top of okena's own flags:
+        /// permission mode, allowed and disallowed tools, effort, a system
+        /// prompt addition, more MCP configs (`crate::agent_launch`). Kept on
+        /// the session, so its restarts, reopens and handovers launch with
+        /// them too. Only Claude reads them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<crate::agent_launch::AgentLaunchOptions>,
     },
     /// Tear down everything created for a task: the agent session, every
     /// worktree created for it, their terminals and the agent processes inside
@@ -2403,6 +2410,13 @@ pub enum ActionRequest {
         /// Items picked for the agent, re-resolved by the daemon.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         context: Vec<crate::context::ContextRef>,
+        /// Options for this launch alone, on top of okena's own flags:
+        /// permission mode, allowed and disallowed tools, effort, a system
+        /// prompt addition, more MCP configs (`crate::agent_launch`). Kept on
+        /// the session, so its restarts, reopens and handovers launch with
+        /// them too. Only Claude reads them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<crate::agent_launch::AgentLaunchOptions>,
     },
     /// Search the launch-context index: map entries, specs, knowledge docs,
     /// skills and agents across every project and registered store.
@@ -4050,6 +4064,22 @@ pub enum CommandResult {
 }
 
 impl ActionRequest {
+    /// Refuse a start whose `launch` no agent could run with (an unknown
+    /// `permission_mode`). Every other action passes.
+    pub fn validate_launch(&self) -> Result<(), String> {
+        match self {
+            Self::AgentStartSession {
+                launch: Some(launch),
+                ..
+            }
+            | Self::TaskStartWork {
+                launch: Some(launch),
+                ..
+            } => launch.validate(),
+            _ => Ok(()),
+        }
+    }
+
     /// The window an action explicitly targets ("main" or an extra UUID), if
     /// any. Only the per-window actions carry this; everything else returns
     /// None and lands on the focused window.
@@ -5012,6 +5042,7 @@ mod tests {
                     owner: crate::context::ContextOwner::project("p1"),
                     locator: "area:core".into(),
                 }],
+                launch: None,
             },
             ActionRequest::Resize {
                 terminal_id: "t1".into(),
@@ -5486,6 +5517,55 @@ mod tests {
         assert!(started_by.is_none());
         let wire = serde_json::to_value(&by_person).unwrap();
         assert!(wire.get("started_by").is_none(), "{wire}");
+    }
+
+    #[test]
+    fn a_start_carries_its_launch_options_and_an_old_body_has_none() {
+        let bodies = [
+            serde_json::json!({"action": "agent_start_session", "goal": "g"}),
+            serde_json::json!({
+                "action": "task_start_work", "provider": "linear",
+                "task_external_id": "ENG-1", "project_ids": ["p1"],
+            }),
+        ];
+        for body in bodies {
+            let old: ActionRequest = serde_json::from_value(body.clone()).unwrap();
+            assert!(old.validate_launch().is_ok());
+            let wire = serde_json::to_value(&old).unwrap();
+            assert!(wire.get("launch").is_none(), "{wire}");
+
+            let mut body = body;
+            body["launch"] = serde_json::json!({
+                    "permission_mode": "acceptEdits",
+                    "allowed_tools": ["Edit"],
+                    "effort": "high",
+                    "mcp_config": ["/x.json"],
+                    "from_a_newer_client": true,
+            });
+            let with: ActionRequest = serde_json::from_value(body).unwrap();
+            let launch = match &with {
+                ActionRequest::AgentStartSession { launch, .. }
+                | ActionRequest::TaskStartWork { launch, .. } => launch.clone(),
+                _ => None,
+            }
+            .expect("launch");
+            assert_eq!(launch.permission_mode.as_deref(), Some("acceptEdits"));
+            assert_eq!(launch.mcp_config, ["/x.json"]);
+            let back: ActionRequest =
+                serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&back).unwrap(),
+                serde_json::to_value(&with).unwrap()
+            );
+        }
+        let wrong: ActionRequest = serde_json::from_value(serde_json::json!({
+            "action": "task_start_work", "provider": "linear",
+            "task_external_id": "ENG-1", "project_ids": ["p1"],
+            "launch": {"permission_mode": "everything"},
+        }))
+        .unwrap();
+        let e = wrong.validate_launch().unwrap_err();
+        assert!(e.contains("everything"), "{e}");
     }
 
     #[test]

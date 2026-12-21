@@ -369,6 +369,7 @@ impl HarnessPane {
                             task: None,
                             purpose: None,
                             context: Vec::new(),
+                            launch: None,
                         })?;
                         link(session(reply)?);
                         Ok("Agent started on the project")

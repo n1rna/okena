@@ -978,6 +978,7 @@ async fn create(
                 task: None,
                 purpose: None,
                 context: Vec::new(),
+                launch: None,
             })
             .await?
             .unwrap_or_default();

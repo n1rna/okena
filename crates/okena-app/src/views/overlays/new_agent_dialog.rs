@@ -260,6 +260,7 @@ impl NewAgentDialog {
                         // filled it in, which then lists it.
                         purpose,
                         context,
+                        launch: None,
                     })
                     .and_then(|v| v.ok_or_else(|| "Missing session result".to_string()))
             })

@@ -1290,6 +1290,7 @@ mod action_timeout_tests {
             started_by: None,
             claim: Default::default(),
             claim_note: None,
+            launch: None,
         }
     }
 

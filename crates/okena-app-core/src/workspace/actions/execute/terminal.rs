@@ -270,7 +270,8 @@ pub(super) fn restart_agent(
             "okena does not know how to resume this agent".into()
         });
     }
-    let Some(resume) = super::agent_resume::resume_shell(&launch, settings) else {
+    let options = project.agent.as_ref().and_then(|a| a.launch.as_ref());
+    let Some(resume) = super::agent_resume::resume_shell(&launch, settings, options) else {
         return ActionResult::Err("okena does not know how to resume this agent".into());
     };
     respawn_agent(

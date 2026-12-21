@@ -207,6 +207,7 @@ impl MachineJoinDialog {
                 task: None,
                 purpose: None,
                 context: Vec::new(),
+                launch: None,
             },
             cx,
         );

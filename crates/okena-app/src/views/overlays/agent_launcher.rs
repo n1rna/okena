@@ -538,6 +538,7 @@ impl AgentLauncher {
             task: None,
             purpose: None,
             context: Vec::new(),
+            launch: None,
         };
         self.post(client, request, true, cx);
     }
@@ -660,6 +661,7 @@ impl AgentLauncher {
             started_by: None,
             claim,
             claim_note: None,
+            launch: None,
         };
         // Started from the launcher, so there is no place to keep: land in
         // its session, as for a bare agent.

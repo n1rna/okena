@@ -549,10 +549,8 @@ pub(super) fn member_groups(
     }
 }
 
-/// The shell an agent session (or agent worktree) should run.
-///
-/// `None` when no agent command is configured — starting work then just creates
-/// worktrees and leaves an ordinary shell. Launching an AI agent is opt-in.
+/// [`agent_shell_with`] for a launch without the client's options.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn agent_shell(
     settings: &AppSettings,
@@ -569,6 +567,45 @@ fn agent_shell(
     worktrees: bool,
     // The model picked for this launch; `None` runs the template's.
     picked_model: Option<&str>,
+) -> Option<okena_terminal::shell_config::ShellType> {
+    agent_shell_with(
+        settings,
+        override_command,
+        task,
+        branch,
+        context,
+        note,
+        shape,
+        prompts,
+        context_items,
+        worktrees,
+        picked_model,
+        None,
+    )
+}
+
+/// The shell an agent session (or agent worktree) should run.
+///
+/// `None` when no agent command is configured — starting work then just creates
+/// worktrees and leaves an ordinary shell. Launching an AI agent is opt-in.
+#[allow(clippy::too_many_arguments)]
+fn agent_shell_with(
+    settings: &AppSettings,
+    override_command: Option<&str>,
+    task: &okena_core::tasks::Task,
+    branch: &str,
+    context: &[(String, String)],
+    note: Option<&str>,
+    shape: Option<&BriefShape>,
+    prompts: &PromptRoots,
+    context_items: &[okena_core::context::ContextItem],
+    // Whether `context` lists worktrees cut for this work, or the repos
+    // themselves. The brief must not call a shared checkout a worktree.
+    worktrees: bool,
+    // The model picked for this launch; `None` runs the template's.
+    picked_model: Option<&str>,
+    // The client's options for this launch (`launch` on the start).
+    launch: Option<&okena_core::agent_launch::AgentLaunchOptions>,
 ) -> Option<okena_terminal::shell_config::ShellType> {
     // An explicit override wins, including an explicit empty string, which is
     // how a caller says "worktrees only" despite a configured default.
@@ -605,16 +642,19 @@ fn agent_shell(
     // CLI.
     let model = briefs::launch_model(task_flow(shape), prompts, picked_model.map(str::to_string));
     let mut args = super::agent_resume::session_args(&command);
-    args.extend(super::agent_options::option_args(
+    args.extend(super::agent_options::launch_option_args(
         &command,
         settings,
         model.for_agent(&command).as_deref(),
+        launch,
     ));
     args.extend(super::briefs::brief_args(&command, &brief));
     // Hand the agent okena's MCP server so it can ask what task it is on and
     // report back without the user configuring anything.
     args.extend(super::agent_mcp::injection_args(&command, settings));
     args.extend(install.args);
+    // Last: they take lists, which would swallow a prompt after them.
+    args.extend(super::agent_options::list_args(&command, launch));
 
     Some(okena_terminal::shell_config::ShellType::Custom {
         path: command,
@@ -685,6 +725,8 @@ pub(super) struct StartWork {
     /// the daemon before this runs; here only this machine's own sessions
     /// are checked (`refuse_local_work`).
     pub(super) claim: okena_core::claims::StartClaim,
+    /// The client's options for the agent's launch.
+    pub(super) launch: Option<okena_core::agent_launch::AgentLaunchOptions>,
 }
 
 /// Start work on a task across one or more projects.
@@ -761,7 +803,14 @@ fn start_work_with(
         context: context_refs,
         started_by,
         claim,
+        launch,
     } = req;
+    if let Some(launch) = &launch
+        && let Err(e) = launch.validate()
+    {
+        return ActionResult::Err(e);
+    }
+    let launch = okena_core::agent_launch::normalized(launch);
     // Named twice, a project would be cut two worktrees on one branch.
     let project_ids = unique(project_ids);
     if project_ids.is_empty() {
@@ -1193,7 +1242,7 @@ fn start_work_with(
     // shared checkout for its own task branch and commit there.
     let has_worktrees = !worktrees.is_empty();
     let context: &[(String, String)] = if has_worktrees { &worktrees } else { &given };
-    let shell = agent_shell(
+    let shell = agent_shell_with(
         settings,
         agent_command.as_deref(),
         &task,
@@ -1205,6 +1254,7 @@ fn start_work_with(
         &context_items,
         has_worktrees,
         model.as_deref(),
+        launch.as_ref(),
     );
     let mut agent_session: Option<serde_json::Value> = None;
     // No agent and one worktree: nothing would run in a session, so there is
@@ -1265,6 +1315,10 @@ fn start_work_with(
                     // A ticket of an OpenSpec change says so in its brief;
                     // the session is on that change from the start.
                     super::spec_work::link_from_ticket(p, &task);
+                    // Kept for its restarts, reopens and handovers.
+                    if shell.is_some() && launch.is_some() {
+                        p.agent.get_or_insert_with(Default::default).launch = launch.clone();
+                    }
                 }
                 // Set before spawning: the terminal reads the project's default
                 // shell as it starts.
@@ -2155,6 +2209,7 @@ mod tests {
             started_by: None,
             claim: Default::default(),
             claim_note: None,
+            launch: None,
         };
         assert!(execute_task_provider_action(&start).is_none());
         assert!(
@@ -2421,6 +2476,45 @@ pub(super) mod agent_shell_tests {
         assert!(args[5].contains("LIN-42"), "{args:?}");
         assert!(args[5].contains("okena_test_plan"), "{args:?}");
         assert_eq!(args[6..8], ["--mcp-config", "marker"]);
+    }
+
+    #[test]
+    fn a_task_start_takes_its_launch_options_with_the_lists_after_the_brief() {
+        let mut s = settings_with_mcp_marker();
+        s.harness.agents.claude.skip_permissions = true;
+        let launch: okena_core::agent_launch::AgentLaunchOptions =
+            serde_json::from_value(serde_json::json!({
+                "permission_mode": "plan",
+                "effort": "max",
+                "allowed_tools": ["Edit"],
+                "mcp_config": ["/extra.json"],
+            }))
+            .unwrap();
+        let args = custom_args(super::agent_shell_with(
+            &s,
+            Some("claude"),
+            &task(),
+            "b1",
+            &[],
+            None,
+            None,
+            &Vec::new(),
+            &[],
+            true,
+            None,
+            Some(&launch),
+        ));
+        // The launch's mode in place of the harness's, then its effort.
+        assert_eq!(args[2..6], ["--permission-mode", "plan", "--effort", "max"]);
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+        assert_eq!(args[6..8], ["--model", "opus"]);
+        assert!(args[8].contains("LIN-42"), "{args:?}");
+        // okena's MCP config stays; the launch's lists close the argv.
+        assert_eq!(args[9..11], ["--mcp-config", "marker"]);
+        assert_eq!(
+            args[args.len() - 4..],
+            ["--allowed-tools", "Edit", "--mcp-config", "/extra.json"]
+        );
     }
 
     #[test]
@@ -3702,11 +3796,18 @@ pub(super) fn start_custom_session(
     task: Option<okena_core::tasks::TaskRef>,
     purpose: Option<okena_core::harness::AgentPurpose>,
     context_refs: Vec<okena_core::context::ContextRef>,
+    launch: Option<okena_core::agent_launch::AgentLaunchOptions>,
     backend: &dyn TerminalBackend,
     terminals: &TerminalsRegistry,
     settings: &AppSettings,
     cx: &mut impl WorkspaceCx,
 ) -> ActionResult {
+    if let Some(launch) = &launch
+        && let Err(e) = launch.validate()
+    {
+        return ActionResult::Err(e);
+    }
+    let launch = okena_core::agent_launch::normalized(launch);
     let goal = goal.trim().to_string();
     // No goal and no standing job is a bare agent: started with okena's MCP
     // wired in and no opening prompt, waiting for the person to type — what
@@ -3811,7 +3912,7 @@ pub(super) fn start_custom_session(
     };
     // A client that briefed the agent itself — break-down, refine, draft a
     // task — resolved that brief's model and sends it as the pick.
-    let model = briefs::launch_model(flow, &prompts, model);
+    let model = briefs::launch_model(flow, &prompts, model).with_launch(launch.clone());
     if let Some(shell) = custom_agent_shell(
         settings,
         agent_command.as_deref(),
@@ -3821,6 +3922,10 @@ pub(super) fn start_custom_session(
     ) && let Some(p) = ws.data.projects.iter_mut().find(|p| p.id == session_id)
     {
         p.default_shell = Some(shell);
+        // Kept for its restarts, reopens and handovers.
+        if launch.is_some() {
+            p.agent.get_or_insert_with(Default::default).launch = launch;
+        }
     }
 
     if let ActionResult::Err(e) =
@@ -3933,6 +4038,7 @@ pub(super) fn start_in_group(
         source.task_ref.clone(),
         None,
         Vec::new(),
+        None,
         backend,
         terminals,
         settings,
@@ -4269,10 +4375,11 @@ pub(super) fn custom_agent_shell(
     // Named first, so a restart can resume this exact conversation; the
     // agent's own options before the brief, which they never replace.
     let mut args = super::agent_resume::session_args(&command);
-    args.extend(super::agent_options::option_args(
+    args.extend(super::agent_options::launch_option_args(
         &command,
         settings,
         model.for_agent(&command).as_deref(),
+        model.launch.as_ref(),
     ));
     // An empty brief is a bare agent: no opening prompt at all, rather than
     // an empty one the agent would answer.
@@ -4281,6 +4388,11 @@ pub(super) fn custom_agent_shell(
     }
     args.extend(super::agent_mcp::injection_args(&command, settings));
     args.extend(install.args.iter().cloned());
+    // Last: they take lists, which would swallow a prompt after them.
+    args.extend(super::agent_options::list_args(
+        &command,
+        model.launch.as_ref(),
+    ));
     Some(okena_terminal::shell_config::ShellType::Custom {
         path: command,
         args,

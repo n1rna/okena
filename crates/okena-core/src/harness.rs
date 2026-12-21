@@ -380,6 +380,13 @@ pub struct AgentSessionState {
     /// session agent's report. Dropped with the pane.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub panes: std::collections::BTreeMap<String, PaneAgentReport>,
+    /// The options the client that started this session launched it with
+    /// (`agent_start_session` / `task_start_work`'s `launch`). Written by
+    /// okena at the start, never by the agent; read again by every restart,
+    /// reopen and handover, so the agent comes back with them. `None` for a
+    /// session started without, and for every session from before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::agent_launch::AgentLaunchOptions>,
 }
 
 /// What a pane agent last said about itself (`okena_report_status` from a
@@ -632,6 +639,25 @@ mod purpose_tests {
 #[cfg(test)]
 mod agent_tests {
     use super::{AgentAsset, AgentAssetKind, AgentSessionState};
+
+    #[test]
+    fn a_sessions_launch_options_are_kept_and_an_old_state_has_none() {
+        let old: AgentSessionState =
+            serde_json::from_value(serde_json::json!({"status": "working"})).unwrap();
+        assert!(old.launch.is_none());
+        assert!(serde_json::to_value(&old).unwrap().get("launch").is_none());
+        let kept = AgentSessionState {
+            launch: Some(crate::agent_launch::AgentLaunchOptions {
+                permission_mode: Some("plan".into()),
+                allowed_tools: vec!["Edit".into()],
+                ..Default::default()
+            }),
+            ..old
+        };
+        let back: AgentSessionState =
+            serde_json::from_value(serde_json::to_value(&kept).unwrap()).unwrap();
+        assert_eq!(back, kept);
+    }
 
     #[test]
     fn only_stopping_states_want_attention() {

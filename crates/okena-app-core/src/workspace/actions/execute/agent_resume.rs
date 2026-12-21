@@ -101,10 +101,13 @@ pub fn resumable(shell: &ShellType, shares_dir: bool) -> bool {
 ///
 /// The options are read from settings now, not from the stored launch args:
 /// those also hold the brief, and which of them are options is only known for
-/// the options that exist today.
+/// the options that exist today. The client's options for the session
+/// (`launch`, kept on it as `AgentSessionState::launch`) go in again as they
+/// were given.
 pub fn resume_shell(
     shell: &ShellType,
     settings: &crate::workspace::persistence::AppSettings,
+    launch: Option<&okena_core::agent_launch::AgentLaunchOptions>,
 ) -> Option<ShellType> {
     let ShellType::Custom { path, args } = shell else {
         return None;
@@ -113,12 +116,14 @@ pub fn resume_shell(
     // The model it was launched on is not in settings: it came from the brief's
     // template or a pick at launch, so it is read back from the launch itself.
     let model = okena_core::agent_model::model_in(path, args);
-    resumed.extend(super::agent_options::option_args(
+    resumed.extend(super::agent_options::launch_option_args(
         path,
         settings,
         model.as_deref(),
+        launch,
     ));
     resumed.extend(super::agent_mcp::injection_args(path, settings));
+    resumed.extend(super::agent_options::list_args(path, launch));
     Some(ShellType::Custom {
         path: path.clone(),
         args: resumed,
@@ -205,7 +210,7 @@ mod tests {
             path: "claude".into(),
             args: strings(&["--session-id", "abc", "--model", "haiku", "Work on QBL-1"]),
         };
-        match super::resume_shell(&launched, &s).expect("resumable") {
+        match super::resume_shell(&launched, &s, None).expect("resumable") {
             ShellType::Custom { args, .. } => {
                 assert_eq!(args[..4], strings(&["--resume", "abc", "--model", "haiku"]));
                 assert_eq!(args.iter().filter(|a| *a == "--model").count(), 1);
@@ -231,7 +236,7 @@ mod tests {
                 "Work on QBL-1",
             ]),
         };
-        match super::resume_shell(&launched, &s).expect("resumable") {
+        match super::resume_shell(&launched, &s, None).expect("resumable") {
             ShellType::Custom { args, .. } => assert_eq!(
                 args[..6],
                 strings(&[
@@ -243,6 +248,54 @@ mod tests {
                     "marker"
                 ])
             ),
+            other => panic!("expected a custom shell, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_resume_takes_the_sessions_launch_options_again() {
+        use okena_terminal::shell_config::ShellType;
+        use okena_workspace::settings::{AppSettings, ClaudePermissionMode};
+        let mut s = AppSettings::default();
+        s.harness.agent_mcp_args = Some(strings(&["--mcp-config", "marker"]));
+        s.harness.agents.claude.permission_mode = Some(ClaudePermissionMode::AcceptEdits);
+        let launch: okena_core::agent_launch::AgentLaunchOptions =
+            serde_json::from_value(serde_json::json!({
+                "permission_mode": "plan",
+                "effort": "high",
+                "disallowed_tools": ["Bash(rm:*)"],
+                "mcp_config": ["/extra.json"],
+            }))
+            .unwrap();
+        let launched = ShellType::Custom {
+            path: "claude".into(),
+            args: strings(&["--session-id", "abc", "Work on QBL-1"]),
+        };
+        match super::resume_shell(&launched, &s, Some(&launch)).expect("resumable") {
+            ShellType::Custom { args, .. } => {
+                assert_eq!(
+                    args[..6],
+                    strings(&[
+                        "--resume",
+                        "abc",
+                        "--permission-mode",
+                        "plan",
+                        "--effort",
+                        "high"
+                    ])
+                );
+                assert_eq!(
+                    args[args.len() - 4..],
+                    strings(&[
+                        "--disallowed-tools",
+                        "Bash(rm:*)",
+                        "--mcp-config",
+                        "/extra.json"
+                    ])
+                );
+                assert!(args.windows(2).any(|w| w == ["--mcp-config", "marker"]));
+                assert!(!args.iter().any(|a| a == "acceptEdits"), "{args:?}");
+            }
             other => panic!("expected a custom shell, got {other:?}"),
         }
     }
@@ -282,7 +335,7 @@ mod tests {
             ],
         };
         assert!(super::resumable(&launched, true));
-        match super::resume_shell(&launched, &s).expect("resumable") {
+        match super::resume_shell(&launched, &s, None).expect("resumable") {
             ShellType::Custom { path, args } => {
                 assert_eq!(path, "opencode");
                 assert_eq!(args[..3], strings(&["--session", id, "--standalone"]));

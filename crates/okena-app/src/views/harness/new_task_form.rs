@@ -304,6 +304,7 @@ impl HarnessPane {
                         task_draft: None,
                         task: Some(link),
                         purpose: Some(purpose),
+                        launch: None,
                     })
                     .and_then(|v| v.ok_or_else(|| "Missing session result".to_string()))
             })
@@ -682,6 +683,7 @@ impl HarnessPane {
                         task: None,
                         // A draft is told apart by `task_draft`; no card lists it.
                         purpose: None,
+                        launch: None,
                     })
                     .and_then(|v| v.ok_or_else(|| "Missing session result".to_string()))
             })

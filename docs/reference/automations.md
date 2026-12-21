@@ -64,6 +64,56 @@ action, and from then on okena owns the agent:
 Nothing of this needs the desktop: the daemon runs it, and the agent shows
 in every client like one started by hand.
 
+### Launch options
+
+Every agent okena starts gets the same flags: the harness settings
+(`harness.agents.claude`: permission mode, extra arguments), okena's hook
+settings and okena's MCP config. A start can give its agent options of its
+own with `launch`, on `task_start_work` and `agent_start_session` alike:
+
+```json
+{
+  "action": "task_start_work",
+  "provider": "linear", "task_external_id": "ENG-123", "project_ids": ["p1"],
+  "agent_command": "claude", "model": "opus", "claim": "automation",
+  "launch": {
+    "permission_mode": "acceptEdits",
+    "allowed_tools": ["Bash(git:*)", "Edit"],
+    "disallowed_tools": ["WebFetch"],
+    "effort": "high",
+    "append_system_prompt": "Open the PR as a draft.",
+    "mcp_config": ["/home/me/.config/cmd-twr/mcp.json"]
+  }
+}
+```
+
+Every field is optional, and so is `launch`. What each becomes on the
+`claude` command line (`okena_core::agent_launch`):
+
+| Field | Claude flag |
+|---|---|
+| `permission_mode` | `--permission-mode <mode>` for `default`, `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`; `dangerously_skip_permissions` is `--dangerously-skip-permissions`. Replaces the harness's permission settings for this agent. Anything else is refused (`400`, `launch.permission_mode "…" is not one of …`) before the ticket is claimed. |
+| `allowed_tools` / `disallowed_tools` | `--allowed-tools <tool>` / `--disallowed-tools <tool>`, one flag per value |
+| `effort` | `--effort <level>`, as given |
+| `append_system_prompt` | `--append-system-prompt <text>` |
+| `mcp_config` | `--mcp-config <file or JSON>`, one per value, beside okena's own, which stays |
+
+The flags that take a list go at the end of the command, after the brief: a
+prompt after one would be read as one more tool. Unknown fields inside
+`launch` are ignored, so a newer client's options do not break this daemon;
+an older daemon refuses a start that has `launch` at all (actions refuse
+unknown fields).
+
+Only Claude reads them. Another agent starts without them, and the daemon log
+names what it was not given (`[agents] codex cannot be launched with …`).
+
+The options are kept on the session (`AgentSessionState::launch` in
+`workspace.json`) and given again whenever okena launches its agent:
+`agent_restart`, `agent_reopen`, a handover to another machine (they travel
+with the session's state) and `agent_start`, which reruns the session's
+original launch. A restart of the daemon leaves the agent's process running
+in its pane, launched with them.
+
 ## Ticket claims
 
 The ticket in the tracker is the one place every okena looks, so it is the

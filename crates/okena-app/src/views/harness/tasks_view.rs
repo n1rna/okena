@@ -1940,6 +1940,7 @@ impl HarnessPane {
                         started_by: None,
                         claim: extras.claim,
                         claim_note: None,
+                        launch: None,
                     })
                     .and_then(|v| v.ok_or_else(|| "Missing start-work result".to_string()))
             })

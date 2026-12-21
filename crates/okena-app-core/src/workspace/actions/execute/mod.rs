@@ -1148,6 +1148,7 @@ pub fn execute_action(
             task,
             purpose,
             context,
+            launch,
         } => tasks::start_custom_session(
             ws,
             window_id,
@@ -1162,6 +1163,7 @@ pub fn execute_action(
             task,
             purpose,
             context,
+            launch,
             backend,
             terminals,
             settings,
@@ -1404,6 +1406,7 @@ pub fn execute_action(
             started_by,
             claim,
             claim_note: _,
+            launch,
         } => tasks::start_work(
             ws,
             window_id,
@@ -1425,6 +1428,7 @@ pub fn execute_action(
                 hand_picked,
                 context,
                 started_by,
+                launch,
             },
             backend,
             terminals,
@@ -3595,6 +3599,185 @@ mod agent_close_tests {
         }));
         assert!(e.contains("agent session"), "{e}");
         assert!(!d.ws.project("repo").unwrap().is_closed());
+    }
+
+    fn launch_options() -> okena_core::agent_launch::AgentLaunchOptions {
+        serde_json::from_value(serde_json::json!({
+            "permission_mode": "plan",
+            "allowed_tools": ["Edit"],
+            "disallowed_tools": ["WebFetch"],
+            "effort": "high",
+            "append_system_prompt": "Stay on the ticket.",
+            "mcp_config": ["/etc/extra-mcp.json"],
+        }))
+        .unwrap()
+    }
+
+    /// Every client option is in `args`: the flags of one value before the
+    /// brief or resume, the lists last, okena's own MCP config kept.
+    fn assert_has_launch_options(args: &[String]) {
+        let at = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .unwrap_or_else(|| panic!("{flag} missing from {args:?}"))
+        };
+        assert_eq!(args[at("--permission-mode") + 1], "plan");
+        assert_eq!(args[at("--effort") + 1], "high");
+        assert_eq!(
+            args[at("--append-system-prompt") + 1],
+            "Stay on the ticket."
+        );
+        assert_eq!(args[at("--allowed-tools") + 1], "Edit");
+        assert_eq!(args[at("--disallowed-tools") + 1], "WebFetch");
+        let configs: Vec<&str> = args
+            .windows(2)
+            .filter(|w| w[0] == "--mcp-config")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(configs, ["okena-marker", "/etc/extra-mcp.json"], "{args:?}");
+        // Each list flag's one value is followed by another flag or the end:
+        // nothing positional is read as one more value.
+        for (i, a) in args.iter().enumerate() {
+            if matches!(
+                a.as_str(),
+                "--allowed-tools" | "--disallowed-tools" | "--mcp-config"
+            ) {
+                assert!(
+                    args.get(i + 2).is_none_or(|next| next.starts_with("--")),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    fn with_okena_mcp(d: &mut Daemon) {
+        d.settings.harness.agent_mcp_args =
+            Some(vec!["--mcp-config".into(), "okena-marker".into()]);
+    }
+
+    #[test]
+    fn a_started_session_runs_with_its_launch_options_and_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let mut d = Daemon::new(workspace(path, "claude", &["--session-id", "abc"]));
+        with_okena_mcp(&mut d);
+        // The harness's own mode gives way to the launch's.
+        d.settings.harness.agents.claude.skip_permissions = true;
+        let started = d.run(ActionRequest::AgentStartSession {
+            goal: "Fix the flaky test".into(),
+            brief: None,
+            name: String::new(),
+            root: path.into(),
+            project_ids: Vec::new(),
+            agent_command: Some("claude".into()),
+            model: Some(String::new()),
+            task_draft: None,
+            task: None,
+            purpose: None,
+            context: Vec::new(),
+            launch: Some(launch_options()),
+        });
+        let ActionResult::Ok(Some(reply)) = started else {
+            panic!("expected a start");
+        };
+        let id = reply["project_id"].as_str().unwrap().to_string();
+        let Some(ShellType::Custom { args, .. }) = d.last_spawned() else {
+            panic!("expected the agent's launch");
+        };
+        assert_has_launch_options(&args);
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+        // The brief sits before every list flag, so none of them swallows it.
+        let brief = args
+            .iter()
+            .position(|a| !a.starts_with('-') && a.contains("flaky"))
+            .expect("a brief naming the goal");
+        assert!(brief < args.iter().position(|a| a == "--allowed-tools").unwrap());
+        let kept =
+            d.ws.project(&id)
+                .and_then(|p| p.agent.as_ref()?.launch.clone());
+        assert_eq!(kept, Some(launch_options()));
+    }
+
+    #[test]
+    fn a_restart_and_a_reopen_after_the_daemon_restarted_keep_the_launch_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let mut ws = workspace(path, "claude", &["--session-id", "abc", "Work on QBL-1"]);
+        ws.data
+            .projects
+            .iter_mut()
+            .find(|p| p.id == "s")
+            .unwrap()
+            .agent
+            .as_mut()
+            .unwrap()
+            .launch = Some(launch_options());
+        // What the daemon reads back after a restart: the saved workspace.
+        let saved = serde_json::to_value(&ws.data).unwrap();
+        let mut d = Daemon::new(Workspace::new(serde_json::from_value(saved).unwrap()));
+        with_okena_mcp(&mut d);
+
+        ok(d.run(ActionRequest::AgentRestart {
+            project_id: "s".into(),
+        }));
+        let Some(ShellType::Custom { args, .. }) = d.last_spawned() else {
+            panic!("expected the resume");
+        };
+        assert_eq!(args[..2], ["--resume", "abc"]);
+        assert_has_launch_options(&args);
+
+        ok(d.close());
+        ok(d.reopen(false));
+        let Some(ShellType::Custom { args, .. }) = d.last_spawned() else {
+            panic!("expected the resume");
+        };
+        assert_eq!(args[..2], ["--resume", "abc"]);
+        assert_has_launch_options(&args);
+    }
+
+    #[test]
+    fn a_session_from_before_launch_options_resumes_as_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let mut d = Daemon::new(workspace(path, "claude", &["--session-id", "abc"]));
+        assert!(d.session().agent.as_ref().unwrap().launch.is_none());
+        ok(d.run(ActionRequest::AgentRestart {
+            project_id: "s".into(),
+        }));
+        let Some(ShellType::Custom { args, .. }) = d.last_spawned() else {
+            panic!("expected the resume");
+        };
+        assert_eq!(args, ["--resume", "abc"]);
+    }
+
+    #[test]
+    fn an_unknown_permission_mode_is_refused_before_anything_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let mut d = Daemon::new(workspace(path, "claude", &[]));
+        let before = d.ws.data.projects.len();
+        let e = err(d.run(ActionRequest::AgentStartSession {
+            goal: "g".into(),
+            brief: None,
+            name: String::new(),
+            root: path.into(),
+            project_ids: Vec::new(),
+            agent_command: Some("claude".into()),
+            model: None,
+            task_draft: None,
+            task: None,
+            purpose: None,
+            context: Vec::new(),
+            launch: Some(okena_core::agent_launch::AgentLaunchOptions {
+                permission_mode: Some("yolo".into()),
+                ..Default::default()
+            }),
+        }));
+        assert!(
+            e.contains("launch.permission_mode") && e.contains("yolo"),
+            "{e}"
+        );
+        assert_eq!(d.ws.data.projects.len(), before, "no session was created");
     }
 }
 

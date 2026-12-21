@@ -1229,6 +1229,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             started_by,
             claim,
             claim_note,
+            launch,
         } => ActionRequest::TaskStartWork {
             provider,
             task_external_id,
@@ -1251,6 +1252,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             started_by: started_by.map(|id| s(&id)),
             claim,
             claim_note,
+            launch,
         },
         ActionRequest::TestEnvStart {
             project_id,
@@ -1509,6 +1511,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             task,
             purpose,
             context,
+            launch,
         } => ActionRequest::AgentStartSession {
             goal,
             brief,
@@ -1521,6 +1524,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             task,
             purpose,
             context: strip_context_refs(context, s),
+            launch,
         },
         // Launch context: chosen projects, a context ref's owning project and
         // a terminal are okena-side ids. Store root keys and paths are the

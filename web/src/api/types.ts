@@ -153,6 +153,23 @@ export interface AgentSessionState {
   tracked_prs?: TrackedPullRequest[];
   pushed_branches?: PushedBranch[];
   loop?: AgentLoop;
+  /** The client's options the session was launched with, kept for its restarts. */
+  launch?: AgentLaunchOptions;
+}
+
+/**
+ * Options for one agent launch (okena-core agent_launch.rs), read by Claude only.
+ * See docs/reference/automations.md § Launch options.
+ */
+export interface AgentLaunchOptions {
+  /** Claude's `--permission-mode`, or "dangerously_skip_permissions". */
+  permission_mode?: string;
+  allowed_tools?: string[];
+  disallowed_tools?: string[];
+  effort?: string;
+  append_system_prompt?: string;
+  /** More `--mcp-config` values (files or inline JSON) beside okena's own. */
+  mcp_config?: string[];
 }
 
 export type AgentAssetKind = "pull_request" | "branch" | "document" | "task" | "other";
@@ -667,6 +684,7 @@ export type ActionRequest =
       /** Omitted = the configured default agent; "" = a plain shell. */
       agent_command?: string;
       model?: string;
+      launch?: AgentLaunchOptions;
     }
   | { action: "agent_send_instruction"; project_id: string; text: string }
   | { action: "agent_restart"; project_id: string }

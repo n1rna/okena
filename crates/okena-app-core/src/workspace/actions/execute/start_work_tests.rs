@@ -304,6 +304,7 @@ impl Fixture {
             context: Vec::new(),
             started_by: Some(COORDINATOR.into()),
             claim: Default::default(),
+            launch: None,
         };
         start_work_with(
             &mut self.ws,
@@ -806,6 +807,7 @@ fn a_start_a_person_makes_still_reports_a_plain_directory_and_goes_ahead() {
         context: Vec::new(),
         started_by: None,
         claim: Default::default(),
+        launch: None,
     };
     let started = ok(start_work_with(
         &mut f.ws,
@@ -843,6 +845,7 @@ fn person_start(f: &mut Fixture, key: &str, claim: okena_core::claims::StartClai
         context: Vec::new(),
         started_by: None,
         claim,
+        launch: None,
     };
     start_work_with(
         &mut f.ws,
@@ -900,6 +903,7 @@ fn automation_start(f: &mut Fixture, key: &str, agent: Option<&str>) -> ActionRe
         context: Vec::new(),
         started_by: None,
         claim: okena_core::claims::StartClaim::Automation,
+        launch: None,
     };
     start_work_with(
         &mut f.ws,
@@ -987,6 +991,7 @@ fn automation_start_worktree_only(f: &mut Fixture, key: &str) -> ActionResult {
         context: Vec::new(),
         started_by: None,
         claim: okena_core::claims::StartClaim::Check,
+        launch: None,
     };
     start_work_with(
         &mut f.ws,

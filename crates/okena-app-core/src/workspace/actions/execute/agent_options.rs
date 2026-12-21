@@ -5,20 +5,34 @@
 //! started from. These go alongside the brief, never in place of it.
 
 use crate::workspace::persistence::AppSettings;
+use okena_core::agent_launch::AgentLaunchOptions;
 use okena_core::agent_model;
 
 /// Which model a launch runs on: what its brief's template names, and what the
-/// person picked for this launch alone.
+/// person picked for this launch alone. Also carries the options the client
+/// gave this launch, which go wherever the model goes.
 #[derive(Clone, Debug, Default)]
 pub(super) struct LaunchModel {
     pub(super) models: agent_model::AgentModels,
     /// `None` when nothing was picked, `Some("")` for the CLI's default.
     pub(super) picked: Option<String>,
+    /// The client's options for this launch (`launch` on the start).
+    pub(super) launch: Option<AgentLaunchOptions>,
 }
 
 impl LaunchModel {
     pub(super) fn new(models: agent_model::AgentModels, picked: Option<String>) -> Self {
-        Self { models, picked }
+        Self {
+            models,
+            picked,
+            launch: None,
+        }
+    }
+
+    /// This launch, with the client's options.
+    pub(super) fn with_launch(mut self, launch: Option<AgentLaunchOptions>) -> Self {
+        self.launch = launch;
+        self
     }
 
     /// The model `command` is launched with, if any.
@@ -42,17 +56,49 @@ pub(super) fn option_args(
     settings: &AppSettings,
     model: Option<&str>,
 ) -> Vec<String> {
+    launch_option_args(command, settings, model, None)
+}
+
+/// [`option_args`], with the options the client gave this launch
+/// ([`AgentLaunchOptions`]): Claude's permission mode, effort and system prompt
+/// addition, flags of one value each. A permission mode given here replaces
+/// the harness's permission settings (`permission_mode`, `skip_permissions`).
+/// The options that take a list come after the prompt, from [`list_args`].
+///
+/// Another agent cannot be told them, and one line in the log names what it
+/// was not told.
+pub(super) fn launch_option_args(
+    command: &str,
+    settings: &AppSettings,
+    model: Option<&str>,
+    launch: Option<&AgentLaunchOptions>,
+) -> Vec<String> {
     let agents = &settings.harness.agents;
     let mut args: Vec<String> = Vec::new();
-    let extra = match super::agent_resume::program(command).as_str() {
+    let program = super::agent_resume::program(command);
+    if program != "claude"
+        && let Some(launch) = launch
+        && !launch.is_empty()
+    {
+        log::info!(
+            "[agents] {program} cannot be launched with {}; ignored",
+            launch.set_names().join(", ")
+        );
+    }
+    let extra = match program.as_str() {
         "claude" => {
             let o = &agents.claude;
-            if let Some(mode) = o.permission_mode {
-                args.push("--permission-mode".into());
-                args.push(mode.cli_value().into());
+            if launch.and_then(|l| l.permission_mode()).is_none() {
+                if let Some(mode) = o.permission_mode {
+                    args.push("--permission-mode".into());
+                    args.push(mode.cli_value().into());
+                }
+                if o.skip_permissions {
+                    args.push("--dangerously-skip-permissions".into());
+                }
             }
-            if o.skip_permissions {
-                args.push("--dangerously-skip-permissions".into());
+            if let Some(launch) = launch {
+                args.extend(launch.claude_flags());
             }
             &o.extra_args
         }
@@ -104,6 +150,20 @@ pub(super) fn option_args(
             .map(str::to_string),
     );
     args
+}
+
+/// The launch options that take a list — Claude's `--allowed-tools`,
+/// `--disallowed-tools` and `--mcp-config`, one flag per value — for the end
+/// of the argv. A positional prompt after one of them would be read as one
+/// more value, so they go after the prompt and after okena's own MCP config,
+/// which stays: Claude adds every `--mcp-config` up. Empty for another agent.
+pub(super) fn list_args(command: &str, launch: Option<&AgentLaunchOptions>) -> Vec<String> {
+    match launch {
+        Some(launch) if super::agent_resume::program(command) == "claude" => {
+            launch.claude_list_flags()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// OpenCode's options. Its TUI has no model flag, so the model goes in the
@@ -327,6 +387,106 @@ mod tests {
         s.harness.agents.opencode.extra_args = vec!["--model".into(), "x/y".into()];
         let args = option_args("opencode", &s, Some("openai/gpt-5"));
         assert_eq!(args, ["--standalone", "--model", "x/y"]);
+    }
+
+    fn launch(v: serde_json::Value) -> okena_core::agent_launch::AgentLaunchOptions {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_launch_permission_mode_replaces_the_harness_settings() {
+        use super::launch_option_args;
+        let mut s = AppSettings::default();
+        s.harness.agents.claude.permission_mode = Some(ClaudePermissionMode::AcceptEdits);
+        s.harness.agents.claude.skip_permissions = true;
+        let plan = launch(serde_json::json!({"permission_mode": "plan"}));
+        assert_eq!(
+            launch_option_args("claude", &s, None, Some(&plan)),
+            ["--permission-mode", "plan"]
+        );
+        let skip = launch(serde_json::json!({"permission_mode": "dangerously_skip_permissions"}));
+        assert_eq!(
+            launch_option_args("claude", &s, None, Some(&skip)),
+            ["--dangerously-skip-permissions"]
+        );
+        // Without one, the harness's stay.
+        let effort = launch(serde_json::json!({"effort": "low"}));
+        assert_eq!(
+            launch_option_args("claude", &s, None, Some(&effort)),
+            [
+                "--permission-mode",
+                "acceptEdits",
+                "--dangerously-skip-permissions",
+                "--effort",
+                "low"
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_effort_and_system_prompt_go_before_the_model_and_extra_args() {
+        use super::launch_option_args;
+        let mut s = AppSettings::default();
+        s.harness.agents.claude.extra_args = vec!["--verbose".into()];
+        let l = launch(serde_json::json!({
+            "effort": "xhigh",
+            "append_system_prompt": "Never push.",
+            "allowed_tools": ["Edit"],
+        }));
+        assert_eq!(
+            launch_option_args("/usr/local/bin/claude", &s, Some("opus"), Some(&l)),
+            [
+                "--effort",
+                "xhigh",
+                "--append-system-prompt",
+                "Never push.",
+                "--model",
+                "opus",
+                "--verbose"
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_lists_are_one_flag_per_value_for_claude_only() {
+        use super::list_args;
+        let l = launch(serde_json::json!({
+            "allowed_tools": ["Edit", "Bash(git:*)"],
+            "disallowed_tools": ["WebFetch"],
+            "mcp_config": ["/a.json", "{\"mcpServers\":{}}"],
+        }));
+        assert_eq!(
+            list_args("claude", Some(&l)),
+            [
+                "--allowed-tools",
+                "Edit",
+                "--allowed-tools",
+                "Bash(git:*)",
+                "--disallowed-tools",
+                "WebFetch",
+                "--mcp-config",
+                "/a.json",
+                "--mcp-config",
+                "{\"mcpServers\":{}}"
+            ]
+        );
+        assert!(list_args("claude", None).is_empty());
+        assert!(list_args("codex", Some(&l)).is_empty());
+    }
+
+    #[test]
+    fn another_agent_ignores_the_launch_options() {
+        use super::launch_option_args;
+        let mut s = AppSettings::default();
+        s.harness.agents.codex.approvals = Some(CodexApprovals::Bypass);
+        let l = launch(serde_json::json!({
+            "permission_mode": "plan", "effort": "high", "append_system_prompt": "x",
+        }));
+        assert_eq!(
+            launch_option_args("codex", &s, None, Some(&l)),
+            option_args("codex", &s, None)
+        );
+        assert!(launch_option_args("copilot", &s, None, Some(&l)).is_empty());
     }
 
     #[test]

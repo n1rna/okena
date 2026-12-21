@@ -115,6 +115,10 @@ pub async fn start_work(
     else {
         return CommandResult::Err("not a start".into());
     };
+    // A launch no agent could run with is refused before its ticket is claimed.
+    if let Err(e) = action.validate_launch() {
+        return CommandResult::Err(e);
+    }
     let (provider, mode, note) = (provider.clone(), *mode, claim_note.clone());
     let prefix = prefix(&settings.lock());
     let wanted = tasks_to_claim(&action);

@@ -143,7 +143,9 @@ pub(super) fn attach(
             }
         }
     }
-    let Some(mut resume) = super::agent_resume::resume_shell(&launch, settings) else {
+    // The client's options came with the session's state.
+    let options = s.state.as_ref().and_then(|a| a.launch.as_ref());
+    let Some(mut resume) = super::agent_resume::resume_shell(&launch, settings, options) else {
         return ActionResult::Err(format!("okena cannot resume {command} here"));
     };
     let to = okena_core::handover::machine_name();
