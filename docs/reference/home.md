@@ -9,12 +9,12 @@ For the same agents grouped by what they work on, in the active space only,
 see [Fleet](fleet.md).
 
 Code: `crates/okena-app/src/views/harness/home_view.rs`; the pull requests
-come from `crates/okena-daemon-core/src/automations/my_prs.rs`.
+come from `crates/okena-daemon-core/src/my_prs.rs`.
 
 ## What it shows
 
 - **Tiles**: agents working, needing you, idle or done; background items;
-  jobs; pull requests waiting on your review; your own open pull requests.
+  pull requests waiting on your review; your own open pull requests.
 - **Needs you**: every live agent session whose state wants attention
   (a question, a permission prompt, ready for review, blocked), on any
   machine and in any space. The state is the daemon's, as in the Agents list.
@@ -27,18 +27,12 @@ come from `crates/okena-daemon-core/src/automations/my_prs.rs`.
   machine: the local daemon, and a box reached through an SSH tunnel. Any
   other machine's page opens on its pairing screen unless the browser is
   already paired with it.
-- **In the background**, from each machine's `automations_status`: loops in
-  flight (goal, phase, who they wait on), sessions a job started that are
-  still open, firings held for an idle session, a job's last GitHub poll
-  error, and the Linear intake when it is on.
+- **In the background**, from each machine's `supervisor_status`: loops in
+  flight (goal, phase, who they wait on).
 - **Pull requests**, from the local daemon's `gh` (`pull_requests_mine`, one
   GraphQL call): open PRs requesting your review and your own, with checks,
-  review decision and draft state. A review request carries what PR
-  auto-approve made of it on its last pass (would approve, waiting on
-  checks, …), when a machine runs auto-approve.
-- **Schedules and jobs**: every automation job on every machine, scheduled
-  ones first by next run, with the last run and **Run now**
-  (`automations_run` on that machine).
+  review decision and draft state. Schedules and jobs are cmd-twr's
+  dashboard ([ADR-0014](../decisions/0014-schedules-and-triggers-live-in-cmd-twr.md)).
 
 ## Freshness
 

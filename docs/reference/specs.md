@@ -167,7 +167,7 @@ by the [`spec-build`](knowledge.md#flows) flow:
 
 | The root has | The brief says |
 |---|---|
-| `.claude/skills/build/SKILL.md` | Run `/build` with the idea and sources and follow the skill, running OpenSpec as it says (`scripts/openspec.sh` when the repository pins the CLI there). The skill dispatches with okena's intake labels (`okena:build`, `okena:build-n-merge`); the brief has the agent check the intake with `--dry-run` and say when a trigger is missing. |
+| `.claude/skills/build/SKILL.md` | Run `/build` with the idea and sources and follow the skill, running OpenSpec as it says (`scripts/openspec.sh` when the repository pins the CLI there). The skill dispatches with intake labels (`okena:build`, `okena:build-n-merge`), which cmd-twr's label intake picks up and starts in okena; the brief has the agent say which tickets it labelled. |
 | no `/build` | Interview, `openspec new change`, write the artifacts from `openspec instructions`, split `tasks.md` into independent groups, validate, then file one task per group with okena's task tools and start an agent per group. |
 
 okena calls no Slack, Notion, Granola or Linear API for the sources. The brief
@@ -176,7 +176,7 @@ lists each link with the connector to read it with, and quotes pasted notes
 tickets a source is a link in the proposal's `## Source` section, never quoted
 content. okena does not scaffold the change: the process picks its id.
 
-Each agent the process dispatches, by an intake label or `okena_start_work`,
+Each agent the process dispatches, by an intake label (through cmd-twr) or `okena_start_work`,
 [claims its ticket](automations.md#ticket-claims) as it starts, so a ticket
 already worked on, here or on another machine, is not started twice.
 
@@ -331,7 +331,7 @@ of a task:
   the one the project's change or agents live in, else the machine's first;
   the agent to Settings › Harness, and with none set it reads **pick an
   agent** and nothing starts; the model to the brief's. Agent and Spec need
-  a repository; a run without one uses `intake.projects` by the tickets'
+  a repository; a run without one uses `tickets.projects` by the tickets'
   team. **Open the project studio** opens the
   [project studio](agent-studio.md#project-studio). A machine whose okena
   predates project runs is named, with a note to update it.

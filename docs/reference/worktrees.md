@@ -169,7 +169,7 @@ okena action '{"action":"automations_set_secret","name":"onepassword_token","val
 ```
 
 An empty `value` removes it. The token is kept in
-`<profile>/automations_secrets.json` (mode 0600) beside the Slack bot token,
+`<profile>/automations_secrets.json` (mode 0600),
 never in settings; the reply, and `automations_integrations`, say only whether
 it is set. A person sets it themselves: it is not something to paste into a
 conversation with an agent.

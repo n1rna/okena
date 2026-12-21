@@ -1,3 +1,13 @@
+> **OUTCOME (2026-12-20).** Shipped (machines joined over
+> SSH, Settings → Automations per machine, every automation prompt a flow, PR
+> loops, unattended-box chores). Partly reversed by
+> [ADR-0014](../decisions/0014-schedules-and-triggers-live-in-cmd-twr.md):
+> jobs, the Linear label intake, PR auto-approve, Slack and the `main` pull
+> chore moved back to cmd-twr, which drives okena through its actions;
+> `okena import cmd-twr` no longer imports or switches off automations. Machines over SSH, loops, prompts as flows and the Fable-limit
+> fallback stay. How it works now: [automations.md](../reference/automations.md),
+> [remote.md](../reference/remote.md).
+
 # Sprint — cmd-twr parity: machines, automations you can configure, loops (2026-12-03)
 
 **Goal.** Everything nance's engineers ran on cmd-twr runs on okena, set up and

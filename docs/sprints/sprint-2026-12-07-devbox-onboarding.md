@@ -4,7 +4,7 @@
 setup, to a working okena on that box. Nobody types a pairing code or edits a
 settings file, and nothing duplicates cmd-twr's automations.
 
-**Theme.** The [cmd-twr parity sprint](sprint-2026-12-03-cmd-twr-parity.md)
+**Theme.** The [cmd-twr parity sprint](../archive/sprint-2026-12-03-cmd-twr-parity.md)
 gave okena everything cmd-twr *runs*. Getting someone *onto* it is still
 manual (see `/data/okena/*.sh` on devbox-nima):
 - the daemon is started by hand,

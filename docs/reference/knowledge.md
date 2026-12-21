@@ -488,7 +488,6 @@ the partial it picks.
 | `context-installed` | The skills and agents loaded into the session instead of listed (`{list}`) |
 | `context-lookup` | Every flow sent on its own: look context up with `okena_context_search` and `okena_context_read` |
 | `context-more` | The launch context past the brief's 4 KB budget, by title (`{list}`), with the lookup tools |
-| `automation-append` | What a job's open session is told when its trigger fires again, unless the job sets `append_prompt` |
 | `loop-remind-reviewer` | The comment a [merge loop](automations.md#loops) leaves on a PR whose reviewer has not reviewed it after `remind_minutes`: `{reviewer}`, `{pr}`, `{url}` |
 | `loop-review-requested` | What a looped agent is told when a person gets its PR reviewed from the `review required` chip ([loops](automations.md#loops)): `{reviewer}`, `{pr}`, `{url}` |
 | `project-run-note` | What every worker a [project run](automations.md#project-runs) starts is told beside its ticket's brief: `{project}`, `{change}` (the `project-run-change` clause or empty), `{goal}`, `{notes}` |
