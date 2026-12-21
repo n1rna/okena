@@ -1756,9 +1756,6 @@ fn credential_steps(source: &Source, okena: &dyn Okena, dry: bool, steps: &mut V
     }
 }
 
-/// The steps that switch cmd-twr off. Replies how many automations are
-/// still on in both tools, what was switched off, and the backup made.
-#[allow(clippy::too_many_arguments)]
 // ── The daemon ───────────────────────────────────────────────────────────
 
 /// The daemon as the okena side: reads its workspace and stores, and acts by
