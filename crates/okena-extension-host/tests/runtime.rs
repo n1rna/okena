@@ -283,3 +283,77 @@ fn prebuilt_v0_1_wasm_components_continue_to_load_and_run() {
     assert!(actions.iter().any(|a| a.id == "delete"));
     assert!(queries.iter().any(|q| q.id == "get_job"));
 }
+
+#[test]
+fn the_0_3_components_reach_the_view() {
+    let data = tempfile::tempdir().expect("tempdir");
+    std::fs::write(data.path().join("shot.png"), b"\x89PNG").expect("write");
+    let dir = data.path().to_string_lossy().to_string();
+    let Some(mut p) = probe(json!({ "dir": dir })) else { return };
+
+    let (view, _) = p.instance.refresh().expect("refresh");
+    let find = |want: fn(&ExtNode) -> bool| view.nodes.iter().find(|n| want(n)).expect("the node");
+    let ExtNode::Tabs { tabs, .. } = find(|n| matches!(n, ExtNode::Tabs { .. })) else { unreachable!() };
+    assert_eq!(tabs.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["Board", "More"]);
+    assert_eq!(tabs[0].count.as_deref(), Some("1"));
+
+    let ExtNode::Board { board } = find(|n| matches!(n, ExtNode::Board { .. })) else { unreachable!() };
+    let card = &board.cards[0];
+    assert_eq!(board.move_action.as_deref(), Some("launch"));
+    assert_eq!(card.form.as_ref().expect("form").inputs[0].default.as_deref(), Some("Hello"));
+    assert!(card.detail[0].image_rev.is_some(), "an approved image gets a revision");
+
+    let ExtNode::Image { image } = find(|n| matches!(n, ExtNode::Image { .. })) else { unreachable!() };
+    assert_eq!(image.rev, None, "one outside the approved paths does not");
+    assert_eq!(p.refusals.lock().expect("lock").len(), 1, "and the refusal is reported");
+
+    for wanted in [
+        (|n| matches!(n, ExtNode::Markdown { text } if text == "**bold**")) as fn(&ExtNode) -> bool,
+        |n| matches!(n, ExtNode::Progress { progress } if progress[0].value == 0.4),
+        |n| matches!(n, ExtNode::Stats { stats } if stats[0].trend == [1.0, 4.0]),
+        |n| matches!(n, ExtNode::Form { form } if form.submit == ["launch"]),
+    ] {
+        find(wanted);
+    }
+}
+
+#[test]
+fn prebuilt_v0_2_components_keep_their_uploads_and_urls() {
+    let wasm = support::fixtures_dir().join("prebuilt/probe-0.2.wasm");
+    let runtime = Runtime::new().expect("runtime");
+    let component = runtime.compile(&std::fs::read(wasm).expect("read wasm")).expect("compile");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut instance = Instance::new(
+        &runtime,
+        component,
+        Environment {
+            extension_id: "probe".into(),
+            guard: Guard::new(
+                ExtPermissions { commands: vec!["echo".into()], ..Default::default() },
+                SearchPath::from_env(),
+            ),
+            config: json!({}),
+            kv_path: dir.path().join("kv.json"),
+            projects: Arc::new(Vec::new),
+            refusals: Arc::new(|_| {}),
+        },
+    )
+    .expect("instantiate the 0.2 component");
+    let (actions, _) = instance.describe().expect("describe");
+    let upload = actions.iter().find(|a| a.id == "upload_shot").expect("upload_shot");
+    assert_eq!(upload.inputs[0].kind, okena_core::extension::InputKind::Image);
+    let (view, _) = instance.refresh().expect("refresh");
+    assert!(view.nodes.iter().any(|n| matches!(n, ExtNode::Table { .. })));
+
+    let png = okena_core::extension::encode_file_input("image/png", "a.png", b"\x89PNG").expect("encode");
+    let outcome = instance
+        .run_action(
+            "upload_shot",
+            &[],
+            &[("shot".into(), png), ("url".into(), "https://example.com/a".into())],
+            Invoker::User,
+        )
+        .expect("upload_shot");
+    assert_eq!(outcome.message.as_deref(), Some("read 4 bytes"));
+    assert_eq!(outcome.open_url.as_deref(), Some("https://example.com/a"));
+}

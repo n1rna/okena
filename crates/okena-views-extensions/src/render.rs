@@ -1,5 +1,6 @@
-//! Drawing the components of `ui-v1`: text, badges, tables, trees, detail
+//! Drawing the components of `ui-v2`: text, badges, tables, trees, detail
 //! panes, charts, stats, action buttons, and the layout nodes around them.
+//! Boards, forms and the side panel have modules of their own.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,19 +9,25 @@ use gpui::*;
 use gpui_component::{h_flex, v_flex};
 use lyon::tessellation::StrokeOptions;
 use okena_core::extension::{
-    ColumnKind, ExtBadge, ExtChart, ExtDetail, ExtField, ExtInput, ExtNode, ExtStat, ExtTable,
-    ExtTree, ExtView, InputKind, TextStyle, Tone,
+    ColumnKind, ExtActionDef, ExtBadge, ExtCell, ExtChart, ExtDetail, ExtInput, ExtNode,
+    ExtProgress, ExtStat, ExtTab, ExtTable, ExtTree, ExtView, InputKind, TextStyle, Tone,
 };
-use okena_ui::button::button;
 use okena_ui::expand::expand_toggle;
+use okena_ui::icon_button::icon_button_sized;
+use okena_ui::identity_color::identity_color;
 use okena_ui::input::input_container;
+use okena_ui::metrics::{SparklineStyle, metric_bar, sparkline};
 use okena_ui::simple_input::SimpleInput;
 use okena_ui::theme::{ThemeColors, theme, with_alpha};
-use okena_ui::toggle::toggle_switch;
+use okena_ui::toggle::{Segment, segmented_control, toggle_switch};
 use okena_ui::tokens::{ui_text, ui_text_md, ui_text_ms, ui_text_sm};
 use okena_workspace::extensions_state::ClientExtension;
 
 use crate::AgentBadge;
+use crate::board::render_board;
+use crate::detail::{linked_text, render_image, render_markdown, render_value};
+use crate::form::{At, render_form};
+use crate::layout::{BAR_CHARS, ROW_BUTTONS, Width, column_widths, offered, scaled, shown_columns};
 use crate::pane::{ExtensionPane, Field};
 use crate::table::{TableState, arrange, default_sort};
 
@@ -91,6 +98,79 @@ pub fn danger_button(id: &'static str, label: String, t: &ThemeColors) -> Statef
         .child(label)
 }
 
+/// The icons an action can name, and their files.
+const ACTION_ICONS: [(&str, &str); 24] = [
+    ("agent", "icons/bot.svg"),
+    ("bell", "icons/bell.svg"),
+    ("bookmark", "icons/bookmark.svg"),
+    ("check", "icons/check.svg"),
+    ("clock", "icons/clock.svg"),
+    ("close", "icons/close.svg"),
+    ("copy", "icons/copy.svg"),
+    ("edit", "icons/edit.svg"),
+    ("eye", "icons/eye.svg"),
+    ("file", "icons/file-text.svg"),
+    ("git-branch", "icons/git-branch.svg"),
+    ("history", "icons/history.svg"),
+    ("info", "icons/info.svg"),
+    ("link", "icons/external-link.svg"),
+    ("lightbulb", "icons/lightbulb.svg"),
+    ("pin", "icons/pin.svg"),
+    ("play", "icons/play.svg"),
+    ("plus", "icons/plus.svg"),
+    ("refresh", "icons/refresh.svg"),
+    ("search", "icons/search.svg"),
+    ("send", "icons/send.svg"),
+    ("sparkles", "icons/sparkles.svg"),
+    ("terminal", "icons/terminal.svg"),
+    ("trash", "icons/trash.svg"),
+];
+
+/// The file of the icon an action names, or one for what kind of action it is.
+pub(crate) fn action_icon(action: &ExtActionDef) -> Option<&'static str> {
+    let named = |name: &str| ACTION_ICONS.iter().find(|(n, _)| *n == name).map(|(_, path)| *path);
+    match &action.icon {
+        Some(name) => named(name),
+        None if action.agent.is_some() => named("agent"),
+        None => None,
+    }
+}
+
+/// A button for an action where there is room for its whole label.
+pub(crate) fn action_button(
+    id: String,
+    action: &ExtActionDef,
+    busy: bool,
+    t: &ThemeColors,
+    cx: &App,
+) -> Stateful<Div> {
+    let (text, bg, border) = if action.primary {
+        (t.button_primary_fg, t.button_primary_bg, t.button_primary_bg)
+    } else if action.destructive {
+        (t.error, t.bg_primary, t.border)
+    } else {
+        (t.text_primary, t.bg_primary, t.border)
+    };
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .text_size(ui_text_md(cx))
+        .text_color(rgb(text))
+        .when(busy, |b| b.opacity(0.5))
+        .when(!busy, |b| b.cursor_pointer().hover(|s| s.opacity(0.85)))
+        .children(action_icon(action).map(|path| svg().path(path).size(px(13.0)).text_color(rgb(text))))
+        .child(action.label.clone())
+}
+
 fn small_button(id: SharedString, label: String, t: &ThemeColors, cx: &App) -> Stateful<Div> {
     div()
         .id(id)
@@ -108,8 +188,8 @@ fn small_button(id: SharedString, label: String, t: &ThemeColors, cx: &App) -> S
 }
 
 /// One field of an action's form.
-pub fn form_field(
-    index: usize,
+pub(crate) fn form_field(
+    at: &At,
     input: &ExtInput,
     field: &Field,
     t: &ThemeColors,
@@ -129,25 +209,25 @@ pub fn form_field(
             .into_any_element(),
         Field::Toggle(on) => {
             let on = *on;
-            toggle_switch(SharedString::from(format!("ext-form-toggle-{index}")), on, t)
+            let at = at.clone();
+            toggle_switch(at.id("toggle"), on, t)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(pending) = this.pending.as_mut()
-                        && let Some((_, Field::Toggle(value))) = pending.fields.get_mut(index)
-                    {
+                    if let Some((_, Field::Toggle(value))) = this.field_mut(&at) {
                         *value = !on;
                         cx.notify();
                     }
                 }))
                 .into_any_element()
         }
-        Field::File(selection) => render_file_input(index, input, selection.as_ref(), t, cx),
+        Field::File(selection) => render_file_input(at, input, selection.as_ref(), t, cx),
         Field::Select(chosen) => h_flex()
             .flex_wrap()
             .gap(px(4.0))
             .children(input.options.iter().enumerate().map(|(i, option)| {
                 let active = i == *chosen;
+                let at = at.clone();
                 div()
-                    .id(SharedString::from(format!("ext-form-select-{index}-{i}")))
+                    .id(at.id(&format!("select-{i}")))
                     .cursor_pointer()
                     .px(px(8.0))
                     .py(px(3.0))
@@ -159,9 +239,7 @@ pub fn form_field(
                     .text_color(rgb(t.text_primary))
                     .child(option.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(pending) = this.pending.as_mut()
-                            && let Some((_, Field::Select(value))) = pending.fields.get_mut(index)
-                        {
+                        if let Some((_, Field::Select(value))) = this.field_mut(&at) {
                             *value = i;
                             cx.notify();
                         }
@@ -192,13 +270,14 @@ fn format_bytes(bytes: usize) -> String {
 }
 
 fn render_file_input(
-    index: usize,
+    at: &At,
     input: &ExtInput,
     selection: Option<&crate::pane::FileSelection>,
     t: &ThemeColors,
     cx: &mut Context<ExtensionPane>,
 ) -> AnyElement {
     let is_image = input.kind == InputKind::Image;
+    let (dropped, cleared, pasted, picked) = (at.clone(), at.clone(), at.clone(), at.clone());
     let hint = input.placeholder.clone().unwrap_or_else(|| {
         if is_image {
             "Drop a screenshot here, paste from clipboard, or choose an image".to_string()
@@ -208,7 +287,7 @@ fn render_file_input(
     });
 
     let mut zone = v_flex()
-        .id(SharedString::from(format!("ext-form-file-zone-{index}")))
+        .id(at.id("file-zone"))
         .gap(px(8.0))
         .p(px(10.0))
         .rounded(px(6.0))
@@ -217,7 +296,7 @@ fn render_file_input(
         .bg(rgb(t.bg_primary))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _window, cx| {
             if let Some(first) = paths.paths().first() {
-                this.set_file_from_path(index, first.clone(), cx);
+                this.set_file_from_path(dropped.clone(), first.clone(), cx);
             }
         }));
 
@@ -255,12 +334,12 @@ fn render_file_input(
                 )
                 .child(
                     small_button(
-                        SharedString::from(format!("ext-form-file-clear-{index}")),
+                        at.id("file-clear"),
                         "Clear".into(),
                         t,
                         cx,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.clear_file(index, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.clear_file(&cleared, cx))),
                 ),
         );
     } else {
@@ -277,18 +356,18 @@ fn render_file_input(
             .gap(px(6.0))
             .child(
                 small_button(
-                    SharedString::from(format!("ext-form-file-paste-{index}")),
+                    at.id("file-paste"),
                     "Paste clipboard".into(),
                     t,
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.paste_file_from_clipboard(index, cx);
+                    this.paste_file_from_clipboard(&pasted, cx);
                 })),
             )
             .child(
                 small_button(
-                    SharedString::from(format!("ext-form-file-pick-{index}")),
+                    at.id("file-pick"),
                     if is_image {
                         "Choose image…".into()
                     } else {
@@ -298,7 +377,7 @@ fn render_file_input(
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick_file(index, window, cx);
+                    this.pick_file(&picked, window, cx);
                 })),
             ),
     );
@@ -339,7 +418,8 @@ pub fn node(
                 TextStyle::Heading => t.text_primary,
                 _ => t.text_secondary,
             });
-            let d = div().text_color(rgb(color)).child(text.clone());
+            let id = SharedString::from(format!("ext-text-{index}"));
+            let d = div().text_color(rgb(color)).child(linked_text(id, text, &t));
             match style {
                 TextStyle::Heading => d
                     .text_size(ui_text(15.0, cx))
@@ -358,8 +438,40 @@ pub fn node(
             .children(bs.iter().map(|b| badge(b, &t, cx)))
             .into_any_element(),
         ExtNode::Table { table } => render_table(pane, ext, table, badges, cx),
-        ExtNode::Detail { detail } => render_detail(detail, &t, cx).into_any_element(),
+        ExtNode::Detail { detail } => {
+            render_detail(pane, &format!("ext-detail-{index}"), detail, cx).into_any_element()
+        }
         ExtNode::Tree { tree } => render_tree(pane, tree, &t, cx),
+        ExtNode::Board { board } => render_board(pane, ext, board, badges, cx),
+        ExtNode::Form { form } => div()
+            .p(px(12.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(t.border))
+            .bg(rgb(t.bg_secondary))
+            .child(render_form(pane, ext, form.id.clone(), form, Vec::new(), cx))
+            .into_any_element(),
+        ExtNode::Markdown { text } => render_markdown(pane, text, cx),
+        ExtNode::Image { image } => {
+            render_image(pane, &image.path, image.rev.as_deref(), image.caption.as_deref(), cx)
+        }
+        ExtNode::Progress { progress } => render_progress(progress, &t, cx),
+        ExtNode::Tabs { id, tabs } => {
+            let Some(shown) = pane
+                .tabs
+                .get(id)
+                .and_then(|chosen| tabs.iter().find(|tab| tab.id == *chosen))
+                .or(tabs.first())
+            else {
+                visited.remove(&index);
+                return div().into_any_element();
+            };
+            v_flex()
+                .gap(px(12.0))
+                .child(render_tab_bar(id, tabs, &shown.id, &t, cx))
+                .children(children(pane, &[shown.child], visited, cx))
+                .into_any_element()
+        }
         ExtNode::BarChart { chart } => render_bar_chart(chart, &t, cx),
         ExtNode::LineChart { chart } => render_line_chart(chart, &t, cx),
         ExtNode::Stats { stats } => render_stats(stats, &t, cx),
@@ -370,11 +482,11 @@ pub fn node(
                 .gap(px(6.0))
                 .children(actions.iter().filter_map(|id| ext.ext.action(id)).map(|action| {
                     let id = action.id.clone();
-                    button(SharedString::from(format!("ext-view-action-{id}")), action.label.clone(), &t)
-                        .when(busy, |b| b.opacity(0.5))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    action_button(format!("ext-view-action-{id}"), action, busy, &t, cx).when(!busy, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
                             this.start_action(&id, Vec::new(), cx)
                         }))
+                    })
                 }))
                 .into_any_element()
         }
@@ -408,7 +520,10 @@ pub fn node(
             collapsible,
             collapsed,
         } => {
-            let open = !*collapsible || !pane.sections.get(&index).copied().unwrap_or(*collapsed);
+            // By title rather than place, so a section keeps its state when
+            // the view around it changes; counts in it come and go.
+            let key: String = title.chars().filter(|c| !c.is_ascii_digit()).collect();
+            let open = !*collapsible || !pane.sections.get(&key).copied().unwrap_or(*collapsed);
             let collapsible = *collapsible;
             let default_collapsed = *collapsed;
             let header = h_flex()
@@ -423,8 +538,8 @@ pub fn node(
                             &t,
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let collapsed = this.sections.get(&index).copied().unwrap_or(default_collapsed);
-                            this.sections.insert(index, !collapsed);
+                            let collapsed = this.sections.entry(key.clone()).or_insert(default_collapsed);
+                            *collapsed = !*collapsed;
                             cx.notify();
                         }))
                 })
@@ -451,7 +566,34 @@ pub fn node(
     element
 }
 
-fn render_detail(detail: &ExtDetail, t: &ThemeColors, cx: &App) -> Div {
+/// A detail pane in the view itself, labels beside their values.
+fn render_detail(
+    pane: &mut ExtensionPane,
+    id: &str,
+    detail: &ExtDetail,
+    cx: &mut Context<ExtensionPane>,
+) -> Div {
+    let t = theme(cx);
+    let fields: Vec<_> = detail
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let value = render_value(pane, format!("{id}-{i}"), f, cx);
+            h_flex()
+                .items_start()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .flex_shrink_0()
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_muted))
+                        .child(f.label.clone()),
+                )
+                .child(div().flex_1().min_w_0().child(value))
+        })
+        .collect();
     v_flex()
         .gap(px(6.0))
         .p(px(12.0))
@@ -468,29 +610,154 @@ fn render_detail(detail: &ExtDetail, t: &ThemeColors, cx: &App) -> Div {
                     .child(title),
             )
         })
-        .children(detail.fields.iter().map(|f| field_row(f, t, cx)))
+        .children(fields)
 }
 
-fn field_row(f: &ExtField, t: &ThemeColors, cx: &App) -> Div {
-    h_flex()
-        .items_start()
-        .gap(px(12.0))
-        .child(
-            div()
-                .w(px(140.0))
-                .flex_shrink_0()
-                .text_size(ui_text_ms(cx))
-                .text_color(rgb(t.text_muted))
-                .child(f.label.clone()),
-        )
-        .child(
-            div()
-                .flex_1()
+fn render_tab_bar(
+    id: &str,
+    tabs: &[ExtTab],
+    shown: &str,
+    t: &ThemeColors,
+    cx: &mut Context<ExtensionPane>,
+) -> Div {
+    let labels: Vec<String> = tabs
+        .iter()
+        .map(|tab| match &tab.count {
+            Some(count) => format!("{}  {count}", tab.label),
+            None => tab.label.clone(),
+        })
+        .collect();
+    let segments: Vec<Segment> = tabs
+        .iter()
+        .zip(&labels)
+        .map(|(tab, label)| Segment {
+            id: SharedString::from(tab.id.clone()),
+            label,
+            selected: tab.id == shown,
+            disabled: false,
+            tooltip: None,
+        })
+        .collect();
+    let ids: Vec<String> = tabs.iter().map(|tab| tab.id.clone()).collect();
+    let (pane, tabs_id) = (cx.entity(), id.to_string());
+    let bar = segmented_control(&format!("ext-tabs-{id}"), &segments, t, cx, move |i, _, cx| {
+        let Some(tab) = ids.get(i).cloned() else { return };
+        pane.update(cx, |this, cx| {
+            this.tabs.insert(tabs_id.clone(), tab);
+            this.opened = None;
+            cx.notify();
+        });
+    });
+    // On its own row, no wider than its tabs.
+    h_flex().child(bar)
+}
+
+fn render_progress(bars: &[ExtProgress], t: &ThemeColors, cx: &App) -> AnyElement {
+    v_flex()
+        .gap(px(8.0))
+        .children(bars.iter().map(|bar| {
+            let color = tone_color(bar.tone.unwrap_or(Tone::Info), t);
+            h_flex()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_secondary))
+                        .child(bar.label.clone()),
+                )
+                .child(div().flex_1().child(metric_bar(bar.value as f32, color, t).h(px(6.0))))
+                .child(
+                    div()
+                        .min_w(px(44.0))
+                        .flex()
+                        .justify_end()
+                        .text_size(ui_text_ms(cx))
+                        .text_color(rgb(t.text_primary))
+                        .child(
+                            bar.hint
+                                .clone()
+                                .unwrap_or_else(|| format!("{:.0}%", bar.value * 100.0)),
+                        ),
+                )
+        }))
+        .into_any_element()
+}
+
+/// What a cell of `kind` shows.
+fn cell_content(kind: ColumnKind, cell: &ExtCell, char_width: f32, t: &ThemeColors, cx: &App) -> AnyElement {
+    let text = div()
+        .truncate()
+        .text_color(rgb(cell.tone.map_or(t.text_primary, |tone| tone_color(tone, t))))
+        .child(cell.text.clone());
+    match kind {
+        _ if cell.text.is_empty() && cell.number.is_none() => div().into_any_element(),
+        ColumnKind::Badge => h_flex()
+            .child(
+                badge(
+                    &ExtBadge {
+                        label: cell.text.clone(),
+                        tone: cell.tone.unwrap_or_default(),
+                    },
+                    t,
+                    cx,
+                )
+                .flex_shrink(1.0)
                 .min_w_0()
-                .text_size(ui_text_md(cx))
-                .text_color(rgb(f.tone.map_or(t.text_primary, |tone| tone_color(tone, t))))
-                .child(f.value.clone()),
-        )
+                .truncate(),
+            )
+            .into_any_element(),
+        ColumnKind::Progress => {
+            let share = cell.number.unwrap_or(0.0) as f32;
+            let color = tone_color(cell.tone.unwrap_or(Tone::Info), t);
+            h_flex()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px((BAR_CHARS - 1.0) * char_width))
+                        .flex_shrink_0()
+                        .child(metric_bar(share, color, t).h(px(5.0))),
+                )
+                .child(text)
+                .into_any_element()
+        }
+        ColumnKind::Avatar => h_flex()
+            .gap(px(6.0))
+            .child(avatar(&cell.text, cx))
+            .child(text.min_w_0())
+            .into_any_element(),
+        _ => text.into_any_element(),
+    }
+}
+
+/// A coloured initial, the same one for the same name everywhere.
+fn avatar(name: &str, cx: &App) -> Div {
+    let initial = name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    div()
+        .size(px(18.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(identity_color(name, 0.25))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(ui_text_sm(cx))
+        .text_color(identity_color(name, 1.0))
+        .child(initial)
+}
+
+/// Gives a cell, or its header, its column's width.
+fn sized<E: Styled>(el: E, width: Width, char_width: f32) -> E {
+    match width {
+        Width::Fixed(chars) => el.w(px(chars * char_width)).flex_shrink(1.0).min_w_0(),
+        Width::Flex(share) => el.flex_1().flex_grow(share).min_w(px(110.0)),
+    }
 }
 
 fn checkbox(id: SharedString, checked: bool, t: &ThemeColors) -> Stateful<Div> {
@@ -534,7 +801,11 @@ fn render_table(
     let group_column = state.group_column(table).map(str::to_string);
     let sort = state.sort_column(table).map(|(c, d)| (c.to_string(), d));
     let busy = pane.running.is_some();
-    let has_row_actions = !table.row_actions.is_empty();
+    let shown = shown_columns(table, group_column.as_deref());
+    let widths = column_widths(table, &shown);
+    // About the average width of a character in the interface font.
+    let char_width = f32::from(ui_text_md(cx)) * 0.56;
+    pane.shown_tables.push((tid.clone(), visible.clone()));
     let selectable = !table.bulk_actions.is_empty();
 
     // ── Toolbar: filter, grouping, bulk actions ──
@@ -579,7 +850,7 @@ fn render_table(
         }
         toolbar = toolbar.child(group_row);
     }
-    if selectable {
+    if selectable && !state.selected.is_empty() {
         let selected: Vec<String> = state.selected.iter().cloned().collect();
         let count = selected.len();
         let mut bulk = h_flex().gap(px(6.0)).child(
@@ -591,7 +862,7 @@ fn render_table(
         for action in table.bulk_actions.iter().filter_map(|id| ext.ext.action(id)) {
             let id = action.id.clone();
             let items = selected.clone();
-            let enabled = count > 0 && !busy;
+            let enabled = !busy;
             bulk = bulk.child(
                 small_button(
                     SharedString::from(format!("ext-{tid}-bulk-{id}")),
@@ -640,7 +911,8 @@ fn render_table(
         );
     }
     let table_default = default_sort(table);
-    for column in &table.columns {
+    for (&ci, &width) in shown.iter().zip(&widths) {
+        let column = &table.columns[ci];
         let arrow = match &sort {
             Some((c, false)) if c == &column.key => " ▲",
             Some((c, true)) if c == &column.key => " ▼",
@@ -648,10 +920,10 @@ fn render_table(
         };
         let cell = div()
             .id(SharedString::from(format!("ext-{tid}-col-{}", column.key)))
-            .flex_1()
-            .min_w_0()
+            .truncate()
             .when(column.kind == ColumnKind::Number, |d| d.flex().justify_end())
             .child(format!("{}{arrow}", column.label));
+        let cell = sized(cell, width, char_width);
         let cell = if column.sortable {
             let key = column.key.clone();
             let table_id = tid.clone();
@@ -672,9 +944,6 @@ fn render_table(
     }
     if !badges.is_empty() {
         header = header.child(div().w(px(90.0)));
-    }
-    if has_row_actions {
-        header = header.child(div().w(px(row_actions_width(table))));
     }
 
     // ── Rows, grouped ──
@@ -736,28 +1005,40 @@ fn render_table(
             let row_id = row.id.clone();
             let selected = state.selected.contains(&row.id);
             let focused = state.focused.as_deref() == Some(row.id.as_str());
+            let opened = pane.opened.as_ref().is_some_and(|o| o.owner == tid && o.item == row.id);
+            let actions = offered(&table.row_actions, row.actions.as_deref(), |id| ext.ext.action(id));
+            let group_name = SharedString::from(format!("ext-{tid}-row-group-{}", row.id));
+            let (click_table, click_row) = (tid.clone(), row_id.clone());
             let mut line = h_flex()
                 .id(SharedString::from(format!("ext-{tid}-row-{}", row.id)))
+                .group(group_name.clone())
+                .relative()
                 .px(px(8.0))
                 .py(px(5.0))
                 .gap(px(8.0))
                 .border_b_1()
                 .border_color(with_alpha(t.border, 0.5))
-                .when(focused, |d| d.bg(rgb(t.bg_selection)))
-                .when(!focused, |d| d.hover(|s| s.bg(rgb(t.bg_hover))))
-                .when(!row.detail.is_empty(), |d| {
-                    let table_id = tid.clone();
-                    let row_id = row_id.clone();
-                    d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                        let state = this.tables.entry(table_id.clone()).or_default();
-                        state.focused = if state.focused.as_deref() == Some(row_id.as_str()) {
-                            None
-                        } else {
-                            Some(row_id.clone())
-                        };
-                        cx.notify();
-                    }))
-                });
+                .when(focused || opened, |d| d.bg(rgb(t.bg_selection)))
+                .when(!focused && !opened, |d| d.hover(|s| s.bg(rgb(t.bg_hover))))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.active_table = Some(click_table.clone());
+                    this.tables.entry(click_table.clone()).or_default().focused = Some(click_row.clone());
+                    this.toggle_opened(&click_table, &click_row, cx);
+                }));
+            if !actions.is_empty() {
+                let (table_id, row_id) = (tid.clone(), row_id.clone());
+                line = line.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.open_menu(&table_id, &row_id, event.position, cx);
+                    }),
+                );
+            }
+            if focused && pane.reveal_cursor {
+                line = line.child(reveal(pane, cx));
+            }
             if selectable {
                 let table_id = tid.clone();
                 let row_id = row_id.clone();
@@ -770,35 +1051,19 @@ fn render_table(
                         })),
                 );
             }
-            for (ci, column) in table.columns.iter().enumerate() {
-                let cell = row.cells.get(ci);
-                let text = cell.map(|c| c.text.clone()).unwrap_or_default();
-                let tone = cell.and_then(|c| c.tone);
-                let content: AnyElement = if column.kind == ColumnKind::Badge && !text.is_empty() {
-                    badge(
-                        &ExtBadge {
-                            label: text,
-                            tone: tone.unwrap_or_default(),
-                        },
-                        &t,
-                        cx,
-                    )
-                    .into_any_element()
-                } else {
+            let blank = ExtCell::default();
+            for (&ci, &width) in shown.iter().zip(&widths) {
+                let column = &table.columns[ci];
+                let cell = row.cells.get(ci).unwrap_or(&blank);
+                line = line.child(sized(
                     div()
-                        .truncate()
-                        .text_color(rgb(tone.map_or(t.text_primary, |tone| tone_color(tone, &t))))
-                        .child(text)
-                        .into_any_element()
-                };
-                line = line.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
                         .text_size(ui_text_md(cx))
+                        .overflow_hidden()
                         .when(column.kind == ColumnKind::Number, |d| d.flex().justify_end())
-                        .child(content),
-                );
+                        .child(cell_content(column.kind, cell, char_width, &t, cx)),
+                    width,
+                    char_width,
+                ));
             }
             if !badges.is_empty() {
                 let cell = match badges.get(&row.id) {
@@ -815,43 +1080,21 @@ fn render_table(
                 };
                 line = line.child(div().w(px(90.0)).flex().justify_end().child(cell));
             }
-            if has_row_actions {
-                let mut actions = h_flex().w(px(row_actions_width(table))).gap(px(4.0)).justify_end();
-                for action in table.row_actions.iter().filter_map(|id| ext.ext.action(id)) {
-                    let id = action.id.clone();
-                    let row_id = row_id.clone();
-                    actions = actions.child(
-                        small_button(
-                            SharedString::from(format!("ext-{tid}-row-{}-{id}", row.id)),
-                            action.label.clone(),
-                            &t,
-                            cx,
-                        )
-                        .when(action.destructive, |b| b.text_color(rgb(t.error)))
-                        .when(busy, |b| b.opacity(0.4))
-                        .when(!busy, |b| {
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.start_action(&id, vec![row_id.clone()], cx)
-                            }))
-                        }),
-                    );
-                }
-                line = line.child(actions);
-            }
-            body = body.child(line);
-            if focused && !row.detail.is_empty() {
-                body = body.child(
-                    div().px(px(32.0)).py(px(8.0)).child(render_detail(
-                        &ExtDetail {
-                            title: None,
-                            fields: row.detail.clone(),
-                        },
-                        &t,
-                        cx,
-                    )),
+            if !actions.is_empty() {
+                let bg = if focused || opened { t.bg_selection } else { t.bg_hover };
+                line = line.child(
+                    row_buttons(&tid, &row_id, &actions, busy, &t, cx)
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        // Beside an agent's badge, which stays clickable.
+                        .right(px(if badges.contains_key(&row.id) { 102.0 } else { 4.0 }))
+                        .bg(rgb(bg))
+                        .invisible()
+                        .group_hover(group_name, |s| s.visible()),
                 );
             }
+            body = body.child(line);
         }
     }
     if total == 0 {
@@ -886,12 +1129,99 @@ fn render_table(
         .into_any_element()
 }
 
-/// Room for a table's row action buttons.
-fn row_actions_width(table: &ExtTable) -> f32 {
-    (table.row_actions.len() as f32 * 96.0).clamp(96.0, 320.0)
+/// The buttons over the end of a row while the pointer is on it: its first
+/// actions, and a menu when there are more.
+fn row_buttons(
+    table: &str,
+    row: &str,
+    actions: &[&ExtActionDef],
+    busy: bool,
+    t: &ThemeColors,
+    cx: &mut Context<ExtensionPane>,
+) -> Div {
+    // A menu for a single action would only be a click more.
+    let shown = if actions.len() == ROW_BUTTONS + 1 { ROW_BUTTONS + 1 } else { ROW_BUTTONS };
+    let mut buttons = h_flex().items_center().gap(px(4.0)).pl(px(8.0)).pr(px(4.0));
+    for action in actions.iter().take(shown) {
+        let (id, row_id) = (action.id.clone(), row.to_string());
+        let color = if action.destructive {
+            t.error
+        } else if action.primary {
+            t.text_primary
+        } else {
+            t.text_secondary
+        };
+        buttons = buttons.child(
+            small_button(
+                SharedString::from(format!("ext-{table}-row-{row}-{id}")),
+                action.label.clone(),
+                t,
+                cx,
+            )
+            .bg(rgb(t.bg_primary))
+            .text_color(rgb(color))
+            .when(action.primary, |b| b.border_color(rgb(t.border_active)))
+            .when(busy, |b| b.opacity(0.4))
+            .when(!busy, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.start_action(&id, vec![row_id.clone()], cx)
+                }))
+            }),
+        );
+    }
+    if actions.len() > shown {
+        let (table_id, row_id) = (table.to_string(), row.to_string());
+        buttons = buttons.child(
+            icon_button_sized(
+                SharedString::from(format!("ext-{table}-row-{row}-more")),
+                "icons/more-horizontal.svg",
+                22.0,
+                14.0,
+                t,
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(&table_id, &row_id, event.position(), cx);
+            })),
+        );
+    }
+    buttons
 }
 
-fn agent_badge(agent: &AgentBadge, id: SharedString, cx: &App) -> Stateful<Div> {
+/// Scrolls the pane to the row it is drawn in, once.
+fn reveal(pane: &ExtensionPane, cx: &mut Context<ExtensionPane>) -> AnyElement {
+    let (scroll, entity) = (pane.scroll.clone(), cx.entity().downgrade());
+    canvas(
+        move |row, window, _| {
+            let shown = scroll.bounds();
+            let above = shown.top() - row.top();
+            let below = row.bottom() - shown.bottom();
+            let shift = if above > px(0.0) {
+                above + px(8.0)
+            } else if below > px(0.0) {
+                -(below + px(8.0))
+            } else {
+                px(0.0)
+            };
+            if shift != px(0.0) {
+                scroll.set_offset(scroll.offset() + point(px(0.0), shift));
+            }
+            window.on_next_frame(move |_, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.reveal_cursor = false;
+                    cx.notify();
+                });
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+pub(crate) fn agent_badge(agent: &AgentBadge, id: SharedString, cx: &App) -> Stateful<Div> {
     div()
         .id(id)
         .cursor_pointer()
@@ -1005,11 +1335,12 @@ fn render_tree(
         .and_then(|sel| tree.items.iter().find(|i| i.id == sel))
         .map(|item| {
             render_detail(
+                pane,
+                &format!("ext-tree-{id}-detail-{}", item.id),
                 &ExtDetail {
                     title: Some(item.label.clone()),
                     fields: item.detail.clone(),
                 },
-                t,
                 cx,
             )
             .into_any_element()
@@ -1231,11 +1562,27 @@ fn render_stats(stats: &[ExtStat], t: &ThemeColors, cx: &App) -> AnyElement {
                         .child(s.label.clone()),
                 )
                 .child(
-                    div()
-                        .text_size(ui_text(22.0, cx))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(s.tone.map_or(t.text_primary, |tone| tone_color(tone, t))))
-                        .child(s.value.clone()),
+                    h_flex()
+                        .items_end()
+                        .justify_between()
+                        .gap(px(14.0))
+                        .child(
+                            div()
+                                .text_size(ui_text(22.0, cx))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(s.tone.map_or(t.text_primary, |tone| tone_color(tone, t))))
+                                .child(s.value.clone()),
+                        )
+                        .when(!s.trend.is_empty(), |d| {
+                            let style = SparklineStyle {
+                                slots: s.trend.len().clamp(2, 24),
+                                height: px(20.0),
+                                bar_width: px(3.0),
+                                gap: px(2.0),
+                            };
+                            let color = s.tone.map_or(t.term_blue, |tone| tone_color(tone, t));
+                            d.child(sparkline(&scaled(&s.trend), style, color, t).mb(px(5.0)))
+                        }),
                 )
                 .when_some(s.hint.clone(), |d, hint| {
                     d.child(

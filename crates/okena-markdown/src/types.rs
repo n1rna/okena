@@ -202,7 +202,7 @@ pub(crate) enum Inline {
     Code(String),
     Bold(Vec<Inline>),
     Italic(Vec<Inline>),
-    Link { _url: String, children: Vec<Inline> },
+    Link { url: String, children: Vec<Inline> },
 }
 
 /// Get character count of a string (not byte count).

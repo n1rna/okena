@@ -10,7 +10,7 @@ use okena_ui::code_block::code_block_container;
 use okena_ui::tokens::ui_text_md;
 
 use super::style::{
-    MdColors, body_line_height, body_size, code_block_size, heading_style, inline_code_size,
+    COMPACT_SCALE, MdColors, body_line_height, body_size, code_block_size, heading_style, inline_code_size,
     node_spacing, table_line_height,
 };
 use super::types::{FmValue, Frontmatter, Inline, ListItem, Node, char_len};
@@ -136,6 +136,8 @@ fn word_tokens(text: &str) -> Vec<&str> {
 struct BlockStyle {
     text_color: u32,
     italic: bool,
+    /// Of the document type scale: less than one in a compact document.
+    scale: f32,
 }
 
 impl BlockStyle {
@@ -143,6 +145,7 @@ impl BlockStyle {
         Self {
             text_color: MdColors::new(t).body,
             italic: false,
+            scale: 1.0,
         }
     }
 
@@ -150,7 +153,12 @@ impl BlockStyle {
         Self {
             text_color: MdColors::new(t).muted,
             italic: true,
+            scale: 1.0,
         }
+    }
+
+    fn scaled(self, scale: f32) -> Self {
+        Self { scale, ..self }
     }
 
     fn apply(self, el: Div) -> Div {
@@ -240,7 +248,7 @@ impl MarkdownDocument {
                     node_selection,
                     offset,
                     &mut text_runs,
-                    BlockStyle::body(t),
+                    BlockStyle::body(t).scaled(if self.compact { COMPACT_SCALE } else { 1.0 }),
                 );
                 RenderedNode::Simple {
                     div: node_div,
@@ -557,8 +565,8 @@ impl MarkdownDocument {
 
                 div()
                     .w_full()
-                    .text_size(size)
-                    .line_height(line_height)
+                    .text_size(size * style.scale)
+                    .line_height(line_height * style.scale)
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(c.heading))
                     .child(content)
@@ -625,10 +633,10 @@ impl MarkdownDocument {
                             .gap(px(10.0))
                             .child(
                                 div()
-                                    .text_size(body_size(cx))
+                                    .text_size(body_size(cx) * style.scale)
                                     // Match the body leading so the marker sits
                                     // on the item's first line, not above it.
-                                    .line_height(body_line_height(cx))
+                                    .line_height(body_line_height(cx) * style.scale)
                                     .text_color(rgb(c.muted))
                                     .w(marker_width)
                                     .flex_shrink_0()
@@ -644,7 +652,7 @@ impl MarkdownDocument {
             Node::Blockquote { blocks } => {
                 // A quote stacks whatever it holds, so several quoted paragraphs
                 // stay separate and a quoted list keeps its markers.
-                let quoted = BlockStyle::quoted(t);
+                let quoted = BlockStyle::quoted(t).scaled(style.scale);
                 let mut quote = v_flex()
                     .w_full()
                     .gap(px(8.0))
@@ -1050,8 +1058,8 @@ impl MarkdownDocument {
             // narrow width — inflating the block with a huge vertical gap.
             .min_w_0()
             .items_baseline()
-            .text_size(body_size(cx))
-            .line_height(body_line_height(cx))
+            .text_size(body_size(cx) * style.scale)
+            .line_height(body_line_height(cx) * style.scale)
             .children(elements);
         style.apply(row)
     }
@@ -1175,19 +1183,26 @@ impl MarkdownDocument {
                 out,
                 text_runs,
             ),
-            Inline::Link { children, .. } => Self::push_inlines(
-                children,
-                InlineStyle {
-                    link: true,
-                    ..style
-                },
-                t,
-                cx,
-                selection,
-                base_offset,
-                out,
-                text_runs,
-            ),
+            Inline::Link { url, children } => {
+                let first = text_runs.len();
+                Self::push_inlines(
+                    children,
+                    InlineStyle {
+                        link: true,
+                        ..style
+                    },
+                    t,
+                    cx,
+                    selection,
+                    base_offset,
+                    out,
+                    text_runs,
+                );
+                let url = SharedString::from(url.clone());
+                for run in text_runs.iter_mut().skip(first) {
+                    run.link = Some(url.clone());
+                }
+            }
         }
     }
 

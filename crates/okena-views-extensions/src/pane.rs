@@ -7,6 +7,7 @@
 //! refresh re-renders without losing any of it.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -17,7 +18,9 @@ use okena_core::extension::{
     ApiExtension, ExtActionDef, ExtActionOutcome, ExtInput, ExtNode, ExtRunState, InputKind,
     MAX_FILE_INPUT_BYTES, encode_file_input, is_image_filename_or_mime, sanitize_open_url,
 };
+use okena_markdown::MarkdownDocument;
 use okena_ui::button::{button, button_primary};
+use okena_ui::menu::{context_menu_panel, menu_item_with_color};
 use okena_ui::modal::{modal_backdrop, modal_content};
 use okena_ui::simple_input::{InputChangedEvent, SimpleInputState};
 use okena_ui::theme::{ThemeColors, theme};
@@ -29,6 +32,9 @@ use okena_workspace::request_broker::RequestBroker;
 use okena_workspace::requests::WorkbenchRequest;
 use okena_workspace::toast::ToastManager;
 
+use crate::detail::{Opened, Shot, find_item, render_panel, title_of};
+use crate::form::{At, collect};
+use crate::layout::{neighbour, offered};
 use crate::render;
 use crate::table::TableState;
 
@@ -37,6 +43,9 @@ pub(crate) struct PendingAction {
     pub action: ExtActionDef,
     pub items: Vec<String>,
     pub fields: Vec<(ExtInput, Field)>,
+    /// Inputs that need no asking: a view form's values, or the column a card
+    /// was dropped in.
+    pub given: Vec<(String, String)>,
     /// The form was filled (or there was none); a destructive action asks here.
     pub confirming: bool,
 }
@@ -69,6 +78,12 @@ pub(crate) struct TreeState {
     pub selected: Option<String>,
 }
 
+/// The actions of a row or card, at the pointer.
+pub(crate) struct ActionMenu {
+    pub target: Opened,
+    pub position: Point<Pixels>,
+}
+
 /// Something the pane asks the app to do that the pane cannot do alone.
 pub enum ExtensionPaneEvent {
     /// Launch an agent session from an action's outcome.
@@ -88,8 +103,33 @@ pub struct ExtensionPane {
     pub(crate) tables: HashMap<String, TableState>,
     pub(crate) filters: HashMap<String, Entity<SimpleInputState>>,
     pub(crate) trees: HashMap<String, TreeState>,
-    /// Sections the user collapsed or opened, by node index.
-    pub(crate) sections: HashMap<u32, bool>,
+    /// Whether sections the user touched are collapsed, by title.
+    pub(crate) sections: HashMap<String, bool>,
+    /// The tab chosen in each tab bar.
+    pub(crate) tabs: HashMap<String, String>,
+    /// What the user typed in the forms that stay open.
+    pub(crate) forms: HashMap<String, Vec<(ExtInput, Field)>>,
+    /// The row or card in the side panel.
+    pub(crate) opened: Option<Opened>,
+    pub(crate) menu: Option<ActionMenu>,
+    /// Cards dropped in another column, by board and card, until the refresh
+    /// that says where they are.
+    pub(crate) moved: HashMap<(String, String), String>,
+    /// Images by path and revision.
+    pub(crate) shots: HashMap<(String, String), Shot>,
+    pub(crate) enlarged: Option<Arc<Image>>,
+    pub(crate) docs: HashMap<u64, Rc<MarkdownDocument>>,
+    /// The table the keys move in: the last one clicked, else the first.
+    pub(crate) active_table: Option<String>,
+    /// The tables drawn, with their rows in the order shown.
+    pub(crate) shown_tables: Vec<(String, Vec<String>)>,
+    /// The cursor moved by key, and its row has to scroll into view.
+    pub(crate) reveal_cursor: bool,
+    pub(crate) focus: FocusHandle,
+    pub(crate) scroll: ScrollHandle,
+    /// Too narrow for the side panel beside the view.
+    narrow: bool,
+    refreshed_at: Option<u64>,
     pub(crate) pending: Option<PendingAction>,
     pub(crate) running: Option<Running>,
     pub(crate) last_result: Option<(bool, String)>,
@@ -120,6 +160,21 @@ impl ExtensionPane {
             filters: HashMap::new(),
             trees: HashMap::new(),
             sections: HashMap::new(),
+            tabs: HashMap::new(),
+            forms: HashMap::new(),
+            opened: None,
+            menu: None,
+            moved: HashMap::new(),
+            shots: HashMap::new(),
+            enlarged: None,
+            docs: HashMap::new(),
+            active_table: None,
+            shown_tables: Vec::new(),
+            reveal_cursor: false,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            narrow: false,
+            refreshed_at: None,
             pending: None,
             running: None,
             last_result: None,
@@ -137,7 +192,7 @@ impl ExtensionPane {
         extensions_entity(cx).and_then(|e| e.read(cx).get(&self.key))
     }
 
-    /// Keeps each table's selection to rows that still exist.
+    /// Keeps selections, forms and the side panel to what still exists.
     fn on_extensions_changed(&mut self, cx: &mut Context<Self>) {
         let Some(ext) = self.extension(cx) else {
             return;
@@ -152,6 +207,121 @@ impl ExtensionPane {
                 state.retain_rows(table);
             }
         }
+        if self.opened.as_ref().is_some_and(|o| find_item(view, o).is_none()) {
+            self.opened = None;
+        }
+        if self.menu.as_ref().is_some_and(|m| find_item(view, &m.target).is_none()) {
+            self.menu = None;
+        }
+        if ext.ext.refreshed_at_ms != self.refreshed_at {
+            self.refreshed_at = ext.ext.refreshed_at_ms;
+            self.moved.clear();
+        }
+        self.sync_forms(view, cx);
+    }
+
+    pub(crate) fn open_menu(&mut self, owner: &str, item: &str, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(ActionMenu {
+            target: Opened {
+                owner: owner.into(),
+                item: item.into(),
+            },
+            position,
+        });
+        cx.notify();
+    }
+
+    /// A card was dropped in another column.
+    pub(crate) fn move_card(&mut self, board: &str, card: &str, column: &str, action: &str, cx: &mut Context<Self>) {
+        self.moved.insert((board.into(), card.into()), column.into());
+        let given = vec![("column".to_string(), column.to_string())];
+        self.start_action_with(action, vec![card.to_string()], given, cx);
+    }
+
+    /// Keys work while the pane itself has the focus, so typing in a field
+    /// stays typing.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            if event.keystroke.key == "escape" {
+                self.cancel_pending(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if !self.focus.is_focused(window) || modifiers.platform || modifiers.control || modifiers.alt {
+            return;
+        }
+        let table = self
+            .active_table
+            .as_ref()
+            .and_then(|id| self.shown_tables.iter().find(|(shown, _)| shown == id))
+            .or(self.shown_tables.first())
+            .cloned();
+        let handled = match (event.keystroke.key.as_str(), table) {
+            ("escape", _) => {
+                // The topmost thing first.
+                let closed = self.enlarged.take().is_some()
+                    || self.menu.take().is_some()
+                    || self.opened.take().is_some();
+                closed
+                    || self.tables.values_mut().any(|state| {
+                        let any = !state.selected.is_empty();
+                        state.selected.clear();
+                        any
+                    })
+            }
+            (key @ ("down" | "j" | "up" | "k"), Some((id, rows))) => {
+                let step = if matches!(key, "down" | "j") { 1 } else { -1 };
+                let state = self.tables.entry(id.clone()).or_default();
+                let next = neighbour(&rows, state.focused.as_deref(), step).cloned();
+                if let Some(row) = next {
+                    state.focused = Some(row.clone());
+                    self.reveal_cursor = true;
+                    if self.opened.is_some() {
+                        self.opened = Some(Opened { owner: id, item: row });
+                    }
+                }
+                true
+            }
+            (key @ ("enter" | "x" | "space"), Some((id, _))) => {
+                let state = self.tables.entry(id.clone()).or_default();
+                match state.focused.clone() {
+                    Some(row) if key == "enter" => {
+                        self.toggle_opened(&id, &row, cx);
+                        true
+                    }
+                    Some(row) if self.selectable(&id, cx) => {
+                        self.tables.entry(id).or_default().toggle_selected(&row);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            ("/", Some((id, _))) => match self.filters.get(&id).cloned() {
+                Some(input) => {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// Whether the rows of the table `id` can be picked for bulk actions.
+    fn selectable(&self, id: &str, cx: &App) -> bool {
+        self.extension(cx).is_some_and(|ext| {
+            ext.ext.view.as_ref().is_some_and(|view| {
+                view.nodes.iter().any(|node| {
+                    matches!(node, ExtNode::Table { table } if table.id == id && !table.bulk_actions.is_empty())
+                })
+            })
+        })
     }
 
     /// The filter box of the table `id`, made on first use.
@@ -179,7 +349,7 @@ impl ExtensionPane {
 
     // ─── Commands to the daemon ─────────────────────────────────────────────
 
-    fn post(
+    pub(crate) fn post(
         &self,
         action: ActionRequest,
         cx: &mut Context<Self>,
@@ -233,6 +403,19 @@ impl ExtensionPane {
     /// The user clicked an action: ask for its inputs and, if it is
     /// destructive, for confirmation, then run it.
     pub(crate) fn start_action(&mut self, action_id: &str, items: Vec<String>, cx: &mut Context<Self>) {
+        self.start_action_with(action_id, items, Vec::new(), cx);
+    }
+
+    /// [`start_action`](Self::start_action) with some inputs already filled
+    /// in; it asks only for the others.
+    pub(crate) fn start_action_with(
+        &mut self,
+        action_id: &str,
+        items: Vec<String>,
+        given: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
         if self.running.is_some() {
             return;
         }
@@ -244,49 +427,25 @@ impl ExtensionPane {
         let fields = action
             .inputs
             .iter()
-            .map(|input| {
-                let field = match input.kind {
-                    InputKind::Toggle => Field::Toggle(input.default.as_deref() == Some("true")),
-                    InputKind::Select => Field::Select(
-                        input
-                            .default
-                            .as_ref()
-                            .and_then(|d| input.options.iter().position(|o| o == d))
-                            .unwrap_or(0),
-                    ),
-                    InputKind::File | InputKind::Image => Field::File(None),
-                    _ => {
-                        let default = input.default.clone().unwrap_or_default();
-                        let placeholder = input.placeholder.clone().unwrap_or_default();
-                        let multiline = input.kind == InputKind::Multiline;
-                        Field::Text(cx.new(|cx| {
-                            let state = SimpleInputState::new(cx)
-                                .placeholder(placeholder)
-                                .default_value(default);
-                            if multiline { state.multiline() } else { state }
-                        }))
-                    }
-                };
-                (input.clone(), field)
-            })
+            .filter(|input| !given.iter().any(|(key, _)| *key == input.key))
+            .map(|input| (input.clone(), Self::make_field(input, cx)))
             .collect::<Vec<_>>();
         if fields.is_empty() && !action.destructive {
-            self.run(action, items, Vec::new(), cx);
+            self.run(action, items, given, cx);
         } else {
             self.pending = Some(PendingAction {
                 confirming: fields.is_empty(),
                 action,
                 items,
                 fields,
+                given,
             });
             cx.notify();
         }
     }
 
-    pub(crate) fn clear_file(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(pending) = self.pending.as_mut()
-            && let Some((_, Field::File(value))) = pending.fields.get_mut(index)
-        {
+    pub(crate) fn clear_file(&mut self, at: &At, cx: &mut Context<Self>) {
+        if let Some((_, Field::File(value))) = self.field_mut(at) {
             *value = None;
             cx.notify();
         }
@@ -294,15 +453,14 @@ impl ExtensionPane {
 
     pub(crate) fn set_file_bytes(
         &mut self,
-        index: usize,
+        at: &At,
         filename: String,
         mime: String,
         bytes: Vec<u8>,
         format: Option<ImageFormat>,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.pending.as_mut() else { return };
-        let Some((input, Field::File(slot))) = pending.fields.get_mut(index) else {
+        let Some((input, Field::File(slot))) = self.field_mut(at) else {
             return;
         };
         if input.kind == InputKind::Image && !is_image_filename_or_mime(&filename, &mime) {
@@ -330,7 +488,7 @@ impl ExtensionPane {
 
     pub(crate) fn set_file_from_path(
         &mut self,
-        index: usize,
+        at: At,
         path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
@@ -357,14 +515,14 @@ impl ExtensionPane {
             })
             .await;
             let _ = this.update(cx, |this, cx| match loaded {
-                Ok(bytes) => this.set_file_bytes(index, filename, mime, bytes, format, cx),
+                Ok(bytes) => this.set_file_bytes(&at, filename, mime, bytes, format, cx),
                 Err(e) => ToastManager::warning(e, cx),
             });
         })
         .detach();
     }
 
-    pub(crate) fn paste_file_from_clipboard(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn paste_file_from_clipboard(&mut self, at: &At, cx: &mut Context<Self>) {
         let Some(clipboard) = cx.read_from_clipboard() else {
             ToastManager::warning("Clipboard is empty", cx);
             return;
@@ -377,7 +535,7 @@ impl ExtensionPane {
             let filename = format!("clipboard.{ext}");
             let mime = image.format.mime_type().to_string();
             self.set_file_bytes(
-                index,
+                at,
                 filename,
                 mime,
                 image.bytes,
@@ -391,19 +549,16 @@ impl ExtensionPane {
             let candidate = trimmed.strip_prefix("file://").unwrap_or(trimmed);
             let path = std::path::PathBuf::from(candidate);
             if path.is_absolute() && path.is_file() {
-                self.set_file_from_path(index, path, cx);
+                self.set_file_from_path(at.clone(), path, cx);
                 return;
             }
         }
         ToastManager::warning("Clipboard has no image or file path", cx);
     }
 
-    pub(crate) fn pick_file(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self
-            .pending
-            .as_ref()
-            .and_then(|p| p.fields.get(index))
-            .map(|(input, _)| format!("Choose {}", input.label));
+    pub(crate) fn pick_file(&mut self, at: &At, window: &mut Window, cx: &mut Context<Self>) {
+        let at = at.clone();
+        let prompt = self.field_mut(&at).map(|(input, _)| format!("Choose {}", input.label));
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -415,7 +570,7 @@ impl ExtensionPane {
                 && let Some(first) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |this, cx| {
-                    this.set_file_from_path(index, first, cx);
+                    this.set_file_from_path(at, first, cx);
                 });
             }
         })
@@ -424,6 +579,8 @@ impl ExtensionPane {
 
     pub(crate) fn cancel_pending(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
+        // A card waiting on the answer goes back to its column.
+        self.moved.clear();
         cx.notify();
     }
 
@@ -431,33 +588,20 @@ impl ExtensionPane {
     /// confirm a destructive action, then run.
     pub(crate) fn submit_pending(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.pending.as_mut() else { return };
-        let mut inputs = Vec::new();
-        for (input, field) in &pending.fields {
-            let value = match field {
-                Field::Text(state) => state.read(cx).value().trim().to_string(),
-                Field::Toggle(on) => on.to_string(),
-                Field::Select(i) => input.options.get(*i).cloned().unwrap_or_default(),
-                Field::File(sel) => sel
-                    .as_ref()
-                    .map(|s| s.encoded.clone())
-                    .unwrap_or_default(),
-            };
-            if input.required && value.is_empty() {
-                ToastManager::warning(format!("{} is required", input.label), cx);
+        let inputs = match collect(&pending.fields, cx) {
+            Ok(inputs) => inputs,
+            Err(problem) => {
+                ToastManager::warning(problem, cx);
                 return;
             }
-            if input.kind == InputKind::Number && !value.is_empty() && value.parse::<f64>().is_err() {
-                ToastManager::warning(format!("{} must be a number", input.label), cx);
-                return;
-            }
-            inputs.push((input.key.clone(), value));
-        }
+        };
         if pending.action.destructive && !pending.confirming {
             pending.confirming = true;
             cx.notify();
             return;
         }
         let Some(pending) = self.pending.take() else { return };
+        let inputs = pending.given.into_iter().chain(inputs).collect();
         self.run(pending.action, pending.items, inputs, cx);
     }
 
@@ -512,6 +656,7 @@ impl ExtensionPane {
                     }
                 }
                 Err(e) => {
+                    this.moved.clear();
                     let message = format!("{} failed: {e}", action.label);
                     ToastManager::error(message.clone(), cx);
                     this.last_result = Some((false, message));
@@ -783,15 +928,23 @@ impl ExtensionPane {
         out
     }
 
+    /// What an action is about to run on, by title: ids mean nothing to people.
+    pub(crate) fn target_of(&self, ext: &ApiExtension, items: &[String]) -> String {
+        match items {
+            [] => String::new(),
+            [id] => {
+                let title = ext.view.as_ref().and_then(|view| title_of(view, id));
+                format!(": {}", title.unwrap_or_else(|| id.clone()))
+            }
+            _ => format!(" on {} rows", items.len()),
+        }
+    }
+
     fn render_pending(&self, ext: &ApiExtension, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.pending.as_ref()?;
         let t = theme(cx);
         let action = &pending.action;
-        let target = match pending.items.len() {
-            0 => String::new(),
-            1 => format!(" on {}", pending.items[0]),
-            n => format!(" on {n} rows"),
-        };
+        let target = self.target_of(ext, &pending.items);
         let mut body = v_flex().gap(px(10.0)).p(px(16.0)).w(px(460.0)).child(
             div()
                 .text_size(ui_text(15.0, cx))
@@ -809,19 +962,25 @@ impl ExtensionPane {
                     .text_color(rgb(if action.destructive { t.error } else { t.text_secondary }))
                     .child(if action.destructive {
                         format!(
-                            "{} marks this action destructive. Run it{target}?",
+                            "{} marks this as something that cannot be undone. Go ahead?",
                             ext.name
                         )
                     } else {
-                        format!("Run it{target}?")
+                        "Go ahead?".to_string()
                     }),
             );
             if pending.items.len() > 1 {
-                body = body.child(banner_text(pending.items.join(", "), &t, cx));
+                body = body.child(banner_text({
+                    let view = ext.view.as_ref();
+                    let titles = pending.items.iter().map(|id| {
+                        view.and_then(|view| title_of(view, id)).unwrap_or_else(|| id.clone())
+                    });
+                    titles.collect::<Vec<_>>().join(", ")
+                }, &t, cx));
             }
         } else {
             for (index, (input, field)) in pending.fields.iter().enumerate() {
-                body = body.child(render::form_field(index, input, field, &t, cx));
+                body = body.child(render::form_field(&At::Pending(index), input, field, &t, cx));
             }
         }
         let confirm_label = if pending.confirming && action.destructive {
@@ -845,6 +1004,7 @@ impl ExtensionPane {
                 )
                 .child(confirm.on_click(cx.listener(|this, _, _, cx| this.submit_pending(cx)))),
         );
+        // Over the view and its panel, whichever was drawn last.
         Some(
             modal_backdrop("ext-pending-backdrop", &t)
                 .items_start()
@@ -857,7 +1017,105 @@ impl ExtensionPane {
                 .into_any_element(),
         )
     }
+
+    fn render_menu(&self, ext: &ClientExtension, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let item = find_item(ext.ext.view.as_ref()?, &menu.target)?;
+        let t = theme(cx);
+        let actions = offered(item.all_actions, item.own_actions, |id| ext.ext.action(id));
+        if actions.is_empty() {
+            return None;
+        }
+        let entries: Vec<_> = actions
+            .into_iter()
+            .map(|action| {
+                let (id, row) = (action.id.clone(), menu.target.item.clone());
+                let (text, icon) = if action.destructive {
+                    (t.error, t.error)
+                } else {
+                    (t.text_primary, t.text_muted)
+                };
+                menu_item_with_color(
+                    SharedString::from(format!("ext-menu-{id}")),
+                    render::action_icon(action).unwrap_or("icons/chevron-right.svg"),
+                    action.label.clone(),
+                    text,
+                    icon,
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.start_action(&id, vec![row.clone()], cx)
+                }))
+            })
+            .collect();
+        let close = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+            this.menu = None;
+            cx.notify();
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(close))
+                .on_mouse_down(MouseButton::Right, cx.listener(close))
+                .child(
+                    deferred(
+                        anchored()
+                            .position(menu.position)
+                            .snap_to_window()
+                            .child(context_menu_panel("ext-menu", &t).min_w(px(190.0)).children(entries)),
+                    )
+                    .with_priority(1),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_enlarged(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let image = self.enlarged.clone()?;
+        let t = theme(cx);
+        Some(
+            modal_backdrop("ext-enlarged-backdrop", &t)
+                .p(px(24.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.enlarged = None;
+                        cx.notify();
+                    }),
+                )
+                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                .into_any_element(),
+        )
+    }
+
+    /// Notes whether the pane has room for the side panel beside the view.
+    fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (entity, was) = (cx.entity().downgrade(), self.narrow);
+        canvas(
+            move |bounds, window, _| {
+                let narrow = bounds.size.width < px(PANEL_BESIDE);
+                if narrow != was {
+                    window.on_next_frame(move |_, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.narrow = narrow;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
 }
+
+/// The side panel's width, and the least the pane needs to show it beside
+/// the view instead of over it.
+const PANEL_WIDTH: f32 = 420.0;
+const PANEL_BESIDE: f32 = 820.0;
 
 fn banner(id: &'static str, accent: u32, t: &ThemeColors) -> Div {
     let _ = id;
@@ -905,10 +1163,15 @@ impl Render for ExtensionPane {
         let header = self.render_header(&ext, cx);
         let banners = self.render_banners(&ext.ext, cx);
         let pending = self.render_pending(&ext.ext, cx);
+        let menu = self.render_menu(&ext, cx);
+        let enlarged = self.render_enlarged(cx);
+        self.shown_tables.clear();
+        let mut panel = None;
         let body = match &ext.ext.view {
             Some(view) if !matches!(ext.ext.state, ExtRunState::Disabled) => {
                 let view = view.clone();
                 let badges = (self.agent_badges)(&ext, cx);
+                panel = render_panel(self, &ext, &view, cx);
                 render::node(self, &ext, &view, view.root, &badges, &mut HashSet::new(), cx)
             }
             _ if matches!(ext.ext.state, ExtRunState::Starting) => {
@@ -920,15 +1183,37 @@ impl Render for ExtensionPane {
             .relative()
             .size_full()
             .bg(rgb(t.bg_primary))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .child(header)
             .child(
-                div()
-                    .id("ext-body")
+                h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(v_flex().children(banners).child(div().p(px(16.0)).child(body))),
+                    .items_start()
+                    .child(self.measure(cx))
+                    .child(
+                        div()
+                            .id("ext-body")
+                            .track_scroll(&self.scroll)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .child(v_flex().children(banners).child(div().p(px(16.0)).child(body))),
+                    )
+                    .children(panel.map(|panel| {
+                        let frame = div().h_full().occlude().border_color(rgb(t.border));
+                        if self.narrow {
+                            frame.absolute().inset_0().child(panel)
+                        } else {
+                            frame.w(px(PANEL_WIDTH)).flex_shrink_0().border_l_1().child(panel)
+                        }
+                    })),
             )
+            .children(menu)
+            .children(enlarged)
             .children(pending)
             .into_any_element()
     }
@@ -975,7 +1260,7 @@ fn mime_from_path(path: &std::path::Path) -> &'static str {
     }
 }
 
-fn image_format_from_name(filename: &str, mime: &str) -> Option<ImageFormat> {
+pub(crate) fn image_format_from_name(filename: &str, mime: &str) -> Option<ImageFormat> {
     match mime.trim().to_ascii_lowercase().as_str() {
         "image/png" => return Some(ImageFormat::Png),
         "image/jpeg" | "image/jpg" => return Some(ImageFormat::Jpeg),

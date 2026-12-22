@@ -17,6 +17,8 @@ pub const DOC_MAX_WIDTH: Pixels = px(860.0);
 /// Body size and leading, before the `ui_font_size` scale is applied.
 const BODY_PT: f32 = 14.0;
 const BODY_LEADING: f32 = 1.65;
+/// Brings the body size down to that of the interface around it.
+pub(crate) const COMPACT_SCALE: f32 = 12.0 / BODY_PT;
 /// Monospace reads a little larger than proportional text at the same nominal
 /// size, so inline code sits just below the body size.
 const INLINE_CODE_PT: f32 = 12.5;

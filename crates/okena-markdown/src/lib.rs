@@ -28,6 +28,7 @@ pub struct MarkdownTextRun {
     layout: TextLayout,
     text: SharedString,
     start_offset: usize,
+    link: Option<SharedString>,
 }
 
 impl MarkdownTextRun {
@@ -40,7 +41,14 @@ impl MarkdownTextRun {
             layout,
             text: text.into(),
             start_offset,
+            link: None,
         }
+    }
+
+    /// Where this run leads, when it is part of a link. Clicking is up to the
+    /// caller, which also decides what a drag over it selects.
+    pub fn link(&self) -> Option<&str> {
+        self.link.as_deref()
     }
 
     /// Map a window position to a document character offset.
@@ -107,9 +115,17 @@ pub struct MarkdownDocument {
     node_offsets: Vec<usize>,
     /// Flat text representation of all visible content
     pub plain_text: String,
+    /// Drawn at the size of the interface around it, not of a document.
+    compact: bool,
 }
 
 impl MarkdownDocument {
+    /// Draws it at interface size, for a value in a panel or a table.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
     /// The source of the top-level code block at `idx`, for copying it.
     pub fn code_block_source(&self, idx: usize) -> Option<&str> {
         match self.nodes.get(idx)? {

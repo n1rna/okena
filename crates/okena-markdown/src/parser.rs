@@ -312,7 +312,7 @@ impl MarkdownDocument {
                     let url = link_urls.pop().unwrap_or_default();
                     if let Some(last) = inline_stack.last_mut() {
                         last.push(Inline::Link {
-                            _url: url,
+                            url,
                             children,
                         });
                     }
@@ -362,6 +362,7 @@ impl MarkdownDocument {
             nodes,
             node_offsets,
             plain_text,
+            compact: false,
         }
     }
 

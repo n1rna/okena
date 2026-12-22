@@ -5,10 +5,12 @@
 //! children. okena handles grouping, sorting, filtering and selection of
 //! tables itself; the extension only supplies the rows.
 
-use crate::wit::okena::extension::ui_v1 as w;
+use crate::wit::okena::extension::ui_v2 as w;
 
 pub use crate::wit::okena::extension::types::Tone;
-pub use w::{ColumnKind, Status, TextStyle};
+pub use w::{ColumnKind, FieldFormat, Status, TextStyle};
+
+use crate::Input;
 
 /// A node's place in its [`View`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,11 +63,56 @@ impl View {
         self.add(Node(w::Node::Section(section)))
     }
 
+    /// A collapsible section that starts closed.
+    pub fn collapsed_section(
+        &mut self,
+        title: impl Into<String>,
+        children: impl IntoIterator<Item = NodeId>,
+    ) -> NodeId {
+        let section = w::Section {
+            title: title.into(),
+            children: ids(children),
+            collapsible: true,
+            collapsed: true,
+        };
+        self.add(Node(w::Node::Section(section)))
+    }
+
+    /// One child at a time, switched by okena without a refresh. `id` must
+    /// stay the same across refreshes.
+    pub fn tabs(&mut self, id: impl Into<String>, tabs: impl IntoIterator<Item = Tab>) -> NodeId {
+        let tabs = w::Tabs {
+            id: id.into(),
+            items: tabs.into_iter().map(|t| t.0).collect(),
+        };
+        self.add(Node(w::Node::Tabs(tabs)))
+    }
+
     pub fn finish(self, root: NodeId) -> FinishedView {
         FinishedView(w::View {
             nodes: self.nodes,
             root: root.0,
         })
+    }
+}
+
+/// A tab of [`View::tabs`].
+pub struct Tab(w::Tab);
+
+impl Tab {
+    pub fn new(id: impl Into<String>, label: impl Into<String>, child: NodeId) -> Self {
+        Self(w::Tab {
+            id: id.into(),
+            label: label.into(),
+            count: None,
+            child: child.0,
+        })
+    }
+
+    /// Shown after the label.
+    pub fn count(mut self, count: impl ToString) -> Self {
+        self.0.count = Some(count.to_string());
+        self
     }
 }
 
@@ -135,6 +182,24 @@ pub fn error(text: impl Into<String>) -> Node {
     Node(w::Node::Error(text.into()))
 }
 
+/// Markdown, with links the user can open.
+pub fn markdown(text: impl Into<String>) -> Node {
+    Node(w::Node::Markdown(text.into()))
+}
+
+/// An image file under a path the user approved.
+pub fn image(path: impl Into<String>, caption: Option<&str>) -> Node {
+    Node(w::Node::Image(w::Image {
+        path: path.into(),
+        caption: caption.map(Into::into),
+    }))
+}
+
+/// Labelled bars.
+pub fn progress(bars: impl IntoIterator<Item = Progress>) -> Node {
+    Node(w::Node::Progress(bars.into_iter().map(|p| p.0).collect()))
+}
+
 /// Buttons for view-level actions, by action id.
 pub fn actions<S: Into<String>>(ids: impl IntoIterator<Item = S>) -> Node {
     Node(w::Node::Actions(ids.into_iter().map(Into::into).collect()))
@@ -162,7 +227,82 @@ impl Field {
             label: label.into(),
             value: value.into(),
             tone: None,
+            format: FieldFormat::Auto,
         })
+    }
+
+    /// Drawn as Markdown.
+    pub fn markdown(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::new(label, value).format(FieldFormat::Markdown)
+    }
+
+    /// The image at `path`, which must be under a path the user approved.
+    pub fn image(label: impl Into<String>, path: impl Into<String>) -> Self {
+        Self::new(label, path).format(FieldFormat::Image)
+    }
+
+    /// okena decides between plain text and Markdown unless this says.
+    pub fn format(mut self, format: FieldFormat) -> Self {
+        self.0.format = format;
+        self
+    }
+
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.0.tone = Some(tone);
+        self
+    }
+}
+
+/// Inputs that stay open in the view, with buttons for the actions that take
+/// them. An action gets the form's values in [`crate::ActionRequest::inputs`].
+pub struct Form(w::Form);
+
+impl Form {
+    /// `id` must stay the same across refreshes: what the user typed is kept
+    /// by it.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(w::Form {
+            id: id.into(),
+            inputs: Vec::new(),
+            submit: Vec::new(),
+        })
+    }
+
+    /// Prefill it with [`Input::default_value`]. `file` and `image` inputs
+    /// belong on the action instead.
+    pub fn input(mut self, input: Input) -> Self {
+        self.0.inputs.push(input.into_wit());
+        self
+    }
+
+    /// The actions offered under the inputs, by id.
+    pub fn submit<S: Into<String>>(mut self, ids: impl IntoIterator<Item = S>) -> Self {
+        self.0.submit = ids.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn build(self) -> Node {
+        Node(w::Node::Form(self.0))
+    }
+}
+
+pub struct Progress(w::Progress);
+
+impl Progress {
+    /// `value` from 0 to 1.
+    pub fn new(label: impl Into<String>, value: f64) -> Self {
+        Self(w::Progress {
+            label: label.into(),
+            value,
+            hint: None,
+            tone: None,
+        })
+    }
+
+    /// Shown after the bar.
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.0.hint = Some(hint.into());
+        self
     }
 
     pub fn tone(mut self, tone: Tone) -> Self {
@@ -180,7 +320,14 @@ impl Stat {
             value: value.into(),
             hint: None,
             tone: None,
+            trend: Vec::new(),
         })
+    }
+
+    /// Recent values, oldest first, as a small graph beside the value.
+    pub fn trend(mut self, values: impl IntoIterator<Item = f64>) -> Self {
+        self.0.trend = values.into_iter().collect();
+        self
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -223,6 +370,16 @@ impl Column {
 
     pub fn date(key: impl Into<String>, label: impl Into<String>) -> Self {
         Self::new(key, label, ColumnKind::Date)
+    }
+
+    /// Bars: give the cells a [`Cell::number`] from 0 to 1.
+    pub fn progress(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(key, label, ColumnKind::Progress)
+    }
+
+    /// People or companies, with a coloured initial.
+    pub fn avatar(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(key, label, ColumnKind::Avatar)
     }
 
     /// Offered in the table's group-by menu.
@@ -279,6 +436,8 @@ impl Row {
             id: id.into(),
             cells: Vec::new(),
             detail: Vec::new(),
+            form: None,
+            actions: None,
         })
     }
 
@@ -287,9 +446,21 @@ impl Row {
         self
     }
 
-    /// Shown in a detail pane while the row is selected.
+    /// Shown in the side panel while the row is selected.
     pub fn detail(mut self, field: Field) -> Self {
         self.0.detail.push(field.0);
+        self
+    }
+
+    /// Shown in the side panel, above the detail.
+    pub fn form(mut self, form: Form) -> Self {
+        self.0.form = Some(form.0);
+        self
+    }
+
+    /// Which of the table's row actions this row offers, instead of all.
+    pub fn actions<S: Into<String>>(mut self, ids: impl IntoIterator<Item = S>) -> Self {
+        self.0.actions = Some(ids.into_iter().map(Into::into).collect());
         self
     }
 }
@@ -362,6 +533,114 @@ impl Table {
 
     pub fn build(self) -> Node {
         Node(w::Node::Table(self.0))
+    }
+}
+
+// ─── Boards ─────────────────────────────────────────────────────────────────
+
+/// A card on a [`Board`].
+pub struct Card(w::Card);
+
+impl Card {
+    /// `id` must stay the same across refreshes; `column` is a column's id.
+    pub fn new(id: impl Into<String>, column: impl Into<String>, title: impl Into<String>) -> Self {
+        Self(w::Card {
+            id: id.into(),
+            column: column.into(),
+            title: title.into(),
+            subtitle: None,
+            badges: Vec::new(),
+            detail: Vec::new(),
+            form: None,
+            actions: None,
+        })
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.0.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn badge(mut self, label: impl Into<String>, tone: Tone) -> Self {
+        self.0.badges.push(w::Badge {
+            label: label.into(),
+            tone,
+        });
+        self
+    }
+
+    /// Shown in the side panel while the card is selected.
+    pub fn detail(mut self, field: Field) -> Self {
+        self.0.detail.push(field.0);
+        self
+    }
+
+    /// Shown in the side panel, above the detail.
+    pub fn form(mut self, form: Form) -> Self {
+        self.0.form = Some(form.0);
+        self
+    }
+
+    /// Which of the board's card actions this card offers, instead of all.
+    pub fn actions<S: Into<String>>(mut self, ids: impl IntoIterator<Item = S>) -> Self {
+        self.0.actions = Some(ids.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+/// Cards in columns.
+pub struct Board(w::Board);
+
+impl Board {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(w::Board {
+            id: id.into(),
+            columns: Vec::new(),
+            cards: Vec::new(),
+            card_actions: Vec::new(),
+            move_action: None,
+            empty_text: None,
+        })
+    }
+
+    pub fn column(mut self, id: impl Into<String>, label: impl Into<String>, tone: Option<Tone>) -> Self {
+        self.0.columns.push(w::BoardColumn {
+            id: id.into(),
+            label: label.into(),
+            tone,
+        });
+        self
+    }
+
+    pub fn card(mut self, card: Card) -> Self {
+        self.0.cards.push(card.0);
+        self
+    }
+
+    pub fn cards(mut self, cards: impl IntoIterator<Item = Card>) -> Self {
+        self.0.cards.extend(cards.into_iter().map(|c| c.0));
+        self
+    }
+
+    pub fn card_actions<S: Into<String>>(mut self, ids: impl IntoIterator<Item = S>) -> Self {
+        self.0.card_actions = ids.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Lets the user drag cards between columns: this action runs on the
+    /// card, with the new column's id as its `column` input.
+    pub fn move_action(mut self, id: impl Into<String>) -> Self {
+        self.0.move_action = Some(id.into());
+        self
+    }
+
+    pub fn empty_text(mut self, text: impl Into<String>) -> Self {
+        self.0.empty_text = Some(text.into());
+        self
+    }
+
+    pub fn build(self) -> Node {
+        Node(w::Node::Board(self.0))
     }
 }
 

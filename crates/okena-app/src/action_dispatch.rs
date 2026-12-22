@@ -2207,6 +2207,7 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::ExtensionRecheck { .. }
         | ActionRequest::ExtensionRunAction { .. }
         | ActionRequest::ExtensionQuery { .. }
+        | ActionRequest::ExtensionImage { .. }
         | ActionRequest::ExtensionAgentCall { .. }
         | ActionRequest::ExtensionAgentTools { .. }
         | ActionRequest::ExtensionConfirm { .. }

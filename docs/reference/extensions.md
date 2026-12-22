@@ -14,7 +14,7 @@ Why this shape: [ADR-0012](../decisions/0012-wasm-extensions.md).
 
 | Piece | Where |
 |---|---|
-| WIT interface (`okena:extension@0.2.0`; `0.1.0` kept for compatibility) | `crates/okena-extension-api/wit/extension.wit` |
+| WIT interface (`okena:extension@0.3.0`; `0.1.0` and `0.2.0` kept for compatibility) | `crates/okena-extension-api/wit/extension.wit` |
 | Rust SDK | `crates/okena-extension-api` |
 | Host: manifest, permissions, dependency check, wasmtime, install | `crates/okena-extension-host` |
 | Daemon wiring (`Extension*` actions, snapshot, update checks) | `crates/okena-daemon-core/src/extensions.rs` |
@@ -54,7 +54,7 @@ id = "cli-table"            # 1-64 of a-z 0-9 -, unique on the machine
 name = "CLI table"
 version = "0.1.0"           # semver
 description = "…"
-api = "0.2"                 # the WIT interface version it was built against ("0.1" or "0.2")
+api = "0.3"                 # the WIT interface version it was built against ("0.1", "0.2" or "0.3")
 refresh_interval_secs = 30  # 0: only on demand; below 5 is raised to 5
 
 [view]                      # present when it has a view of its own
@@ -165,13 +165,17 @@ itself or a later one, so a view cannot loop.
 | Text: body, heading, muted, code, toned | `ui::text`, `heading`, `muted`, `code`, `toned` |
 | Badge(s) | `ui::badge`, `ui::badges` |
 | Table | `ui::Table::new(id).column(…).rows(…).group_by(…).sort_by(…).row_actions([…]).bulk_actions([…])` |
-| Detail pane (key-value) | `ui::detail(title, fields)`; rows and tree items carry their own `.detail(Field)` |
+| Board | `ui::Board::new(id).column(id, label, tone).card(ui::Card::new(id, column, title)…).card_actions([…]).move_action(id)` |
+| Detail pane (key-value) | `ui::detail(title, fields)`; rows, cards and tree items carry their own `.detail(Field)` |
+| Form that stays open | `ui::Form::new(id).input(…).submit([…]).build()`; rows and cards carry their own `.form(Form)` |
+| Markdown, image | `ui::markdown(text)`, `ui::image(path, caption)`; in a field, `Field::markdown`, `Field::image` |
+| Progress bars | `ui::progress([ui::Progress::new(label, share).hint(…)])`, `share` from 0 to 1 |
 | Collapsible tree | `ui::Tree::new(id)`, `tree.add(parent, TreeItem)`, `.with_detail_pane()` |
 | Bar / line chart | `ui::Chart::new().series(label, points).bar()` / `.line()` |
-| Stat tiles | `ui::stats([ui::Stat::new(label, value).tone(…).hint(…)])` |
+| Stat tiles | `ui::stats([ui::Stat::new(label, value).tone(…).hint(…).trend([…])])` |
 | Action buttons | `ui::actions(["reset"])` |
 | Loading, empty, error | `ui::loading`, `ui::empty`, `ui::error` |
-| Layout | `view.stack(…)`, `view.columns(…)`, `view.section(title, …, collapsible)` |
+| Layout | `view.stack(…)`, `view.columns(…)`, `view.section(title, …, collapsible)`, `view.collapsed_section(…)`, `view.tabs(id, [ui::Tab::new(id, label, child).count(…)])` |
 
 Tables: okena groups (by any `groupable` column), sorts (click a header:
 ascending, descending, off; numbers sort by the cell's number), filters (every
@@ -180,11 +184,45 @@ so none of it needs a refresh. A row's `id` must be stable: selection, actions
 and agent badges are keyed by it. okena draws the first 500 rows of a
 table; the host keeps at most 5 000 rows and 2 000 nodes.
 
+Columns with short values take the width they need and long text shares the
+rest; the column rows are grouped by moves to the group headers. Besides text,
+numbers, dates and badges a column can be `Column::progress` (a cell's number
+from 0 to 1 as a bar) or `Column::avatar` (a coloured initial before a name).
+
+Clicking a row or card opens it in a panel beside the view: its actions, its
+form, then its fields. A row shows its first two actions while the pointer is on
+it and the rest under "⋯" and on right-click; `Row::actions([…])` narrows the
+table's list for that row. Bulk actions appear once rows are selected.
+
+| Key | Does |
+|---|---|
+| ↑ ↓ or j k | moves between rows; an open panel follows |
+| Enter | opens or closes the row's panel |
+| x or Space | selects the row |
+| / | goes to the filter |
+| Esc | closes what is open, then clears the selection |
+
+**Boards.** Dropping a card in another column runs the `move_action` with that
+column's id as its `column` input. The card moves at once and stays there until
+the next refresh says where it is; it goes back when the action fails or is
+declined.
+
+**Forms.** `submit` lists the actions that get the form's values as inputs. An
+action that declares more inputs than the form has asks for the others. What the
+user typed survives a refresh; untouched fields take the new defaults.
+
+**Text and images.** URLs in text and fields open in the browser. A field's
+value is plain text unless it looks like markdown; `Field::format` says which
+(`Plain`, `Markdown`, `Code`, `Image`). An image is a path on the daemon's
+machine, under an approved path or the extension's uploads, of at most 12 MB;
+clients fetch it when they draw it and again when the file changes.
+
 The status bar widget is `Refresh::status(label, tone)`, with an optional
 tooltip; clicking it opens the view.
 
-**Versions.** Components are `interface ui-v1`. New components come in a new
-interface and world version; an extension built against `0.1` keeps working.
+**Versions.** Components are `interface ui-v2` since `0.3`. New components come in
+a new interface and world version; an extension built against `0.1` or `0.2` keeps
+working and gets the table, panel and keys above without a rebuild.
 A component a client cannot draw shows as "needs a newer okena".
 
 ## Actions
@@ -195,7 +233,13 @@ Action::new("delete", "Delete")
     .destructive()                          // okena asks the user first, whoever asks
     .input(Input::text("reason", "Reason").required())   // a small form first
     .agent_callable()                       // agents it started may run it
+    .primary()                              // the main thing to do: drawn filled, comes first
+    .icon("trash")
 ```
+
+Icons: `agent`, `bell`, `bookmark`, `check`, `clock`, `close`, `copy`, `edit`,
+`eye`, `file`, `git-branch`, `history`, `info`, `lightbulb`, `link`, `pin`,
+`play`, `plus`, `refresh`, `search`, `send`, `sparkles`, `terminal`, `trash`.
 
 Form inputs (`Input::text`, `multiline`, `number`, `toggle`, `select`, `file`,
 `image`) are collected before the action runs. `file` and `image` draw a drop
@@ -340,5 +384,5 @@ and queries, refresh state and error, refusals, pending confirmations, and an
 available update. Actions: `ExtensionPreview`, `ExtensionInstall`,
 `ExtensionPreviewUpdate`, `ExtensionUpdate`, `ExtensionCheckUpdates`,
 `ExtensionReload`, `ExtensionRemove`, `ExtensionRefresh`, `ExtensionRecheck`,
-`ExtensionRunAction`, `ExtensionQuery`, `ExtensionAgentTools`,
+`ExtensionRunAction`, `ExtensionQuery`, `ExtensionImage`, `ExtensionAgentTools`,
 `ExtensionAgentCall`, `ExtensionConfirm`. All run off the daemon's command queue.

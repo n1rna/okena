@@ -230,6 +230,8 @@ mod tests {
                 ExtCell { text: status.into(), ..Default::default() },
             ],
             detail: vec![],
+            form: None,
+            actions: None,
         }
     }
 

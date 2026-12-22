@@ -14,6 +14,7 @@ pub mod convert;
 pub mod deps;
 pub mod exec;
 pub mod host;
+pub mod images;
 pub mod install;
 pub mod kv;
 pub mod manifest;
@@ -32,6 +33,13 @@ mod bindings {
 mod bindings_v0_1 {
     wasmtime::component::bindgen!({
         path: "wit/v0_1",
+        world: "extension",
+    });
+}
+
+mod bindings_v0_2 {
+    wasmtime::component::bindgen!({
+        path: "wit/v0_2",
         world: "extension",
     });
 }

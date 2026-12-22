@@ -7864,6 +7864,7 @@ dependencies = [
  "log",
  "lyon",
  "okena-core",
+ "okena-markdown",
  "okena-transport",
  "okena-ui",
  "okena-workspace",

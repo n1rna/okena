@@ -17,8 +17,10 @@ use okena_core::extension::{
 };
 use parking_lot::Mutex;
 
+use crate::convert;
 use crate::deps;
 use crate::exec::SearchPath;
+use crate::images;
 use crate::install::{self, Prepared};
 use crate::manifest::Manifest;
 use crate::permissions::Guard;
@@ -421,6 +423,25 @@ impl ExtensionHost {
         answer
             .recv_timeout(CALL_TIMEOUT)
             .map_err(|_| format!("query `{query}` did not finish in time"))?
+    }
+
+    /// An image the extension's current view shows, as a `data:` URI. Reads
+    /// it here rather than on the worker, so a slow refresh does not hold it up.
+    pub fn image(&self, id: &str, path: &str) -> Result<String, String> {
+        let config = self.settings.lock().configs.get(id).cloned().unwrap_or_default();
+        let approved = {
+            let entries = self.entries.lock();
+            let entry = entries
+                .get(id)
+                .ok_or_else(|| format!("extension `{id}` is not installed"))?;
+            if !entry.run.view.as_ref().is_some_and(|v| convert::shows_image(v, path)) {
+                return Err(format!("`{path}` is not an image {id} shows"));
+            }
+            entry.record.approved.clone()
+        };
+        let guard = Guard::new(approved, self.config.search_path.clone())
+            .with_uploads_dir(self.config.dirs.uploads(id));
+        images::read(&guard, path, &config)
     }
 
     // ─── Install, update, remove ────────────────────────────────────────────

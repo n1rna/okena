@@ -1,4 +1,4 @@
-package okena:extension@0.2.0;
+package okena:extension@0.3.0;
 
 /// Types shared by the host functions and the extension's exports.
 interface types {
@@ -30,6 +30,20 @@ interface types {
         name: string,
         is-dir: bool,
         size: u64,
+    }
+
+    enum input-kind { text, multiline, number, toggle, select, file, image }
+
+    /// A field of an action's form, of a query, or of a form in the view.
+    record input {
+        key: string,
+        label: string,
+        kind: input-kind,
+        required: bool,
+        default: option<string>,
+        placeholder: option<string>,
+        /// The choices of a `select`.
+        options: list<string>,
     }
 
     /// An okena project, for choosing which projects an agent works in.
@@ -65,13 +79,13 @@ interface host {
     projects: func() -> list<project>;
 }
 
-/// Version 1 of the components okena draws. WIT types cannot be recursive,
+/// Version 2 of the components okena draws. WIT types cannot be recursive,
 /// so a view is a flat list of nodes that refer to their children by index.
 ///
-/// New components come in a new interface (`ui-v2`) and a new world version;
+/// New components come in a new interface (`ui-v3`) and a new world version;
 /// an extension built against this one keeps working unchanged.
-interface ui-v1 {
-    use types.{tone};
+interface ui-v2 {
+    use types.{tone, input};
 
     enum text-style { body, heading, muted, code }
 
@@ -86,7 +100,16 @@ interface ui-v1 {
         tone: tone,
     }
 
-    enum column-kind { text, number, badge, date }
+    enum column-kind {
+        text,
+        number,
+        badge,
+        date,
+        /// `number` from 0 to 1, drawn as a bar with the cell's text beside it.
+        progress,
+        /// A person or company: a coloured initial before the text.
+        avatar,
+    }
 
     record column {
         key: string,
@@ -106,10 +129,32 @@ interface ui-v1 {
         tone: option<tone>,
     }
 
+    enum field-format {
+        /// Text as it is, unless it is clearly Markdown.
+        auto,
+        plain,
+        markdown,
+        code,
+        /// `value` is the path of an image the extension may read.
+        image,
+    }
+
     record field {
         label: string,
         value: string,
         tone: option<tone>,
+        format: field-format,
+    }
+
+    /// Inputs that stay open in the view, with a button for each action in
+    /// `submit`. An action gets the form's values along with its own inputs;
+    /// it only asks for those the form does not have. `file` and `image`
+    /// inputs are not drawn here.
+    record form {
+        /// Stable across refreshes: what the user typed is kept by it.
+        id: string,
+        inputs: list<input>,
+        submit: list<string>,
     }
 
     record row {
@@ -117,8 +162,12 @@ interface ui-v1 {
         id: string,
         /// One per column, in column order.
         cells: list<cell>,
-        /// Shown in a detail pane when the row is selected.
+        /// Shown in the side panel when the row is selected.
         detail: list<field>,
+        /// Shown in the side panel, above the detail.
+        form: option<form>,
+        /// Which of the table's `row-actions` this row offers; all when absent.
+        actions: option<list<string>>,
     }
 
     record sort {
@@ -188,6 +237,69 @@ interface ui-v1 {
         value: string,
         hint: option<string>,
         tone: option<tone>,
+        /// Recent values, oldest first, drawn as a small graph.
+        trend: list<f64>,
+    }
+
+    record image {
+        /// A path the extension may read, on the daemon's machine.
+        path: string,
+        caption: option<string>,
+    }
+
+    record progress {
+        label: string,
+        /// 0 to 1.
+        value: f64,
+        /// Shown after the bar.
+        hint: option<string>,
+        tone: option<tone>,
+    }
+
+    record tab {
+        id: string,
+        label: string,
+        /// A short count after the label.
+        count: option<string>,
+        /// Index into the view's `nodes`.
+        child: u32,
+    }
+
+    /// One child at a time; okena switches without a refresh.
+    record tabs {
+        id: string,
+        items: list<tab>,
+    }
+
+    record board-column {
+        id: string,
+        label: string,
+        tone: option<tone>,
+    }
+
+    record card {
+        /// Stable across refreshes, as a row's.
+        id: string,
+        /// The id of its column.
+        column: string,
+        title: string,
+        subtitle: option<string>,
+        badges: list<badge>,
+        detail: list<field>,
+        form: option<form>,
+        /// Which of the board's `card-actions` it offers; all when absent.
+        actions: option<list<string>>,
+    }
+
+    record board {
+        id: string,
+        columns: list<board-column>,
+        cards: list<card>,
+        card-actions: list<string>,
+        /// Run when a card is dragged to another column, on that card, with
+        /// the column's id as its `column` input. Cards stay put without it.
+        move-action: option<string>,
+        empty-text: option<string>,
     }
 
     record section {
@@ -218,6 +330,12 @@ interface ui-v1 {
         /// Children side by side (indices into `nodes`).
         columns(list<u32>),
         section(section),
+        markdown(string),
+        image(image),
+        progress(list<progress>),
+        tabs(tabs),
+        board(board),
+        form(form),
     }
 
     record view {
@@ -234,21 +352,8 @@ interface ui-v1 {
 
 /// What the extension offers okena.
 interface guest {
-    use types.{tone};
-    use ui-v1.{view, status};
-
-    enum input-kind { text, multiline, number, toggle, select, file, image }
-
-    record input {
-        key: string,
-        label: string,
-        kind: input-kind,
-        required: bool,
-        default: option<string>,
-        placeholder: option<string>,
-        /// The choices of a `select`.
-        options: list<string>,
-    }
+    use types.{tone, input};
+    use ui-v2.{view, status};
 
     enum agent-mode {
         /// okena's agent launcher opens filled in; the user starts it.
@@ -270,6 +375,11 @@ interface guest {
         agent: option<agent-mode>,
         /// Offered to agents this extension started, through okena's MCP.
         agent-callable: bool,
+        /// The one to reach for: drawn as the main button.
+        primary: bool,
+        /// One of okena's icons, by name: `send`, `check`, `clock`, `edit`…
+        /// An unknown name draws none.
+        icon: option<string>,
     }
 
     record query-def {

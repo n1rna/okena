@@ -13,6 +13,38 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// One of each component the 0.3 interface added.
+fn showcase(view: &mut ui::View, dir: &str) -> ui::NodeId {
+    let form = |id: &str| {
+        ui::Form::new(id)
+            .input(Input::multiline("body", "Body").default_value("Hello"))
+            .submit(["launch"])
+    };
+    let board = view.add(
+        ui::Board::new("board")
+            .column("todo", "To do", None)
+            .column("done", "Done", Some(okena::Tone::Success))
+            .card(
+                ui::Card::new("c1", "todo", "Card")
+                    .badge("new", okena::Tone::Info)
+                    .detail(ui::Field::image("Shot", format!("{dir}/shot.png")))
+                    .form(form("draft")),
+            )
+            .card_actions(["launch"])
+            .move_action("launch")
+            .build(),
+    );
+    let rest = [
+        view.add(ui::markdown("**bold**")),
+        view.add(ui::image("/etc/hosts.png", Some("Refused"))),
+        view.add(ui::progress([ui::Progress::new("Hit rate", 0.4).hint("4 of 10")])),
+        view.add(ui::stats([ui::Stat::new("Sent", "4").trend([1.0, 4.0])])),
+        view.add(form("inline").build()),
+    ];
+    let more = view.collapsed_section("More", rest);
+    view.tabs("tabs", [ui::Tab::new("board", "Board", board).count(1), ui::Tab::new("more", "More", more)])
+}
+
 impl Extension for Probe {
     fn new() -> Self {
         Probe { refreshes: 0 }
@@ -44,7 +76,11 @@ impl Extension for Probe {
         );
         let count = view.add(ui::text(format!("refresh {}", self.refreshes)));
         let actions = view.add(ui::actions(["undeclared"]));
-        let root = view.stack([table, count, actions]);
+        let mut root = vec![table, count, actions];
+        if let Some(dir) = host::config_json().get("dir").and_then(Value::as_str) {
+            root.push(showcase(&mut view, dir));
+        }
+        let root = view.stack(root);
         Ok(Refresh::new(view.finish(root)).status(format!("{} rows", 1), None))
     }
 

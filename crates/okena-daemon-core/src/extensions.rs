@@ -120,6 +120,7 @@ pub fn is_extension_action(action: &ActionRequest) -> bool {
             | ActionRequest::ExtensionRecheck { .. }
             | ActionRequest::ExtensionRunAction { .. }
             | ActionRequest::ExtensionQuery { .. }
+            | ActionRequest::ExtensionImage { .. }
             | ActionRequest::ExtensionAgentCall { .. }
             | ActionRequest::ExtensionAgentTools { .. }
             | ActionRequest::ExtensionConfirm { .. }
@@ -478,6 +479,10 @@ pub fn execute(
                 Err(e) => CommandResult::Err(e),
             }
         }
+        ActionRequest::ExtensionImage { id, path } => match host.image(&id, &path) {
+            Ok(image) => CommandResult::Ok(Some(serde_json::json!({ "image": image }))),
+            Err(e) => CommandResult::Err(e),
+        },
         other => CommandResult::Err(format!("not an extension action: {other:?}")),
     }
 }

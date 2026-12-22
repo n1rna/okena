@@ -69,6 +69,10 @@ pub enum ColumnKind {
     Number,
     Badge,
     Date,
+    /// The cell's number, 0 to 1, as a bar.
+    Progress,
+    /// A coloured initial before the text.
+    Avatar,
     #[serde(other)]
     Unknown,
 }
@@ -94,12 +98,86 @@ pub struct ExtCell {
     pub tone: Option<Tone>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How a detail field's value reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldFormat {
+    /// Text as it is, unless [`looks_like_markdown`] says otherwise.
+    #[default]
+    Auto,
+    Plain,
+    Markdown,
+    Code,
+    /// The value is an image's path; see [`ExtImage`].
+    Image,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FieldFormat {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtField {
     pub label: String,
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
+    #[serde(default, skip_serializing_if = "FieldFormat::is_auto")]
+    pub format: FieldFormat,
+    /// For an image: changes when the file does, so clients fetch it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_rev: Option<String>,
+}
+
+/// An image on the daemon's machine. Clients fetch its bytes by path with
+/// `ExtensionImage`, which answers only for images in the current view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtImage {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// Changes when the file does. `None` when okena may not or cannot read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+}
+
+/// The largest image `ExtensionImage` hands out.
+pub const MAX_VIEW_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
+
+/// Whether text without a declared format should be drawn as Markdown.
+/// Holds out for marks plain text (a mail, a log) does not have by accident.
+pub fn looks_like_markdown(text: &str) -> bool {
+    let mut fences = 0;
+    for line in text.lines() {
+        let line = line.trim_start();
+        if line.starts_with("```") {
+            fences += 1;
+        }
+        let hashes = line.bytes().take_while(|b| *b == b'#').count();
+        if (2..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
+            return true;
+        }
+        let bold = line
+            .split_once("**")
+            .and_then(|(_, rest)| rest.split_once("**"))
+            .is_some_and(|(inner, _)| !inner.trim().is_empty() && inner.trim() == inner);
+        if bold || line.contains("](http") {
+            return true;
+        }
+    }
+    fences >= 2
+}
+
+/// Inputs that stay open in the view, submitted by any of `submit`'s actions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtForm {
+    pub id: String,
+    pub inputs: Vec<ExtInput>,
+    pub submit: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +187,11 @@ pub struct ExtRow {
     pub cells: Vec<ExtCell>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detail: Vec<ExtField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<ExtForm>,
+    /// Which of the table's row actions it offers; all when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,7 +275,7 @@ pub struct ExtChart {
     pub series: Vec<ExtSeries>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExtStat {
     pub label: String,
     pub value: String,
@@ -200,6 +283,71 @@ pub struct ExtStat {
     pub hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
+    /// Recent values, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trend: Vec<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtProgress {
+    pub label: String,
+    /// 0 to 1.
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtTab {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<String>,
+    /// Index into the view's `nodes`.
+    pub child: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtBoardColumn {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtCard {
+    /// Stable across refreshes, as a row's.
+    pub id: String,
+    pub column: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub badges: Vec<ExtBadge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detail: Vec<ExtField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<ExtForm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtBoard {
+    pub id: String,
+    pub columns: Vec<ExtBoardColumn>,
+    pub cards: Vec<ExtCard>,
+    #[serde(default)]
+    pub card_actions: Vec<String>,
+    /// Run on a card dropped in another column, with that column's id as
+    /// its `column` input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_text: Option<String>,
 }
 
 /// One component. `Unknown` is a component from a newer interface version
@@ -264,6 +412,26 @@ pub enum ExtNode {
         collapsible: bool,
         #[serde(default)]
         collapsed: bool,
+    },
+    Markdown {
+        text: String,
+    },
+    Image {
+        image: ExtImage,
+    },
+    Progress {
+        progress: Vec<ExtProgress>,
+    },
+    /// One child at a time.
+    Tabs {
+        id: String,
+        tabs: Vec<ExtTab>,
+    },
+    Board {
+        board: ExtBoard,
+    },
+    Form {
+        form: ExtForm,
     },
     #[serde(other)]
     Unknown,
@@ -337,6 +505,12 @@ pub struct ExtActionDef {
     pub agent: Option<AgentMode>,
     #[serde(default)]
     pub agent_callable: bool,
+    /// Drawn as the main button.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
+    /// One of okena's icons, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -867,6 +1041,27 @@ mod tests {
         .expect("parses");
         assert_eq!(view.nodes[0], ExtNode::Unknown);
         assert!(matches!(&view.nodes[1], ExtNode::Text { text, .. } if text == "hi"));
+    }
+
+    #[test]
+    fn markdown_is_only_guessed_from_deliberate_marks() {
+        for text in [
+            "## Plan\nfirst",
+            "Ship **today** please",
+            "See [the board](https://example.com)",
+            "```\ncode\n```",
+        ] {
+            assert!(looks_like_markdown(text), "{text}");
+        }
+        for text in [
+            "Hi Tom,\n\n- first point\n- second\n\nBest,\nSam",
+            "# 3 on the list",
+            "2 ** 3 ** 4",
+            "snake_case_name and *one star*",
+            "",
+        ] {
+            assert!(!looks_like_markdown(text), "{text}");
+        }
     }
 
     #[test]

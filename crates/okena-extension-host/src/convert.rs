@@ -8,7 +8,7 @@ use okena_core::extension as api;
 
 use crate::bindings::exports::okena::extension::guest as g;
 use crate::bindings::okena::extension::types as t;
-use crate::bindings::okena::extension::ui_v1 as u;
+use crate::bindings::okena::extension::ui_v2 as u;
 
 /// The most rows a table (or items a tree) keeps; the rest are dropped with a note.
 pub const MAX_ROWS: usize = 5_000;
@@ -37,6 +37,69 @@ fn field(f: u::Field) -> api::ExtField {
         label: f.label,
         value: f.value,
         tone: f.tone.map(tone),
+        format: match f.format {
+            u::FieldFormat::Auto => api::FieldFormat::Auto,
+            u::FieldFormat::Plain => api::FieldFormat::Plain,
+            u::FieldFormat::Markdown => api::FieldFormat::Markdown,
+            u::FieldFormat::Code => api::FieldFormat::Code,
+            u::FieldFormat::Image => api::FieldFormat::Image,
+        },
+        image_rev: None,
+    }
+}
+
+/// Without `file` and `image` inputs, which only an action's own form takes.
+fn form(f: u::Form) -> api::ExtForm {
+    api::ExtForm {
+        id: f.id,
+        inputs: f
+            .inputs
+            .into_iter()
+            .map(input)
+            .filter(|i| !matches!(i.kind, api::InputKind::File | api::InputKind::Image))
+            .collect(),
+        submit: f.submit,
+    }
+}
+
+/// `value` as a share of a bar.
+fn share(value: f64) -> f64 {
+    if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+fn board(b: u::Board) -> api::ExtBoard {
+    let columns: Vec<api::ExtBoardColumn> = b
+        .columns
+        .into_iter()
+        .map(|c| api::ExtBoardColumn {
+            id: c.id,
+            label: c.label,
+            tone: c.tone.map(tone),
+        })
+        .collect();
+    api::ExtBoard {
+        id: b.id,
+        cards: b
+            .cards
+            .into_iter()
+            .take(MAX_ROWS)
+            // A card in no column would be nowhere to be seen.
+            .filter(|c| columns.iter().any(|column| column.id == c.column))
+            .map(|c| api::ExtCard {
+                id: c.id,
+                column: c.column,
+                title: c.title,
+                subtitle: c.subtitle,
+                badges: c.badges.into_iter().map(badge).collect(),
+                detail: c.detail.into_iter().map(field).collect(),
+                form: c.form.map(form),
+                actions: c.actions,
+            })
+            .collect(),
+        columns,
+        card_actions: b.card_actions,
+        move_action: b.move_action,
+        empty_text: b.empty_text,
     }
 }
 
@@ -76,6 +139,8 @@ fn table(t: u::Table) -> api::ExtTable {
                     u::ColumnKind::Number => api::ColumnKind::Number,
                     u::ColumnKind::Badge => api::ColumnKind::Badge,
                     u::ColumnKind::Date => api::ColumnKind::Date,
+                    u::ColumnKind::Progress => api::ColumnKind::Progress,
+                    u::ColumnKind::Avatar => api::ColumnKind::Avatar,
                 },
                 groupable: c.groupable,
                 sortable: c.sortable,
@@ -97,6 +162,8 @@ fn table(t: u::Table) -> api::ExtTable {
                     })
                     .collect(),
                 detail: r.detail.into_iter().map(field).collect(),
+                form: r.form.map(form),
+                actions: r.actions,
             })
             .collect(),
         group_by: t.group_by,
@@ -179,6 +246,12 @@ fn node(n: u::Node) -> api::ExtNode {
                     value: s.value,
                     hint: s.hint,
                     tone: s.tone.map(tone),
+                    trend: s
+                        .trend
+                        .into_iter()
+                        .take(MAX_ROWS)
+                        .map(|v| if v.is_finite() { v } else { 0.0 })
+                        .collect(),
                 })
                 .collect(),
         },
@@ -194,6 +267,40 @@ fn node(n: u::Node) -> api::ExtNode {
             collapsible: s.collapsible,
             collapsed: s.collapsed,
         },
+        u::Node::Markdown(text) => api::ExtNode::Markdown { text },
+        u::Node::Image(i) => api::ExtNode::Image {
+            image: api::ExtImage {
+                path: i.path,
+                caption: i.caption,
+                rev: None,
+            },
+        },
+        u::Node::Progress(bars) => api::ExtNode::Progress {
+            progress: bars
+                .into_iter()
+                .map(|p| api::ExtProgress {
+                    label: p.label,
+                    value: share(p.value),
+                    hint: p.hint,
+                    tone: p.tone.map(tone),
+                })
+                .collect(),
+        },
+        u::Node::Tabs(t) => api::ExtNode::Tabs {
+            id: t.id,
+            tabs: t
+                .items
+                .into_iter()
+                .map(|i| api::ExtTab {
+                    id: i.id,
+                    label: i.label,
+                    count: i.count,
+                    child: i.child,
+                })
+                .collect(),
+        },
+        u::Node::Board(b) => api::ExtNode::Board { board: board(b) },
+        u::Node::Form(f) => api::ExtNode::Form { form: form(f) },
     }
 }
 
@@ -212,6 +319,9 @@ pub fn view(v: u::View) -> api::ExtView {
             // container; holding to that rules out cycles.
             children.retain(|&c| (c as usize) < index);
         }
+        if let api::ExtNode::Tabs { tabs, .. } = node {
+            tabs.retain(|tab| (tab.child as usize) < index);
+        }
     }
     let root = if v.root < len { v.root } else { 0 };
     if nodes.is_empty() {
@@ -222,6 +332,60 @@ pub fn view(v: u::View) -> api::ExtView {
     api::ExtView { nodes, root }
 }
 
+/// Every image the view shows: its path, and where its revision goes.
+fn images(view: &mut api::ExtView) -> Vec<(&str, &mut Option<String>)> {
+    fn of_fields(fields: &mut [api::ExtField]) -> impl Iterator<Item = (&str, &mut Option<String>)> {
+        fields
+            .iter_mut()
+            .filter(|f| f.format == api::FieldFormat::Image)
+            .map(|f| (f.value.as_str(), &mut f.image_rev))
+    }
+    let mut found = Vec::new();
+    for node in &mut view.nodes {
+        match node {
+            api::ExtNode::Image { image } => found.push((image.path.as_str(), &mut image.rev)),
+            api::ExtNode::Detail { detail } => found.extend(of_fields(&mut detail.fields)),
+            api::ExtNode::Table { table } => {
+                found.extend(table.rows.iter_mut().flat_map(|r| of_fields(&mut r.detail)));
+            }
+            api::ExtNode::Tree { tree } => {
+                found.extend(tree.items.iter_mut().flat_map(|i| of_fields(&mut i.detail)));
+            }
+            api::ExtNode::Board { board } => {
+                found.extend(board.cards.iter_mut().flat_map(|c| of_fields(&mut c.detail)));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Gives each image `rev` returns a revision for its path; those it does not
+/// answer for keep none, and clients say they are unavailable.
+pub fn stamp_images(view: &mut api::ExtView, mut rev: impl FnMut(&str) -> Option<String>) {
+    let mut known = std::collections::HashMap::new();
+    for (path, slot) in images(view) {
+        *slot = known.entry(path.to_string()).or_insert_with(|| rev(path)).clone();
+    }
+}
+
+/// Whether the view shows the image at `path` and okena may read it.
+pub fn shows_image(view: &api::ExtView, path: &str) -> bool {
+    let of_fields = |fields: &[api::ExtField]| {
+        fields
+            .iter()
+            .any(|f| f.format == api::FieldFormat::Image && f.value == path && f.image_rev.is_some())
+    };
+    view.nodes.iter().any(|node| match node {
+        api::ExtNode::Image { image } => image.path == path && image.rev.is_some(),
+        api::ExtNode::Detail { detail } => of_fields(&detail.fields),
+        api::ExtNode::Table { table } => table.rows.iter().any(|r| of_fields(&r.detail)),
+        api::ExtNode::Tree { tree } => tree.items.iter().any(|i| of_fields(&i.detail)),
+        api::ExtNode::Board { board } => board.cards.iter().any(|c| of_fields(&c.detail)),
+        _ => false,
+    })
+}
+
 pub fn status(s: u::Status) -> api::ExtStatus {
     api::ExtStatus {
         label: s.label.chars().take(40).collect(),
@@ -230,18 +394,18 @@ pub fn status(s: u::Status) -> api::ExtStatus {
     }
 }
 
-fn input(i: g::Input) -> api::ExtInput {
+fn input(i: t::Input) -> api::ExtInput {
     api::ExtInput {
         key: i.key,
         label: i.label,
         kind: match i.kind {
-            g::InputKind::Text => api::InputKind::Text,
-            g::InputKind::Multiline => api::InputKind::Multiline,
-            g::InputKind::Number => api::InputKind::Number,
-            g::InputKind::Toggle => api::InputKind::Toggle,
-            g::InputKind::Select => api::InputKind::Select,
-            g::InputKind::File => api::InputKind::File,
-            g::InputKind::Image => api::InputKind::Image,
+            t::InputKind::Text => api::InputKind::Text,
+            t::InputKind::Multiline => api::InputKind::Multiline,
+            t::InputKind::Number => api::InputKind::Number,
+            t::InputKind::Toggle => api::InputKind::Toggle,
+            t::InputKind::Select => api::InputKind::Select,
+            t::InputKind::File => api::InputKind::File,
+            t::InputKind::Image => api::InputKind::Image,
         },
         required: i.required,
         default: i.default,
@@ -269,6 +433,8 @@ pub fn info(info: g::Info) -> (Vec<api::ExtActionDef>, Vec<api::ExtQueryDef>) {
             inputs: a.inputs.into_iter().map(input).collect(),
             agent: a.agent.map(agent_mode),
             agent_callable: a.agent_callable,
+            primary: a.primary,
+            icon: a.icon,
         })
         .collect();
     let queries = info
@@ -330,15 +496,19 @@ pub fn invoker(invoker: api::Invoker) -> g::Invoker {
     }
 }
 
-/// Lifts `okena:extension@0.1.0` guest values into `@0.2.0` so prebuilt `0.1`
-/// components share the exact same bounds and cycle checks.
-pub mod v0_1 {
+/// Lifts an earlier version's guest values into the current one, so prebuilt
+/// components share the exact same bounds and cycle checks. The versions
+/// differ only in the arguments: input kinds past the first five, and
+/// whether an outcome can open a URL.
+macro_rules! lift {
+    ($name:ident, $bindings:ident, kinds: [$($kind:ident),*], open_url: |$o:ident| $open_url:expr) => {
+pub mod $name {
     use okena_core::extension as api;
 
     use crate::bindings::exports::okena::extension::guest as g2;
-    use crate::bindings::okena::extension::{types as t2, ui_v1 as u2};
-    use crate::bindings_v0_1::exports::okena::extension::guest as g1;
-    use crate::bindings_v0_1::okena::extension::{types as t1, ui_v1 as u1};
+    use crate::bindings::okena::extension::{types as t2, ui_v2 as u2};
+    use crate::$bindings::exports::okena::extension::guest as g1;
+    use crate::$bindings::okena::extension::{types as t1, ui_v1 as u1};
 
     fn tone(t: t1::Tone) -> t2::Tone {
         match t {
@@ -362,6 +532,7 @@ pub mod v0_1 {
             label: f.label,
             value: f.value,
             tone: f.tone.map(tone),
+            format: u2::FieldFormat::Auto,
         }
     }
 
@@ -433,6 +604,8 @@ pub mod v0_1 {
                             })
                             .collect(),
                         detail: r.detail.into_iter().map(field).collect(),
+                        form: None,
+                        actions: None,
                     })
                     .collect(),
                 group_by: t.group_by,
@@ -477,6 +650,7 @@ pub mod v0_1 {
                         value: s.value,
                         hint: s.hint,
                         tone: s.tone.map(tone),
+                        trend: Vec::new(),
                     })
                     .collect(),
             ),
@@ -495,16 +669,17 @@ pub mod v0_1 {
         }
     }
 
-    fn input(i: g1::Input) -> g2::Input {
-        g2::Input {
+    fn input(i: g1::Input) -> t2::Input {
+        t2::Input {
             key: i.key,
             label: i.label,
             kind: match i.kind {
-                g1::InputKind::Text => g2::InputKind::Text,
-                g1::InputKind::Multiline => g2::InputKind::Multiline,
-                g1::InputKind::Number => g2::InputKind::Number,
-                g1::InputKind::Toggle => g2::InputKind::Toggle,
-                g1::InputKind::Select => g2::InputKind::Select,
+                g1::InputKind::Text => t2::InputKind::Text,
+                g1::InputKind::Multiline => t2::InputKind::Multiline,
+                g1::InputKind::Number => t2::InputKind::Number,
+                g1::InputKind::Toggle => t2::InputKind::Toggle,
+                g1::InputKind::Select => t2::InputKind::Select,
+                $(g1::InputKind::$kind => t2::InputKind::$kind,)*
             },
             required: i.required,
             default: i.default,
@@ -529,6 +704,8 @@ pub mod v0_1 {
                         g1::AgentMode::Start => g2::AgentMode::Start,
                     }),
                     agent_callable: a.agent_callable,
+                    primary: false,
+                    icon: None,
                 })
                 .collect(),
             queries: i
@@ -558,11 +735,12 @@ pub mod v0_1 {
         (view, status)
     }
 
-    pub fn outcome(o: g1::ActionOutcome) -> api::ExtActionOutcome {
+    pub fn outcome($o: g1::ActionOutcome) -> api::ExtActionOutcome {
+        let open_url = $open_url;
         super::outcome(g2::ActionOutcome {
-            message: o.message,
-            tone: o.tone.map(tone),
-            agent: o.agent.map(|a| g2::AgentLaunch {
+            message: $o.message,
+            tone: $o.tone.map(tone),
+            agent: $o.agent.map(|a| g2::AgentLaunch {
                 goal: a.goal,
                 name: a.name,
                 root: a.root,
@@ -586,8 +764,8 @@ pub mod v0_1 {
                 item: a.item,
                 item_label: a.item_label,
             }),
-            open_url: None,
-            refresh: o.refresh,
+            open_url,
+            refresh: $o.refresh,
         })
     }
 
@@ -598,6 +776,11 @@ pub mod v0_1 {
         }
     }
 }
+    };
+}
+
+lift!(v0_1, bindings_v0_1, kinds: [], open_url: |o| None);
+lift!(v0_2, bindings_v0_2, kinds: [File, Image], open_url: |o| o.open_url.clone());
 
 #[cfg(test)]
 mod tests {
@@ -659,5 +842,139 @@ mod tests {
         assert!(context_ref(make(None, Some("store:x"))).is_some());
         assert!(context_ref(make(None, None)).is_none());
         assert!(context_ref(make(Some("p"), Some("store:x"))).is_none());
+    }
+
+    #[test]
+    fn tabs_point_only_at_earlier_nodes() {
+        let tab = |id: &str, child| u::Tab {
+            id: id.into(),
+            label: id.into(),
+            count: None,
+            child,
+        };
+        let v = view(u::View {
+            nodes: vec![
+                text("a"),
+                u::Node::Tabs(u::Tabs {
+                    id: "t".into(),
+                    items: vec![tab("ok", 0), tab("itself", 1), tab("nowhere", 9)],
+                }),
+            ],
+            root: 1,
+        });
+        let api::ExtNode::Tabs { tabs, .. } = &v.nodes[1] else { panic!("tabs: {v:?}") };
+        assert_eq!(tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["ok"]);
+    }
+
+    fn card(id: &str, column: &str, detail: Vec<u::Field>) -> u::Card {
+        u::Card {
+            id: id.into(),
+            column: column.into(),
+            title: id.into(),
+            subtitle: None,
+            badges: vec![],
+            detail,
+            form: None,
+            actions: None,
+        }
+    }
+
+    fn board_node(cards: Vec<u::Card>) -> u::Node {
+        u::Node::Board(u::Board {
+            id: "b".into(),
+            columns: vec![u::BoardColumn {
+                id: "todo".into(),
+                label: "To do".into(),
+                tone: None,
+            }],
+            cards,
+            card_actions: vec![],
+            move_action: None,
+            empty_text: None,
+        })
+    }
+
+    #[test]
+    fn a_card_in_an_unknown_column_is_dropped() {
+        let v = view(u::View {
+            nodes: vec![board_node(vec![card("a", "todo", vec![]), card("b", "gone", vec![])])],
+            root: 0,
+        });
+        let api::ExtNode::Board { board } = &v.nodes[0] else { panic!("board: {v:?}") };
+        assert_eq!(board.cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn bars_stay_within_their_track() {
+        let bar = |value| u::Progress {
+            label: "p".into(),
+            value,
+            hint: None,
+            tone: None,
+        };
+        let v = view(u::View {
+            nodes: vec![u::Node::Progress(vec![bar(-1.0), bar(0.4), bar(7.0), bar(f64::NAN)])],
+            root: 0,
+        });
+        let api::ExtNode::Progress { progress } = &v.nodes[0] else { panic!("bars: {v:?}") };
+        assert_eq!(progress.iter().map(|p| p.value).collect::<Vec<_>>(), [0.0, 0.4, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_form_in_the_view_has_no_file_inputs() {
+        let input = |key: &str, kind| t::Input {
+            key: key.into(),
+            label: key.into(),
+            kind,
+            required: false,
+            default: None,
+            placeholder: None,
+            options: vec![],
+        };
+        let f = form(u::Form {
+            id: "draft".into(),
+            inputs: vec![
+                input("body", t::InputKind::Multiline),
+                input("shot", t::InputKind::Image),
+                input("doc", t::InputKind::File),
+            ],
+            submit: vec!["send".into()],
+        });
+        assert_eq!(f.inputs.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["body"]);
+    }
+
+    #[test]
+    fn only_images_the_view_shows_and_okena_may_read_are_served() {
+        let shot = |path: &str, format| u::Field {
+            label: "Shot".into(),
+            value: path.into(),
+            tone: None,
+            format,
+        };
+        let mut v = view(u::View {
+            nodes: vec![
+                u::Node::Image(u::Image {
+                    path: "/ok/a.png".into(),
+                    caption: None,
+                }),
+                board_node(vec![card(
+                    "a",
+                    "todo",
+                    vec![
+                        shot("/ok/b.png", u::FieldFormat::Image),
+                        shot("/ok/text.png", u::FieldFormat::Plain),
+                        shot("/secret/c.png", u::FieldFormat::Image),
+                    ],
+                )]),
+            ],
+            root: 0,
+        });
+        assert!(!shows_image(&v, "/ok/a.png"), "not before it is checked");
+        stamp_images(&mut v, |path| path.starts_with("/ok/").then(|| "1".into()));
+        assert!(shows_image(&v, "/ok/a.png"));
+        assert!(shows_image(&v, "/ok/b.png"));
+        assert!(!shows_image(&v, "/ok/text.png"), "a path in plain text is not an image");
+        assert!(!shows_image(&v, "/secret/c.png"), "refused at refresh");
+        assert!(!shows_image(&v, "/ok/other.png"), "not in the view");
     }
 }

@@ -188,7 +188,9 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::ExtensionCheckUpdates
         | ActionRequest::ExtensionRunAction { .. }
         | ActionRequest::ExtensionAgentCall { .. } => ActionClientKind::LongMutation,
-        ActionRequest::ExtensionQuery { .. } => ActionClientKind::Search,
+        ActionRequest::ExtensionQuery { .. } | ActionRequest::ExtensionImage { .. } => {
+            ActionClientKind::Search
+        }
         // Same again: a scan creates a session project, runs its hooks, and
         // launches an agent. Reading a map stays in the fast bucket — one
         // small file.

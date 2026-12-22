@@ -2,6 +2,7 @@ id = "probe"
 name = "Probe"
 version = "0.1.0"
 description = "Exercises the host calls."
+api = "0.3"
 refresh_interval_secs = 0
 
 [view]

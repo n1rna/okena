@@ -2901,6 +2901,12 @@ pub enum ActionRequest {
         #[serde(default)]
         args: serde_json::Value,
     },
+    /// An image the extension's current view shows, by path. The reply is
+    /// `{"image": "data:…"}`.
+    ExtensionImage {
+        id: String,
+        path: String,
+    },
     /// An agent's call, through okena's MCP, to the extension that started
     /// its session: the session holding `terminal_id` must have been started
     /// by that extension. Actions must be marked agent-callable; a

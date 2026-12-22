@@ -5,14 +5,22 @@
 //! with its own components. Nothing here runs extension code.
 //!
 //! - [`pane::ExtensionPane`] is an extension's own view in the main area.
+//! - `detail` is the side panel for a row or card, `form` the inputs in it.
+//! - `layout` decides column widths and which actions a row shows.
 //! - [`table`] arranges tables: grouping, sorting, filtering, selection.
 //! - [`manage::ExtensionsManager`] installs, approves, configures, updates
 //!   and removes them, on the Extensions page and in Settings → Extensions.
 
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
+mod board;
+mod detail;
+mod form;
+mod layout;
 pub mod manage;
 pub mod pane;
+#[cfg(test)]
+mod pane_test;
 mod render;
 pub mod table;
 

@@ -102,7 +102,7 @@ impl Info {
     }
 }
 
-pub use wit::exports::okena::extension::guest::InputKind;
+pub use wit::okena::extension::types::InputKind;
 
 /// A field of an action's form, or a query's parameter.
 #[derive(Clone, Debug)]
@@ -185,8 +185,8 @@ impl Input {
         self
     }
 
-    fn into_wit(self) -> wit::exports::okena::extension::guest::Input {
-        wit::exports::okena::extension::guest::Input {
+    pub(crate) fn into_wit(self) -> wit::okena::extension::types::Input {
+        wit::okena::extension::types::Input {
             key: self.key,
             label: self.label,
             kind: self.kind,
@@ -209,6 +209,8 @@ pub struct Action {
     pub inputs: Vec<Input>,
     pub agent: Option<AgentMode>,
     pub agent_callable: bool,
+    pub primary: bool,
+    pub icon: Option<String>,
 }
 
 impl Action {
@@ -221,6 +223,8 @@ impl Action {
             inputs: Vec::new(),
             agent: None,
             agent_callable: false,
+            primary: false,
+            icon: None,
         }
     }
 
@@ -232,6 +236,19 @@ impl Action {
     /// okena asks the user to confirm before it runs, whoever asks for it.
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
+        self
+    }
+
+    /// The one to reach for: okena draws it as the main button.
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// One of okena's icons, by name; `docs/reference/extensions.md` lists
+    /// them. An unknown name draws none.
+    pub fn icon(mut self, name: impl Into<String>) -> Self {
+        self.icon = Some(name.into());
         self
     }
 
@@ -263,6 +280,8 @@ impl Action {
             inputs: self.inputs.into_iter().map(Input::into_wit).collect(),
             agent: self.agent,
             agent_callable: self.agent_callable,
+            primary: self.primary,
+            icon: self.icon,
         }
     }
 }

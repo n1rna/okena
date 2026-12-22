@@ -22,11 +22,9 @@ use wasmtime_wasi::p2::{OutputStream, Pollable, StreamError};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::bindings::Extension as Bindings;
-use crate::bindings::okena::extension::{host, types, ui_v1};
+use crate::bindings::okena::extension::{host, types, ui_v2};
 use crate::bindings_v0_1::Extension as BindingsV1;
-use crate::bindings_v0_1::okena::extension::{
-    host as host_v0_1, types as types_v0_1, ui_v1 as ui_v1_v0_1,
-};
+use crate::bindings_v0_2::Extension as BindingsV2;
 use crate::convert;
 use crate::exec;
 use crate::kv::KvStore;
@@ -64,6 +62,8 @@ impl Runtime {
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
             .map_err(|e| format!("linking WASI: {e}"))?;
         Bindings::add_to_linker::<Ctx, HasSelf<Ctx>>(&mut linker, |ctx| ctx)
+            .map_err(|e| format!("linking the okena 0.3 interface: {e}"))?;
+        BindingsV2::add_to_linker::<Ctx, HasSelf<Ctx>>(&mut linker, |ctx| ctx)
             .map_err(|e| format!("linking the okena 0.2 interface: {e}"))?;
         BindingsV1::add_to_linker::<Ctx, HasSelf<Ctx>>(&mut linker, |ctx| ctx)
             .map_err(|e| format!("linking the okena 0.1 interface: {e}"))?;
@@ -142,7 +142,8 @@ impl std::fmt::Display for CallError {
 }
 
 enum LiveBindings {
-    V2(Bindings),
+    V3(Bindings),
+    V2(BindingsV2),
     V1(BindingsV1),
 }
 
@@ -253,14 +254,20 @@ impl Instance {
         });
         store.set_epoch_deadline(1);
         begin_call(&mut store);
-        let bindings = match Bindings::instantiate(&mut store, &self.component, &self.runtime.linker)
-        {
-            Ok(b) => LiveBindings::V2(b),
-            Err(v2_err) => {
+        let (component, linker) = (&self.component, &self.runtime.linker);
+        // The newest interface first; its error is the one worth reading.
+        let bindings = match Bindings::instantiate(&mut store, component, linker) {
+            Ok(b) => LiveBindings::V3(b),
+            Err(newest) => {
                 begin_call(&mut store);
-                match BindingsV1::instantiate(&mut store, &self.component, &self.runtime.linker) {
-                    Ok(b) => LiveBindings::V1(b),
-                    Err(_) => return Err(trap_message(&v2_err, &store)),
+                if let Ok(b) = BindingsV2::instantiate(&mut store, component, linker) {
+                    LiveBindings::V2(b)
+                } else {
+                    begin_call(&mut store);
+                    match BindingsV1::instantiate(&mut store, component, linker) {
+                        Ok(b) => LiveBindings::V1(b),
+                        Err(_) => return Err(trap_message(&newest, &store)),
+                    }
                 }
             }
         };
@@ -295,10 +302,14 @@ impl Instance {
 
     pub fn describe(&mut self) -> Result<(Vec<api::ExtActionDef>, Vec<api::ExtQueryDef>), CallError> {
         let (actions, queries) = self.call(|store, b| match b {
-            LiveBindings::V2(b) => b
+            LiveBindings::V3(b) => b
                 .okena_extension_guest()
                 .call_describe(store)
                 .map(|i| Ok(convert::info(i))),
+            LiveBindings::V2(b) => b
+                .okena_extension_guest()
+                .call_describe(store)
+                .map(|i| Ok(convert::v0_2::info(i))),
             LiveBindings::V1(b) => b
                 .okena_extension_guest()
                 .call_describe(store)
@@ -309,16 +320,36 @@ impl Instance {
     }
 
     pub fn refresh(&mut self) -> Result<(api::ExtView, Option<api::ExtStatus>), CallError> {
-        self.call(|store, b| match b {
-            LiveBindings::V2(b) => b
+        let (mut view, status) = self.call(|store, b| match b {
+            LiveBindings::V3(b) => b
                 .okena_extension_guest()
                 .call_refresh(store)
                 .map(|r| r.map(|out| (convert::view(out.view), out.status.map(convert::status)))),
+            LiveBindings::V2(b) => b
+                .okena_extension_guest()
+                .call_refresh(store)
+                .map(|r| r.map(convert::v0_2::refresh)),
             LiveBindings::V1(b) => b
                 .okena_extension_guest()
                 .call_refresh(store)
                 .map(|r| r.map(convert::v0_1::refresh)),
-        })
+        })?;
+        let shared = &self.shared;
+        convert::stamp_images(&mut view, |path| {
+            match crate::images::revision(&shared.guard, path, &shared.config) {
+                Ok(rev) => Some(rev),
+                Err(Denied::Refused(message)) => {
+                    log::warn!("extension {}: {message}", shared.extension_id);
+                    (shared.refusals)(message);
+                    None
+                }
+                Err(Denied::Failed(message)) => {
+                    log::debug!("extension {}: {message}", shared.extension_id);
+                    None
+                }
+            }
+        });
+        Ok((view, status))
     }
 
     pub fn run_action(
@@ -338,29 +369,26 @@ impl Instance {
             inputs,
         )
         .map_err(CallError::Failed)?;
-        self.call(|store, b| match b {
-            LiveBindings::V2(b) => {
-                let request = crate::bindings::exports::okena::extension::guest::ActionRequest {
+        macro_rules! run {
+            ($bindings:ident, $convert:path, $invoker:path, $b:ident, $store:ident) => {{
+                let request = crate::$bindings::exports::okena::extension::guest::ActionRequest {
                     action: action.to_string(),
                     items: items.to_vec(),
                     inputs: staged,
-                    invoker: convert::invoker(invoker),
+                    invoker: $invoker(invoker),
                 };
-                b.okena_extension_guest()
-                    .call_run_action(store, &request)
-                    .map(|r| r.map(convert::outcome))
+                $b.okena_extension_guest()
+                    .call_run_action($store, &request)
+                    .map(|r| r.map($convert))
+            }};
+        }
+        self.call(|store, b| match b {
+            LiveBindings::V3(b) => run!(bindings, convert::outcome, convert::invoker, b, store),
+            LiveBindings::V2(b) => {
+                run!(bindings_v0_2, convert::v0_2::outcome, convert::v0_2::invoker, b, store)
             }
             LiveBindings::V1(b) => {
-                let request =
-                    crate::bindings_v0_1::exports::okena::extension::guest::ActionRequest {
-                        action: action.to_string(),
-                        items: items.to_vec(),
-                        inputs: staged,
-                        invoker: convert::v0_1::invoker(invoker),
-                    };
-                b.okena_extension_guest()
-                    .call_run_action(store, &request)
-                    .map(|r| r.map(convert::v0_1::outcome))
+                run!(bindings_v0_1, convert::v0_1::outcome, convert::v0_1::invoker, b, store)
             }
         })
     }
@@ -368,6 +396,7 @@ impl Instance {
     /// Answers a query; `args` and the answer are JSON text.
     pub fn query(&mut self, id: &str, args: &str) -> Result<String, CallError> {
         self.call(|store, b| match b {
+            LiveBindings::V3(b) => b.okena_extension_guest().call_query(store, id, args),
             LiveBindings::V2(b) => b.okena_extension_guest().call_query(store, id, args),
             LiveBindings::V1(b) => b.okena_extension_guest().call_query(store, id, args),
         })
@@ -461,7 +490,7 @@ impl Ctx {
 }
 
 impl types::Host for Ctx {}
-impl ui_v1::Host for Ctx {}
+impl ui_v2::Host for Ctx {}
 
 impl host::Host for Ctx {
     fn run_command(&mut self, command: types::Command) -> Result<types::CommandOutput, String> {
@@ -578,90 +607,105 @@ impl host::Host for Ctx {
     }
 }
 
-impl types_v0_1::Host for Ctx {}
-impl ui_v1_v0_1::Host for Ctx {}
+/// The host calls of an earlier interface version, which are the same ones.
+macro_rules! earlier_host {
+    ($module:ident, $bindings:ident) => {
+        mod $module {
+            use super::{Ctx, host, types};
+            use crate::$bindings::okena::extension::{
+                host as host_old, types as types_old, ui_v1 as ui_old,
+            };
 
-impl host_v0_1::Host for Ctx {
-    fn run_command(
-        &mut self,
-        command: types_v0_1::Command,
-    ) -> Result<types_v0_1::CommandOutput, String> {
-        let out = host::Host::run_command(
-            self,
-            types::Command {
-                program: command.program,
-                args: command.args,
-                cwd: command.cwd,
-                env: command.env,
-                stdin: command.stdin,
-                timeout_ms: command.timeout_ms,
-            },
-        )?;
-        Ok(types_v0_1::CommandOutput {
-            exit_code: out.exit_code,
-            stdout: out.stdout,
-            stderr: out.stderr,
-        })
-    }
+            impl types_old::Host for Ctx {}
+            impl ui_old::Host for Ctx {}
 
-    fn read_file(&mut self, path: String) -> Result<Vec<u8>, String> {
-        host::Host::read_file(self, path)
-    }
+            impl host_old::Host for Ctx {
+                fn run_command(
+                    &mut self,
+                    command: types_old::Command,
+                ) -> Result<types_old::CommandOutput, String> {
+                    let out = host::Host::run_command(
+                        self,
+                        types::Command {
+                            program: command.program,
+                            args: command.args,
+                            cwd: command.cwd,
+                            env: command.env,
+                            stdin: command.stdin,
+                            timeout_ms: command.timeout_ms,
+                        },
+                    )?;
+                    Ok(types_old::CommandOutput {
+                        exit_code: out.exit_code,
+                        stdout: out.stdout,
+                        stderr: out.stderr,
+                    })
+                }
 
-    fn read_dir(&mut self, path: String) -> Result<Vec<types_v0_1::DirEntry>, String> {
-        let entries = host::Host::read_dir(self, path)?;
-        Ok(entries
-            .into_iter()
-            .map(|e| types_v0_1::DirEntry {
-                name: e.name,
-                is_dir: e.is_dir,
-                size: e.size,
-            })
-            .collect())
-    }
+                fn read_file(&mut self, path: String) -> Result<Vec<u8>, String> {
+                    host::Host::read_file(self, path)
+                }
 
-    fn kv_get(&mut self, key: String) -> Option<String> {
-        host::Host::kv_get(self, key)
-    }
+                fn read_dir(&mut self, path: String) -> Result<Vec<types_old::DirEntry>, String> {
+                    let entries = host::Host::read_dir(self, path)?;
+                    Ok(entries
+                        .into_iter()
+                        .map(|e| types_old::DirEntry {
+                            name: e.name,
+                            is_dir: e.is_dir,
+                            size: e.size,
+                        })
+                        .collect())
+                }
 
-    fn kv_set(&mut self, key: String, value: String) -> Result<(), String> {
-        host::Host::kv_set(self, key, value)
-    }
+                fn kv_get(&mut self, key: String) -> Option<String> {
+                    host::Host::kv_get(self, key)
+                }
 
-    fn kv_delete(&mut self, key: String) {
-        host::Host::kv_delete(self, key)
-    }
+                fn kv_set(&mut self, key: String, value: String) -> Result<(), String> {
+                    host::Host::kv_set(self, key, value)
+                }
 
-    fn kv_keys(&mut self) -> Vec<String> {
-        host::Host::kv_keys(self)
-    }
+                fn kv_delete(&mut self, key: String) {
+                    host::Host::kv_delete(self, key)
+                }
 
-    fn log(&mut self, level: types_v0_1::LogLevel, message: String) {
-        let mapped = match level {
-            types_v0_1::LogLevel::Trace => types::LogLevel::Trace,
-            types_v0_1::LogLevel::Debug => types::LogLevel::Debug,
-            types_v0_1::LogLevel::Info => types::LogLevel::Info,
-            types_v0_1::LogLevel::Warn => types::LogLevel::Warn,
-            types_v0_1::LogLevel::Error => types::LogLevel::Error,
-        };
-        host::Host::log(self, mapped, message)
-    }
+                fn kv_keys(&mut self) -> Vec<String> {
+                    host::Host::kv_keys(self)
+                }
 
-    fn config(&mut self) -> String {
-        host::Host::config(self)
-    }
+                fn log(&mut self, level: types_old::LogLevel, message: String) {
+                    let mapped = match level {
+                        types_old::LogLevel::Trace => types::LogLevel::Trace,
+                        types_old::LogLevel::Debug => types::LogLevel::Debug,
+                        types_old::LogLevel::Info => types::LogLevel::Info,
+                        types_old::LogLevel::Warn => types::LogLevel::Warn,
+                        types_old::LogLevel::Error => types::LogLevel::Error,
+                    };
+                    host::Host::log(self, mapped, message)
+                }
 
-    fn projects(&mut self) -> Vec<types_v0_1::Project> {
-        host::Host::projects(self)
-            .into_iter()
-            .map(|p| types_v0_1::Project {
-                id: p.id,
-                name: p.name,
-                path: p.path,
-            })
-            .collect()
-    }
+                fn config(&mut self) -> String {
+                    host::Host::config(self)
+                }
+
+                fn projects(&mut self) -> Vec<types_old::Project> {
+                    host::Host::projects(self)
+                        .into_iter()
+                        .map(|p| types_old::Project {
+                            id: p.id,
+                            name: p.name,
+                            path: p.path,
+                        })
+                        .collect()
+                }
+            }
+        }
+    };
 }
+
+earlier_host!(host_v0_1, bindings_v0_1);
+earlier_host!(host_v0_2, bindings_v0_2);
 
 /// A stderr that keeps only its last [`STDERR_TAIL`] bytes and never fails
 /// a write — a failing stderr would turn a chatty extension's `eprintln!`

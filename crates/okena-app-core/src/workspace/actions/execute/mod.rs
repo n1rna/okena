@@ -1607,6 +1607,7 @@ pub fn execute_action(
         | ActionRequest::ExtensionRecheck { .. }
         | ActionRequest::ExtensionRunAction { .. }
         | ActionRequest::ExtensionQuery { .. }
+        | ActionRequest::ExtensionImage { .. }
         | ActionRequest::ExtensionAgentCall { .. }
         | ActionRequest::ExtensionAgentTools { .. }
         | ActionRequest::ExtensionConfirm { .. } => {

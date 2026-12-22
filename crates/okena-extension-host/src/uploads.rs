@@ -138,6 +138,8 @@ mod tests {
             ],
             agent: None,
             agent_callable: false,
+            primary: false,
+            icon: None,
         }]
     }
 
