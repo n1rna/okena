@@ -957,6 +957,43 @@ fn the_open_agent_leads_the_active_view_whatever_it_is_doing(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn opening_an_agent_scrolls_to_it_once(cx: &mut TestAppContext) {
+    let mut data = active_view_data();
+    let now = okena_ui::ago::now_millis();
+    // More than fits, `a0` the most recent.
+    for i in 0..60 {
+        let mut p = agent(&format!("a{i}"), false);
+        p.last_activity_at = Some(now - 1000 * (i + 1));
+        data.project_order.push(p.id.clone());
+        data.projects.push(p);
+    }
+    let (sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    let scroll_to = |vcx: &mut VisualTestContext, y: f32| {
+        sidebar.update(vcx, |s, cx| {
+            s.scroll_handle.set_offset(point(px(0.0), px(y)));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+    };
+    let shows = |vcx: &mut VisualTestContext, card: &'static str| {
+        let view = sidebar.read_with(vcx, |s, _| s.scroll_handle.bounds());
+        let card = vcx.debug_bounds(card).expect("drawn");
+        card.top() >= view.top() && card.bottom() <= view.bottom()
+    };
+    scroll_to(vcx, -900.0);
+    let far = (0..60)
+        .map(|i| -> &'static str { Box::leak(format!("agent-card-a{i}").into_boxed_str()) })
+        .find(|card| shows(vcx, card))
+        .expect("a card in view");
+    press(vcx, far);
+    assert!(shows(vcx, far), "it went to the top, and the list with it");
+    assert!(shows(vcx, "active-agents-tier-Open"), "its heading too");
+    // From here on the list is the user's to scroll.
+    scroll_to(vcx, -900.0);
+    assert!(!shows(vcx, far));
+}
+
+#[gpui::test]
 fn the_open_agent_leads_the_grouped_view(cx: &mut TestAppContext) {
     let mut data = agents_by_project_data();
     let mut pinned = agent("web-pinned", true);

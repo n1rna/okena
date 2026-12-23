@@ -1096,6 +1096,8 @@ impl Sidebar {
                 gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .debug_selector(|| format!("agent-card-{}", row.info.id))
+            .relative()
+            .children(focused.then(|| self.reveal_probe(&row.info.id, cx)))
             // Picked up to be placed among the pinned agents, or back out of
             // them. A sub-agent is not: it goes where its parent goes.
             .when(!nested, |d| {

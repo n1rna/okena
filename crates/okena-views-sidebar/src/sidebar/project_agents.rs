@@ -199,6 +199,8 @@ impl Sidebar {
 
         h_flex()
             .id(SharedString::from(element_id.clone()))
+            .relative()
+            .children(focused.then(|| self.reveal_probe(&id, cx)))
             .h(px(24.0))
             .pl(px(indent))
             .pr(px(8.0))

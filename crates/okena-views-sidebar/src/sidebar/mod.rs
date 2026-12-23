@@ -22,6 +22,7 @@ mod project_cards;
 mod renames;
 mod render;
 mod residents_dock;
+mod reveal;
 pub use residents_dock::{is_resident, resident_face};
 pub(crate) mod section_header;
 pub(crate) mod sections;
@@ -277,6 +278,10 @@ pub struct Sidebar {
     pub(crate) focus_handle: FocusHandle,
     /// Scroll handle for programmatic scrolling
     pub(crate) scroll_handle: ScrollHandle,
+    /// The project selected as of the last render, to notice a change.
+    last_selected: Option<String>,
+    /// The one just selected, until its card is laid out and scrolled to.
+    reveal: Option<String>,
     /// Current keyboard cursor position (index into flat item list)
     pub(crate) cursor_index: Option<usize>,
     /// Saved focus handle to restore when leaving sidebar
@@ -482,6 +487,8 @@ impl Sidebar {
             pending_sidebar_requests: Vec::new(),
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
+            last_selected: None,
+            reveal: None,
             cursor_index: None,
             saved_focus: None,
             collapsed_connections: HashMap::new(),

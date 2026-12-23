@@ -103,6 +103,7 @@ impl Sidebar {
         flat_elements: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.track_selection(cx);
         let t = theme(cx);
         div()
             .relative()
