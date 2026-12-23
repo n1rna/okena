@@ -179,7 +179,6 @@ describe("buildAgentsModel", () => {
     expect(model.buckets[0].attention).toBe(true);
     expect(subtreeSummary(model.buckets[0].rows[0])).toBe("1 sub-agent · 1 need you");
     expect(model.attention.map((r) => r.project.id)).toEqual(["child"]);
-    expect(model.orchestratorMissing).toBe(true);
   });
 
   test("a child of the ticket's parent nests under that ticket's session", () => {
@@ -222,25 +221,12 @@ describe("buildAgentsModel", () => {
     expect(model.buckets.flatMap((b) => b.rows).map((r) => r.project.id)).toEqual(["here"]);
   });
 
-  test("an orchestrator tied to no repo goes on top; one in a repo leads its section", () => {
+  test("the orchestrator is a resident: its session is its face, not a row", () => {
     const repo = project("repo");
-    const free = project("free", { custom_session: "o", path: "/x", agent_purpose: { kind: "orchestrator" } });
-    const top = buildAgentsModel(workspace([repo, free]));
-    expect(top.top.map((r) => r.project.id)).toEqual(["free"]);
-    expect(top.orchestratorMissing).toBe(false);
-
     const homed = project("homed", { custom_session: "o", path: "/p/repo", agent_purpose: { kind: "orchestrator" } });
     const recent = project("recent", { custom_session: "g", repo_ids: ["repo"], last_activity_at: 99 });
-    const led = buildAgentsModel(workspace([repo, recent, homed]));
-    expect(led.buckets[0].rows.map((r) => r.project.id)).toEqual(["homed", "recent"]);
-  });
-
-  test("orchestrator placeholder is hidden when orchestrator_enabled is false", () => {
-    const repo = project("repo");
-    const disabled = buildAgentsModel(workspace([repo], { orchestrator_enabled: false }));
-    expect(disabled.orchestratorMissing).toBe(false);
-    const enabled = buildAgentsModel(workspace([repo], { orchestrator_enabled: true }));
-    expect(enabled.orchestratorMissing).toBe(true);
+    const model = buildAgentsModel(workspace([repo, recent, homed]));
+    expect(model.buckets.flatMap((b) => b.rows).map((r) => r.project.id)).toEqual(["recent"]);
   });
 
   test("panes reporting a status outside sessions are listed by attention", () => {

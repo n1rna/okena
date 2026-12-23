@@ -51,7 +51,11 @@ Vite dev server proxies `/v1/*` and `/health` to `http://localhost:19100`. Befor
     `agent_role` / `agent_links` / `agent_order` / `agent_tree`, `card_state`); change both
     together. `utils/sessionAssets.ts` mirrors `okena_core::session_assets`.
   - `components/agents/AgentsList.tsx`: sessions per project, sub-agents nested, closed agents,
-    panes that report a status outside a session, the orchestrator card.
+    panes that report a status outside a session. Residents' sessions (the orchestrator among
+    them) are left out: `components/agents/ResidentsDock.tsx` draws them as a row of faces
+    above the tabs, `utils/residents.ts` is its model and the face (the same SVG as
+    `okena_core::residents::blob_svg`, held to `crates/okena-core/fixtures/resident_faces.txt`).
+    See [`../docs/reference/residents.md`](../docs/reference/residents.md).
   - `components/agents/AgentSessionPanel.tsx`: the session info panel. Beside the terminals in
     a session's column (the `info` toggle); on a phone, the Info tab of the session.
   - Opening a session (`open_session`) focuses it: `focusedProjectId` shows that one project

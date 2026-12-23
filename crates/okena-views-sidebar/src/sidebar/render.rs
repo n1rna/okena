@@ -125,6 +125,9 @@ impl Sidebar {
             .child(self.render_space_menu(cx))
             .child(self.render_agent_menu(cx))
             .child(self.render_harness_nav(cx))
+            // The residents, above whichever list shows: they are no one
+            // list's, and never more than a row.
+            .children(self.render_residents_dock(cx))
             // One header for the list: selector, overview, view options, add.
             .child(self.render_list_header(cx))
             .child(

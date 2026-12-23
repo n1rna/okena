@@ -293,6 +293,7 @@ pub fn build_state_response(
         spaces: Vec::new(),
         active_space: okena_core::spaces::default_space_id(),
         orchestrator_enabled: true,
+        residents: Vec::new(),
     }
 }
 

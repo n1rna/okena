@@ -1503,6 +1503,7 @@ pub fn execute_action(
         | ActionRequest::OrchestratorPeerTool { .. }
         | ActionRequest::AgentCloseSessions { .. }
         | ActionRequest::OrchestratorOpen
+        | ActionRequest::ResidentOpen { .. }
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }
         | ActionRequest::FleetMapGet

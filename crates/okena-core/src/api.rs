@@ -118,6 +118,13 @@ pub struct StateResponse {
     /// Defaults to `true` for older daemons that omit the field.
     #[serde(default = "default_true")]
     pub orchestrator_enabled: bool,
+    /// This daemon's residents (`docs/reference/residents.md`): the
+    /// orchestrator first while it is enabled, then those in
+    /// `automations.residents`, whether or not each runs. Clients draw them
+    /// in a row of faces above their lists and leave their sessions out of
+    /// those lists. Empty from a daemon that predates residents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub residents: Vec<crate::residents::ApiResident>,
     /// Open Claude remote dialogs per terminal id (see
     /// [`crate::claude_remote::ApiClaudeDialog`]); terminals without one are
     /// absent. Runtime-only.
@@ -3415,6 +3422,10 @@ pub enum ActionRequest {
     /// Start this machine's orchestrator session, or hand back the one that
     /// is open. Replies `{project_id, started}`.
     OrchestratorOpen,
+    /// Start one of this machine's residents (`automations.residents`, or
+    /// `orchestrator`), or hand back its open session, resuming its agent
+    /// when it was stopped. Replies `{project_id, started}`.
+    ResidentOpen { resident: String },
     /// The orchestrator: whether it is on, its mode, its session and how that
     /// session is doing, and the wakes sessions have set.
     OrchestratorStatus,
@@ -4663,6 +4674,7 @@ mod tests {
             }],
             active_space: "client-a".into(),
             orchestrator_enabled: true,
+            residents: Vec::new(),
             claude_dialogs: Default::default(),
             claude_sessions: Vec::new(),
             claude_pr_links: Default::default(),

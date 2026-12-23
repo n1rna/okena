@@ -19,8 +19,15 @@ pub struct AutomationsState {
     /// The fleet curator's session, the map it published and the snapshot
     /// it was last asked to sort.
     pub fleet: crate::fleet::FleetState,
+    /// The sessions of the residents other than the orchestrator.
+    #[serde(skip_serializing_if = "is_default")]
+    pub residents: crate::residents::ResidentsState,
     /// Project runs: active ones, then the newest that ended.
     pub runs: Vec<okena_core::project_run::ProjectRun>,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 impl AutomationsState {

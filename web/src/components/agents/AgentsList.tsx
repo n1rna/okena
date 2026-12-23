@@ -87,13 +87,6 @@ export function AgentsList({ isMobile }: { isMobile: boolean }) {
     }
   };
 
-  const startOrchestrator = async () => {
-    const reply = (await run({ action: "orchestrator_open" }, "Starting the orchestrator")) as
-      | { project_id?: string }
-      | undefined;
-    if (reply?.project_id) openSession(reply.project_id);
-  };
-
   const openMenu = (event: React.MouseEvent, project: ApiProject, running: boolean) => {
     event.preventDefault();
     event.stopPropagation();
@@ -115,8 +108,7 @@ export function AgentsList({ isMobile }: { isMobile: boolean }) {
   };
 
   const cardProps = { selectedId: state.selectedProjectId, folds, toggleFold, openSession, openMenu };
-  const onlyOrchestrators =
-    model.buckets.every((bucket) => bucket.rows.every((row) => row.orchestrator)) && !showClosed;
+  const noSessions = model.buckets.length === 0 && !showClosed;
 
   return (
     <div className="px-2 py-2">
@@ -156,19 +148,7 @@ export function AgentsList({ isMobile }: { isMobile: boolean }) {
         />
       ) : (
         <div className="space-y-2">
-          {model.top.map((row) => (
-            <AgentGroup key={row.project.id} row={row} {...cardProps} />
-          ))}
-          {model.orchestratorMissing && (
-            <button
-              className="w-full rounded-[var(--ok-radius)] border border-dashed border-[var(--ok-border)] px-2.5 py-2 text-left hover:bg-[var(--ok-hover)]"
-              onClick={() => void startOrchestrator()}
-            >
-              <div className="text-[12px] text-[var(--ok-text-secondary)]">Orchestrator</div>
-              <div className="text-[10px] text-[var(--ok-text-muted)]">Not running · click to start</div>
-            </button>
-          )}
-          {onlyOrchestrators && (
+          {noSessions && (
             <div className="px-1 py-2 text-[11px] leading-4 text-[var(--ok-text-muted)]">
               No agent sessions. Start one with + above, or start work on a task from the desktop app.
             </div>

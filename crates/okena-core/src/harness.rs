@@ -490,8 +490,13 @@ pub enum AgentPurpose {
     /// (`okena_core::project_run::lead_job`). Sessions from before schedules
     /// moved to cmd-twr (ADR-0014) carry an automation job's key here.
     Automation { job: String },
-    /// This machine's orchestrator, started by `OrchestratorOpen`.
+    /// This machine's orchestrator, started by `OrchestratorOpen`. Also the
+    /// built-in resident ([`crate::residents::ORCHESTRATOR_ID`]).
     Orchestrator,
+    /// One of this machine's residents (`automations.residents`), by its id:
+    /// a long-lived agent kept one of, known by its name, started by
+    /// `ResidentOpen`. See [`crate::residents`].
+    Resident { id: String },
     /// This machine's fleet curator, started by `FleetSort`: it sorts every
     /// session into the fleet map and is not itself on it.
     FleetCurator,
@@ -520,6 +525,16 @@ impl AgentPurpose {
             self,
             AgentPurpose::FleetCurator | AgentPurpose::TestEnvDetect { .. }
         )
+    }
+
+    /// The resident this session is, by id: a configured resident's own, or
+    /// [`crate::residents::ORCHESTRATOR_ID`] for the orchestrator.
+    pub fn resident_id(&self) -> Option<&str> {
+        match self {
+            AgentPurpose::Orchestrator => Some(crate::residents::ORCHESTRATOR_ID),
+            AgentPurpose::Resident { id } => Some(id),
+            _ => None,
+        }
     }
 
     /// The Library origin this session works in, by Library key, when it is a
@@ -564,11 +579,23 @@ mod purpose_tests {
     }
 
     #[test]
+    fn the_orchestrator_and_configured_residents_name_their_resident() {
+        assert_eq!(AgentPurpose::Orchestrator.resident_id(), Some("orchestrator"));
+        assert_eq!(
+            AgentPurpose::Resident { id: "jeff".into() }.resident_id(),
+            Some("jeff")
+        );
+        assert_eq!(AgentPurpose::Work.resident_id(), None);
+        assert_eq!(AgentPurpose::FleetCurator.resident_id(), None);
+    }
+
+    #[test]
     fn a_purpose_round_trips_with_its_target() {
         for purpose in [
             AgentPurpose::Work,
             AgentPurpose::Refine,
             AgentPurpose::Orchestrator,
+            AgentPurpose::Resident { id: "jeff".into() },
             AgentPurpose::SpecEdit {
                 root: "store:plans".into(),
                 path: "openspec/specs/auth/spec.md".into(),

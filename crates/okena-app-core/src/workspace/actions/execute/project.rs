@@ -245,6 +245,18 @@ pub(super) fn rename_project(
     name: String,
     cx: &mut impl WorkspaceCx,
 ) -> ActionResult {
+    // A resident is known by the name it is configured with: neither its
+    // agent's `okena_set_title` nor a client renames its session.
+    if let Some(resident) = ws
+        .project(&project_id)
+        .and_then(|p| p.agent_purpose.as_ref())
+        .and_then(|purpose| purpose.resident_id())
+    {
+        return ActionResult::Err(format!(
+            "this session is the resident `{resident}`, whose name is fixed; \
+             change it in automations.residents"
+        ));
+    }
     with_existing_project(ws, &project_id, |ws| {
         ws.rename_project(&project_id, name, cx)
     })
@@ -2118,5 +2130,50 @@ mod set_show_in_overview_tests {
             assert!(extra_state.hidden_project_ids.contains("p1"));
             assert!(ws.data().main_window.hidden_project_ids.is_empty());
         });
+    }
+}
+
+#[cfg(test)]
+mod resident_name_tests {
+    use super::*;
+
+    struct TestCx;
+
+    impl WorkspaceCx for TestCx {
+        fn notify(&mut self) {}
+        fn refresh_views(&mut self) {}
+        fn hook_runner(&self) -> Option<okena_hooks::HookRunner> {
+            None
+        }
+        fn hook_monitor(&self) -> Option<okena_hooks::HookMonitor> {
+            None
+        }
+    }
+
+    fn session(id: &str, purpose: Option<serde_json::Value>) -> crate::workspace::state::ProjectData {
+        let mut value = serde_json::json!({ "id": id, "name": id, "path": "/w", "custom_session": id });
+        if let Some(purpose) = purpose {
+            value["agent_purpose"] = purpose;
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_residents_session_keeps_its_name_and_others_are_renamed() {
+        let mut data = crate::workspace::state::WorkspaceData::empty();
+        data.projects = vec![
+            session("jeff", Some(serde_json::json!({ "kind": "resident", "id": "jeff" }))),
+            session("orch", Some(serde_json::json!({ "kind": "orchestrator" }))),
+            session("work", None),
+        ];
+        let mut ws = Workspace::new(data);
+        for id in ["jeff", "orch"] {
+            let result = rename_project(&mut ws, id.into(), "Fix login".into(), &mut TestCx);
+            assert!(matches!(result, ActionResult::Err(ref e) if e.contains("fixed")), "{id}");
+            assert_eq!(ws.project(id).unwrap().name, id);
+        }
+        let result = rename_project(&mut ws, "work".into(), "Fix login".into(), &mut TestCx);
+        assert!(matches!(result, ActionResult::Ok(_)));
+        assert_eq!(ws.project("work").unwrap().name, "Fix login");
     }
 }

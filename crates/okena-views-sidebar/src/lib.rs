@@ -20,7 +20,7 @@ pub mod sidebar;
 pub mod status_picker;
 pub mod worktree_list;
 
-pub use sidebar::{GlobalFleetMap, Sidebar, is_system_agent, look};
+pub use sidebar::{GlobalFleetMap, Sidebar, is_resident, is_system_agent, look};
 
 // Re-export settings types
 pub use sidebar::{DispatchActionFn, GetSettingsFn, SidebarSettings};

@@ -20,6 +20,7 @@ behaviour.
 - [`projects-overview.md`](projects-overview.md) — the Projects overview: a card per repository, across machines, with what needs attention, its agents and open pull requests.
 - [`home.md`](home.md) — the Home page: agents at work per machine, what needs you, background work, schedules, your pull requests.
 - [`fleet.md`](fleet.md) — the Fleet view: every piece of work in the active space as a topic with its agents, sorted into topics and areas by the fleet curator agent (fixed rules before its first sort), lanes by area, state or machine, Answer on the agents that need you, keys, the filter, the way back from a studio or terminal.
+- [`residents.md`](residents.md) — residents: long-lived agents kept one of each and known by name (the orchestrator among them), drawn as a row of faces above the sidebar's lists; `automations.residents`.
 - [`automations.md`](automations.md) — agents started by a schedule, a GitHub workflow run or a Linear label; PR auto-approve; Slack posts.
 - [`ai-proxy.md`](ai-proxy.md) — Claude account pool proxy: setup, routing, lifecycle, files.
 - [`status-board.md`](status-board.md) — manual per-project / per-worktree statuses: status pill, sidebar groups, status lanes in the main area, the columns setting, the `okena status` CLI.

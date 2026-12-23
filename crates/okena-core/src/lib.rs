@@ -46,6 +46,7 @@ pub mod project_run;
 pub mod project_studio;
 pub mod regular_file;
 pub mod render_probe;
+pub mod residents;
 pub mod review;
 pub mod selection;
 pub mod send_payload;

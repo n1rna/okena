@@ -21,6 +21,8 @@ mod project_agents;
 mod project_cards;
 mod renames;
 mod render;
+mod residents_dock;
+pub use residents_dock::is_resident;
 pub(crate) mod section_header;
 pub(crate) mod sections;
 mod space_selector;
@@ -133,6 +135,9 @@ pub struct RemoteConnectionSnapshot {
     pub system_stats: Option<okena_core::api::ApiSystemStats>,
     /// Whether `automations.orchestrator.enabled` is on for this daemon.
     pub orchestrator_enabled: bool,
+    /// That daemon's residents (`StateResponse::residents`), drawn as faces
+    /// above the lists.
+    pub residents: Vec<okena_core::residents::ApiResident>,
 }
 
 /// Callback to get remote connection snapshots for rendering.

@@ -400,11 +400,16 @@ impl WindowView {
         ))
     }
 
-    /// Open the orchestrator of the daemon behind `connection_id` and focus
-    /// its session. The daemon starts it when none is open, so the session
-    /// may reach this window's mirror a moment after the reply: focusing
-    /// waits for it, briefly.
-    pub(super) fn open_orchestrator(&mut self, connection_id: String, cx: &mut Context<Self>) {
+    /// Open the resident `resident` of the daemon behind `connection_id` and
+    /// focus its session. The daemon starts or resumes it when it is not
+    /// running, so the session may reach this window's mirror a moment after
+    /// the reply: focusing waits for it, briefly.
+    pub(super) fn open_resident(
+        &mut self,
+        connection_id: String,
+        resident: String,
+        cx: &mut Context<Self>,
+    ) {
         use crate::workspace::toast::ToastManager;
         let Some((client, _)) = self.remote_params("", &connection_id, cx) else {
             ToastManager::error("That machine is not connected", cx);
@@ -416,14 +421,14 @@ impl WindowView {
         cx.spawn(async move |_this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { client.post_action(ActionRequest::OrchestratorOpen) })
+                .spawn(async move { client.post_action(ActionRequest::ResidentOpen { resident }) })
                 .await;
             let id = match result {
                 Ok(Some(reply)) => reply["project_id"].as_str().map(str::to_string),
                 Ok(None) => None,
                 Err(e) => {
                     cx.update(|cx| {
-                        ToastManager::error(format!("Could not open the orchestrator: {e}"), cx)
+                        ToastManager::error(format!("Could not open the resident: {e}"), cx)
                     });
                     return;
                 }
@@ -1822,10 +1827,11 @@ impl WindowView {
                         col.update(cx, |col, cx| col.show_info_panel(cx));
                     }
                 }
-                crate::workspace::requests::WorkbenchRequest::OpenOrchestrator {
+                crate::workspace::requests::WorkbenchRequest::OpenResident {
                     connection_id,
+                    resident,
                 } => {
-                    self.open_orchestrator(connection_id, cx);
+                    self.open_resident(connection_id, resident, cx);
                 }
                 crate::workspace::requests::WorkbenchRequest::OpenTask {
                     provider,

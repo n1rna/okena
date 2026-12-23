@@ -105,6 +105,11 @@ pub enum Request {
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
     OrchestratorOpen(oneshot::Sender<Result<serde_json::Value, String>>),
+    /// Start a resident or hand back its session (`ActionRequest::ResidentOpen`).
+    ResidentOpen {
+        resident: String,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
     OrchestratorStatus(oneshot::Sender<serde_json::Value>),
     /// Sort this snapshot into the fleet map (start or tell the curator).
     FleetSort {
@@ -366,6 +371,9 @@ impl Engine {
             }
             Request::OrchestratorOpen(reply) => {
                 let _ = reply.send(self.orchestrator_open(&config).await);
+            }
+            Request::ResidentOpen { resident, reply } => {
+                let _ = reply.send(self.resident_open(&config, &resident).await);
             }
             Request::OrchestratorStatus(reply) => {
                 let _ = reply.send(self.orchestrator_status(&config));

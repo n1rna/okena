@@ -945,6 +945,9 @@ impl WindowView {
                                 orchestrator_enabled: state
                                     .map(|s| s.orchestrator_enabled)
                                     .unwrap_or(true),
+                                residents: state
+                                    .map(okena_core::residents::of_state)
+                                    .unwrap_or_default(),
                             }
                         })
                         .collect()
