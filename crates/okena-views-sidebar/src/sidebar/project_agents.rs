@@ -45,7 +45,12 @@ impl Sidebar {
         // Only the space showing: a session nests under the project whose
         // task it shares, and a project in another space is not on screen to
         // nest under.
-        let in_space: Vec<_> = workspace.projects_in_active_space().cloned().collect();
+        // Residents are faces above the list, not rows in it.
+        let in_space: Vec<_> = workspace
+            .projects_in_active_space()
+            .filter(|p| !super::is_resident(p))
+            .cloned()
+            .collect();
         place_sessions(
             &in_space,
             &workspace.data().project_order,
@@ -194,6 +199,8 @@ impl Sidebar {
 
         h_flex()
             .id(SharedString::from(element_id.clone()))
+            .relative()
+            .children(focused.then(|| self.reveal_probe(&id, cx)))
             .h(px(24.0))
             .pl(px(indent))
             .pr(px(8.0))

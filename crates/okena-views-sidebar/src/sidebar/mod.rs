@@ -21,6 +21,9 @@ mod project_agents;
 mod project_cards;
 mod renames;
 mod render;
+mod residents_dock;
+mod reveal;
+pub use residents_dock::{is_resident, resident_face};
 pub(crate) mod section_header;
 pub(crate) mod sections;
 mod space_selector;
@@ -133,6 +136,9 @@ pub struct RemoteConnectionSnapshot {
     pub system_stats: Option<okena_core::api::ApiSystemStats>,
     /// Whether `automations.orchestrator.enabled` is on for this daemon.
     pub orchestrator_enabled: bool,
+    /// That daemon's residents (`StateResponse::residents`), drawn as faces
+    /// above the lists.
+    pub residents: Vec<okena_core::residents::ApiResident>,
 }
 
 /// Callback to get remote connection snapshots for rendering.
@@ -272,6 +278,10 @@ pub struct Sidebar {
     pub(crate) focus_handle: FocusHandle,
     /// Scroll handle for programmatic scrolling
     pub(crate) scroll_handle: ScrollHandle,
+    /// The project selected as of the last render, to notice a change.
+    last_selected: Option<String>,
+    /// The one just selected, until its card is laid out and scrolled to.
+    reveal: Option<String>,
     /// Current keyboard cursor position (index into flat item list)
     pub(crate) cursor_index: Option<usize>,
     /// Saved focus handle to restore when leaving sidebar
@@ -333,6 +343,8 @@ pub struct Sidebar {
     /// The agent whose menu is open (pin / rename), and where it was
     /// right-clicked.
     pub(super) agent_menu: Option<(String, Point<Pixels>)>,
+    /// The resident whose menu is open (edit / remove).
+    pub(super) resident_menu: Option<residents_dock::ResidentMenu>,
     pub(super) overflow_button_bounds: Bounds<Pixels>,
     /// The Active agents view's rows as last drawn, `(tier, project id)`.
     /// Held while the pointer is over the list (`activity_pointer_inside`) so
@@ -475,6 +487,8 @@ impl Sidebar {
             pending_sidebar_requests: Vec::new(),
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
+            last_selected: None,
+            reveal: None,
             cursor_index: None,
             saved_focus: None,
             collapsed_connections: HashMap::new(),
@@ -497,6 +511,7 @@ impl Sidebar {
             space_overflow_menu: None,
             space_menu: None,
             agent_menu: None,
+            resident_menu: None,
             overflow_button_bounds: Bounds::default(),
             active_agents_order: Vec::new(),
             active_agents_show_all: false,

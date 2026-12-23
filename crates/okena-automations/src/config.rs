@@ -25,6 +25,10 @@ pub struct AutomationsConfig {
     pub orchestrator: crate::orchestrator::OrchestratorConfig,
     /// The agent that sorts every session into the fleet map.
     pub fleet_curator: crate::fleet::FleetCuratorConfig,
+    /// Long-lived agents kept one of each, known by a name (Jeff, Gholam).
+    /// An entry with the id `orchestrator` names the orchestrator.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub residents: Vec<crate::residents::ResidentConfig>,
     /// The Linear label intake's settings, from before it moved to cmd-twr:
     /// read only for what [`TicketsConfig`] took over from it (the claim
     /// label prefix, the task connection, team → project), never written.
@@ -39,6 +43,7 @@ impl Default for AutomationsConfig {
             loops: LoopsConfig::default(),
             orchestrator: crate::orchestrator::OrchestratorConfig::default(),
             fleet_curator: crate::fleet::FleetCuratorConfig::default(),
+            residents: Vec::new(),
             legacy_intake: None,
         }
     }

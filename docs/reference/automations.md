@@ -368,11 +368,11 @@ ended. The `loop_status` and `supervisor_status` actions list them.
 
 One agent session per machine that sees every other session and, as far as
 its autonomy allows, steers them: the place to ask what is going on and to
-tell work to start or change, from the desk or the phone. In the sidebar's
-Agents list it leads the section of the repo it runs in; while a machine's
-(this one's, or a connected remote's) is not running, a dashed
-**Orchestrator** card on top of the list starts it. Open it there, from Settings → Automations → Orchestrator → **Open**, or
-with `okena orchestrator`. The daemon remembers its session in
+tell work to start or change, from the desk or the phone. It is the
+built-in [resident](residents.md): a face in the row above the sidebar's
+lists, which starts it when it is not running, never a card in them. Open it
+there, from Settings → Automations → Orchestrator → **Open**, or with
+`okena orchestrator`. The daemon remembers its session in
 `automations_state.json`: opening it again hands back the open one (resuming
 its agent if it was stopped), and a closed one is replaced by a new session.
 It is a session like any other, so it shows on every client and survives a

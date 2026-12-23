@@ -64,6 +64,11 @@ export function isOrchestrator(p: ApiProject): boolean {
   return p.agent_purpose?.kind === "orchestrator";
 }
 
+/** A resident's session (`utils/residents.ts` has the rest of residents). */
+function isResidentSession(p: ApiProject): boolean {
+  return p.agent_purpose?.kind === "orchestrator" || p.agent_purpose?.kind === "resident";
+}
+
 export function isClosed(p: ApiProject): boolean {
   return p.closed_at != null;
 }
@@ -288,7 +293,7 @@ export interface AgentBucket {
   /** The repo heading; `null` for sessions tied to no repo. */
   repo: ApiProject | null;
   name: string;
-  /** Top-level agents: the orchestrator, then pinned, then the sort. */
+  /** Top-level agents: pinned, then the sort. */
   rows: AgentRow[];
   /** Whether any agent in it, sub-agents included, wants you. */
   attention: boolean;
@@ -303,10 +308,6 @@ export interface LooseAgentPane {
 }
 
 export interface AgentsModel {
-  /** Orchestrators tied to no repo: above every heading. */
-  top: AgentRow[];
-  /** No orchestrator session is open: offer to start one. */
-  orchestratorMissing: boolean;
   buckets: AgentBucket[];
   /** Closed sessions, most recently closed first. */
   closed: ApiProject[];
@@ -342,8 +343,6 @@ export function subtreeSummary(row: AgentRow): string {
 
 export function buildAgentsModel(workspace: StateResponse | null, sort: AgentSort = "activity"): AgentsModel {
   const empty: AgentsModel = {
-    top: [],
-    orchestratorMissing: false,
     buckets: [],
     closed: [],
     loosePanes: [],
@@ -357,7 +356,9 @@ export function buildAgentsModel(workspace: StateResponse | null, sort: AgentSor
   const live = liveTerminals(workspace);
 
   const sessions = inActive.filter(isAgentSession);
-  const open = sessions.filter((p) => !isClosed(p));
+  // Residents (the orchestrator among them) are faces above the tabs, not
+  // rows here: `utils/residents.ts`.
+  const open = sessions.filter((p) => !isClosed(p) && !isResidentSession(p));
   const closed = sessions
     .filter(isClosed)
     .sort((a, b) => (b.closed_at ?? 0) - (a.closed_at ?? 0) || a.name.localeCompare(b.name));
@@ -428,14 +429,9 @@ export function buildAgentsModel(workspace: StateResponse | null, sort: AgentSor
   for (const row of flatten(pinnedTops)) row.pinned = true;
   const ordered = [...pinnedTops, ...tops.filter((row) => !row.project.pinned)];
 
-  const top: AgentRow[] = [];
   const buckets: AgentBucket[] = [];
   for (const row of ordered) {
     const repo = row.repos[0] ?? null;
-    if (row.orchestrator && !repo) {
-      top.push(row);
-      continue;
-    }
     let bucket = buckets.find((b) => (b.repo?.id ?? null) === (repo?.id ?? null));
     if (!bucket) {
       bucket = { repo, name: repo?.name ?? "No project", rows: [], attention: false };
@@ -444,20 +440,14 @@ export function buildAgentsModel(workspace: StateResponse | null, sort: AgentSor
     bucket.attention ||= rowWantsAttention(row);
     bucket.rows.push(row);
   }
-  for (const bucket of buckets) {
-    // Its orchestrator leads the section; the sort is stable for the rest.
-    bucket.rows.sort((a, b) => Number(b.orchestrator) - Number(a.orchestrator));
-  }
   // Projects by name, sessions tied to no repo last.
   buckets.sort((a, b) => {
     if (!a.repo !== !b.repo) return a.repo ? -1 : 1;
     return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
   });
 
-  const listed = [...top, ...buckets.flatMap((b) => b.rows)];
+  const listed = buckets.flatMap((b) => b.rows);
   return {
-    top,
-    orchestratorMissing: (workspace.orchestrator_enabled ?? true) && !open.some(isOrchestrator),
     buckets,
     closed,
     loosePanes: looseAgentPanes(inActive),

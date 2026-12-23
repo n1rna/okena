@@ -84,6 +84,7 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         ActionRequest::OrchestratorTool { .. }
         | ActionRequest::OrchestratorPeerTool { .. }
         | ActionRequest::OrchestratorOpen
+        | ActionRequest::ResidentOpen { .. }
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }
         | ActionRequest::FleetMapGet

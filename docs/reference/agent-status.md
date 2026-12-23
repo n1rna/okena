@@ -36,10 +36,10 @@ shown verbatim.
   free-form status text.
 - **Sidebar → Agents list (sessions)** — the sessions under a heading per
   project (per machine), projects by name and sessions tied to no repo last
-  under "No project". Within a project, its machine's orchestrator comes first
-  when it runs there, then pinned sessions as arranged, in a primary-tinted
-  card, then the rest in the header's sort. A machine whose orchestrator is
-  not running has a dashed card on top of the list that starts it. A session's project is the repo of the
+  under "No project". Within a project, pinned sessions come first as
+  arranged, in a primary-tinted card, then the rest in the header's sort.
+  Residents (the orchestrator among them) are not in the list: they are the
+  row of faces above it ([residents](residents.md)). A session's project is the repo of the
   worktrees on its tickets, else the repos it was given, else the checkout it
   runs in (`agent_links::session_repos`). A heading folds its sessions away and
   counts them. A card's title is the session's name. An agent renames its
@@ -224,8 +224,7 @@ until it restarts. A new kind of okena's own agent joins by being added to
 `is_system`.
 
 The grouped view does the same: the open session's group leaves its project
-heading for an **Open** section at the top, under the orchestrators and above
-the pinned agents. An orchestrator keeps its own place, already on top.
+heading for an **Open** section at the top, above the pinned agents.
 `NextAgent` steps in the Active order while it is on, through each group's
 members after its top session.
 

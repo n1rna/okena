@@ -400,11 +400,16 @@ impl WindowView {
         ))
     }
 
-    /// Open the orchestrator of the daemon behind `connection_id` and focus
-    /// its session. The daemon starts it when none is open, so the session
-    /// may reach this window's mirror a moment after the reply: focusing
-    /// waits for it, briefly.
-    pub(super) fn open_orchestrator(&mut self, connection_id: String, cx: &mut Context<Self>) {
+    /// Open the resident `resident` of the daemon behind `connection_id` and
+    /// focus its session. The daemon starts or resumes it when it is not
+    /// running, so the session may reach this window's mirror a moment after
+    /// the reply: focusing waits for it, briefly.
+    pub(super) fn open_resident(
+        &mut self,
+        connection_id: String,
+        resident: String,
+        cx: &mut Context<Self>,
+    ) {
         use crate::workspace::toast::ToastManager;
         let Some((client, _)) = self.remote_params("", &connection_id, cx) else {
             ToastManager::error("That machine is not connected", cx);
@@ -416,14 +421,14 @@ impl WindowView {
         cx.spawn(async move |_this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { client.post_action(ActionRequest::OrchestratorOpen) })
+                .spawn(async move { client.post_action(ActionRequest::ResidentOpen { resident }) })
                 .await;
             let id = match result {
                 Ok(Some(reply)) => reply["project_id"].as_str().map(str::to_string),
                 Ok(None) => None,
                 Err(e) => {
                     cx.update(|cx| {
-                        ToastManager::error(format!("Could not open the orchestrator: {e}"), cx)
+                        ToastManager::error(format!("Could not open the resident: {e}"), cx)
                     });
                     return;
                 }
@@ -453,6 +458,68 @@ impl WindowView {
             }
         })
         .detach();
+    }
+
+    /// Open the form that adds, edits or removes a resident of the daemon
+    /// behind `connection_id`.
+    pub(super) fn show_resident_form(
+        &mut self,
+        connection_id: String,
+        form: crate::workspace::requests::ResidentForm,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::views::overlays::resident_dialog::{ProjectChoice, ResidentDialogMode};
+        use crate::workspace::requests::ResidentForm;
+        let Some((client, _)) = self.remote_params("", &connection_id, cx) else {
+            crate::workspace::toast::ToastManager::error("That machine is not connected", cx);
+            return;
+        };
+        let local = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+        let workspace = self.workspace.read(cx);
+        let on_machine = || {
+            workspace
+                .projects()
+                .iter()
+                .filter(|p| p.connection_id.as_deref().unwrap_or(local) == connection_id)
+        };
+        let sessions_of = |resident: &str| -> Vec<String> {
+            on_machine()
+                .filter(|p| {
+                    !p.is_closed()
+                        && p.agent_purpose.as_ref().and_then(|a| a.resident_id()) == Some(resident)
+                })
+                .map(|p| okena_transport::client::strip_prefix(&p.id, &connection_id))
+                .collect()
+        };
+        let mode = match form {
+            ResidentForm::Add => ResidentDialogMode::Add,
+            ResidentForm::Edit { resident } => ResidentDialogMode::Edit { id: resident },
+            ResidentForm::Remove { resident, name } => ResidentDialogMode::Remove {
+                sessions: sessions_of(&resident),
+                id: resident,
+                name,
+            },
+            ResidentForm::Release { resident, name } => ResidentDialogMode::Release {
+                sessions: sessions_of(&resident),
+                id: resident,
+                name,
+            },
+            ResidentForm::Adopt { project_id, name } => ResidentDialogMode::Adopt {
+                project_id: okena_transport::client::strip_prefix(&project_id, &connection_id),
+                name,
+            },
+        };
+        let projects = on_machine()
+            // What the daemon can run a resident in (`resolve_project`).
+            .filter(|p| !p.is_any_agent_session() && p.worktree_info.is_none())
+            .map(|p| ProjectChoice {
+                name: p.name.clone(),
+                path: p.path.clone(),
+            })
+            .collect();
+        self.overlay_manager.update(cx, |overlays, cx| {
+            overlays.show_resident_dialog(client, mode, projects, cx)
+        });
     }
 
     /// Resolve the local daemon's HTTP endpoint + bearer token, for the views
@@ -1822,10 +1889,17 @@ impl WindowView {
                         col.update(cx, |col, cx| col.show_info_panel(cx));
                     }
                 }
-                crate::workspace::requests::WorkbenchRequest::OpenOrchestrator {
+                crate::workspace::requests::WorkbenchRequest::OpenResident {
                     connection_id,
+                    resident,
                 } => {
-                    self.open_orchestrator(connection_id, cx);
+                    self.open_resident(connection_id, resident, cx);
+                }
+                crate::workspace::requests::WorkbenchRequest::ResidentForm {
+                    connection_id,
+                    form,
+                } => {
+                    self.show_resident_form(connection_id, form, cx);
                 }
                 crate::workspace::requests::WorkbenchRequest::OpenTask {
                     provider,

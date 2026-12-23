@@ -536,27 +536,11 @@ impl Engine {
             );
         }
         if let Some(id) = self.state.orchestrator.session.clone() {
-            let open = self
-                .workspace
-                .lock()
-                .project(&id)
-                .map(|p| (p.closed_at.is_none(), p.clone()));
-            match open {
-                Some((true, project)) => {
-                    // Open but its agent has gone (it was stopped): resume the
-                    // same conversation rather than starting another.
-                    if project.layout.as_ref().is_some_and(|l| {
-                        l.agent_terminal_path().is_some() && l.agent_terminal_id().is_none()
-                    }) || self.activity_of(&project) == Some(AgentActivity::Stopped)
-                    {
-                        self.action(json!({ "action": "agent_restart", "project_id": id }))
-                            .await?;
-                    }
-                    return Ok(json!({ "project_id": id, "started": false }));
-                }
-                // Closed or deleted: a new conversation, without the old alarm.
-                _ => self.state.orchestrator.wakes.retain(|w| w.session != id),
+            if let Some(reply) = self.reopen_standing(&id).await? {
+                return Ok(reply);
             }
+            // Closed or deleted: a new conversation, without the old alarm.
+            self.state.orchestrator.wakes.retain(|w| w.session != id);
         }
         let (home_id, home_path) = self.standing_project(&oc.project, "orchestrator")?;
         let mut start = json!({
@@ -581,6 +565,83 @@ impl Engine {
         self.state.orchestrator.session = Some(id.clone());
         self.save();
         Ok(json!({ "project_id": id, "started": true }))
+    }
+
+    /// Hand back the standing session `id` (the orchestrator's, a
+    /// resident's) while it is open, resuming its agent when it was stopped
+    /// rather than starting another conversation. `None` when it was closed
+    /// or deleted: the caller starts a new one.
+    pub(super) async fn reopen_standing(&mut self, id: &str) -> Result<Option<Value>, String> {
+        let open = self
+            .workspace
+            .lock()
+            .project(id)
+            .filter(|p| p.closed_at.is_none())
+            .cloned();
+        let Some(project) = open else {
+            return Ok(None);
+        };
+        if project.layout.as_ref().is_some_and(|l| {
+            l.agent_terminal_path().is_some() && l.agent_terminal_id().is_none()
+        }) || self.activity_of(&project) == Some(AgentActivity::Stopped)
+        {
+            self.action(json!({ "action": "agent_restart", "project_id": id }))
+                .await?;
+        }
+        Ok(Some(json!({ "project_id": id, "started": false })))
+    }
+
+    /// Start one of this machine's residents, or hand back its open session
+    /// (`ActionRequest::ResidentOpen`). The orchestrator is opened as
+    /// [`Self::orchestrator_open`] does.
+    pub async fn resident_open(
+        &mut self,
+        config: &AutomationsConfig,
+        id: &str,
+    ) -> Result<Value, String> {
+        if id == okena_core::residents::ORCHESTRATOR_ID {
+            return self.orchestrator_open(config).await;
+        }
+        let resident = config.resident(id).cloned().ok_or_else(|| {
+            format!("there is no resident `{id}` on this machine (automations.residents)")
+        })?;
+        // Its session says whose it is, as clients read it: one made a
+        // resident or turned back (`ResidentAdopt`) needs no other record.
+        let open = self
+            .workspace
+            .lock()
+            .projects()
+            .iter()
+            .find(|p| {
+                !p.is_closed()
+                    && p.agent_purpose.as_ref().and_then(|a| a.resident_id()) == Some(id)
+            })
+            .map(|p| p.id.clone());
+        if let Some(session) = open
+            && let Some(reply) = self.reopen_standing(&session).await?
+        {
+            return Ok(reply);
+        }
+        let (home_id, home_path) = self.standing_project(&resident.project, &resident.name)?;
+        let mut start = json!({
+            "action": "agent_start_session",
+            "goal": resident.first_message(),
+            "name": resident.name.trim(),
+            "root": home_path,
+            "project_ids": [home_id],
+            "purpose": { "kind": "resident", "id": resident.id },
+        });
+        start["agent_command"] = self.agent_command(resident.agent_command.as_deref()).into();
+        if let Some(model) = resident.model.as_deref().filter(|m| !m.trim().is_empty()) {
+            start["model"] = model.into();
+        }
+        let started = self.action(start).await?;
+        let session = started
+            .as_ref()
+            .and_then(|v| v["project_id"].as_str())
+            .ok_or("the session started without an id")?
+            .to_string();
+        Ok(json!({ "project_id": session, "started": true }))
     }
 
     /// Where a standing agent of this machine (the orchestrator, the fleet
@@ -3105,5 +3166,90 @@ pub(super) mod tests {
         assert!(super::looks_like_ticket_key("ENG-42"));
         assert!(super::looks_like_ticket_key("#123"));
         assert!(!super::looks_like_ticket_key("feat/my-branch"));
+    }
+
+    // ---- residents ----
+
+    fn with_jeff() -> AutomationsConfig {
+        let mut c = config(Mode::Act);
+        c.residents = vec![okena_automations::residents::ResidentConfig {
+            id: "jeff".into(),
+            name: "Jeff".into(),
+            role: "Butler".into(),
+            prompt: "Keep my worktrees tidy.".into(),
+            ..Default::default()
+        }];
+        c
+    }
+
+    /// Answer a session start with `new`'s id and everything else with
+    /// `Ok`; hand back what was sent.
+    fn answer_starts(rx: BridgeReceiver) -> Arc<Mutex<Vec<ActionRequest>>> {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        tokio::spawn(async move {
+            while let Ok(msg) = rx.recv().await {
+                let mut reply_with = None;
+                if let RemoteCommand::Action(action) = msg.command {
+                    if matches!(action, ActionRequest::AgentStartSession { .. }) {
+                        reply_with = Some(json!({ "project_id": "new" }));
+                    }
+                    seen.lock().push(action);
+                }
+                if let Some(reply) = msg.reply {
+                    let _ = reply.send(CommandResult::Ok(reply_with));
+                }
+            }
+        });
+        sent
+    }
+
+    #[tokio::test]
+    async fn a_resident_starts_under_its_name_and_purpose() {
+        let (mut engine, rx) = engine();
+        let sent = answer_starts(rx);
+        let out = engine.resident_open(&with_jeff(), "jeff").await.unwrap();
+        assert_eq!(out, json!({ "project_id": "new", "started": true }));
+        let sent = sent.lock();
+        let Some(ActionRequest::AgentStartSession { name, goal, purpose, .. }) = sent.first() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(name, "Jeff");
+        assert!(goal.starts_with("You are Jeff") && goal.ends_with("Keep my worktrees tidy."), "{goal}");
+        assert_eq!(
+            purpose,
+            &Some(okena_core::harness::AgentPurpose::Resident { id: "jeff".into() })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_open_resident_is_handed_back_not_started_again() {
+        let (mut engine, rx) = engine();
+        let sent = answer_starts(rx);
+        {
+            let mut ws = engine.workspace.lock();
+            let mut data = ws.data().clone();
+            for p in data.projects.iter_mut().filter(|p| p.id == "worker") {
+                p.agent_purpose =
+                    Some(okena_core::harness::AgentPurpose::Resident { id: "jeff".into() });
+            }
+            *ws = Workspace::new(data);
+        }
+        let out = engine.resident_open(&with_jeff(), "jeff").await.unwrap();
+        assert_eq!(out, json!({ "project_id": "worker", "started": false }));
+        assert!(
+            !sent.lock().iter().any(|a| matches!(a, ActionRequest::AgentStartSession { .. })),
+            "nothing new was started"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_orchestrator_opens_as_a_resident_and_an_unknown_one_is_refused() {
+        let (mut engine, rx) = engine();
+        let _sent = answer_starts(rx);
+        let out = engine.resident_open(&with_jeff(), "orchestrator").await.unwrap();
+        assert_eq!(out["project_id"], "orch");
+        let e = engine.resident_open(&with_jeff(), "gholam").await.unwrap_err();
+        assert!(e.contains("no resident `gholam`"), "{e}");
     }
 }

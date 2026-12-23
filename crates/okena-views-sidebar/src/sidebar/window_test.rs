@@ -666,31 +666,202 @@ fn folding_a_project_hides_its_agents_and_nothing_else(cx: &mut TestAppContext) 
     assert!(vcx.debug_bounds("agent-card-fix").is_some());
 }
 
-#[gpui::test]
-fn a_machine_without_an_orchestrator_offers_to_start_one(cx: &mut TestAppContext) {
-    let (_sidebar, _actions, vcx) = draw(cx, agents_by_project_data(), SidebarList::Agents);
-    let start = center(vcx, "agent-orchestrator-start-local-daemon");
-    let first_heading = center(vcx, "agent-project-project:api");
-    assert!(start.y < first_heading.y, "the orchestrator sits above the projects");
+// ---- residents ----
+
+fn resident(id: &str, name: &str) -> okena_core::residents::ApiResident {
+    okena_core::residents::ApiResident {
+        id: id.into(),
+        name: name.into(),
+        role: String::new(),
+        color: "#56b6c2".into(),
+    }
+}
+
+/// Like `draw`, with the local daemon listing `residents`; also hands back
+/// the broker, where a click on a face sends its request.
+fn draw_with_residents(
+    cx: &mut TestAppContext,
+    data: WorkspaceData,
+    list: SidebarList,
+    residents: Vec<okena_core::residents::ApiResident>,
+) -> (Entity<RequestBroker>, &mut VisualTestContext) {
+    let (sidebar, _actions, vcx) = draw(cx, data, list);
+    let broker = vcx.update(|_, cx| sidebar.read(cx).request_broker.clone());
+    sidebar.update_in(vcx, |sidebar, _window, cx| {
+        sidebar.set_remote_connections(Box::new(move |_| {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": okena_transport::client::LOCAL_DAEMON_CONNECTION_ID,
+                "name": "This machine",
+                "host": "127.0.0.1",
+                "port": 1,
+            }))
+            .expect("config");
+            vec![crate::RemoteConnectionSnapshot {
+                config,
+                status: okena_transport::client::ConnectionStatus::Connected,
+                system_stats: None,
+                orchestrator_enabled: true,
+                residents: residents.clone(),
+            }]
+        }));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    (broker, vcx)
 }
 
 #[gpui::test]
-fn a_running_orchestrator_takes_the_place_of_its_placeholder(cx: &mut TestAppContext) {
+fn residents_sit_in_a_row_above_the_list_whether_or_not_they_run(cx: &mut TestAppContext) {
+    let (_broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto"), resident("jeff", "Jeff")],
+    );
+    let otto = center(vcx, "resident-local-daemon-orchestrator");
+    let jeff = center(vcx, "resident-local-daemon-jeff");
+    let first_heading = center(vcx, "agent-project-project:api");
+    assert!(otto.y < first_heading.y && jeff.y < first_heading.y);
+    assert_eq!(otto.y, jeff.y, "one row");
+    assert!(otto.x < jeff.x, "in the daemon's order");
+}
+
+#[gpui::test]
+fn a_residents_session_is_its_face_not_a_card(cx: &mut TestAppContext) {
     let mut data = agents_by_project_data();
     let mut orchestrator = agent("orch", false);
     orchestrator.path = "/a".to_string();
     orchestrator.agent_purpose = Some(okena_core::harness::AgentPurpose::Orchestrator);
-    data.projects.push(orchestrator);
-    data.project_order.push("orch".to_string());
-    let (_sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
-    assert!(vcx.debug_bounds("agent-orchestrator-start-local-daemon").is_none());
-    // First in the section of the repo it runs in, above the agents there.
-    let y = |vcx: &mut VisualTestContext, s: &'static str| f32::from(center(vcx, s).y);
-    let api = y(vcx, "agent-project-project:api");
-    let orch = y(vcx, "agent-card-orch");
-    let fix = y(vcx, "agent-card-fix");
-    let web = y(vcx, "agent-project-project:web");
-    assert!(api < orch && orch < fix && fix < web);
+    let mut jeff = agent("jeff-session", false);
+    jeff.agent_purpose = Some(okena_core::harness::AgentPurpose::Resident { id: "jeff".into() });
+    for p in [orchestrator, jeff] {
+        data.project_order.push(p.id.clone());
+        data.projects.push(p);
+    }
+    let (_broker, vcx) = draw_with_residents(
+        cx,
+        data,
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto"), resident("jeff", "Jeff")],
+    );
+    assert!(vcx.debug_bounds("resident-local-daemon-orchestrator").is_some());
+    assert!(vcx.debug_bounds("agent-card-orch").is_none());
+    assert!(vcx.debug_bounds("agent-card-jeff-session").is_none());
+    assert!(vcx.debug_bounds("agent-card-fix").is_some(), "other agents stay");
+}
+
+#[gpui::test]
+fn clicking_a_face_opens_that_resident_on_its_machine(cx: &mut TestAppContext) {
+    let (broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Projects,
+        vec![resident("jeff", "Jeff")],
+    );
+    press(vcx, "resident-local-daemon-jeff");
+    let sent = vcx.update(|_, cx| broker.update(cx, |b, _| b.drain_workbench_requests()));
+    assert!(
+        sent.iter().any(|r| matches!(
+            r,
+            okena_workspace::requests::WorkbenchRequest::OpenResident { connection_id, resident }
+                if connection_id == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID
+                    && resident == "jeff"
+        )),
+        "{sent:?}"
+    );
+}
+
+/// The resident forms asked for since the last drain.
+fn resident_forms(
+    vcx: &mut VisualTestContext,
+    broker: &Entity<RequestBroker>,
+) -> Vec<okena_workspace::requests::ResidentForm> {
+    vcx.update(|_, cx| broker.update(cx, |b, _| b.drain_workbench_requests()))
+        .into_iter()
+        .filter_map(|r| match r {
+            okena_workspace::requests::WorkbenchRequest::ResidentForm { form, .. } => Some(form),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_rows_plus_asks_for_a_new_resident(cx: &mut TestAppContext) {
+    let (broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto")],
+    );
+    press(vcx, "resident-add");
+    assert_eq!(
+        resident_forms(vcx, &broker),
+        [okena_workspace::requests::ResidentForm::Add]
+    );
+}
+
+#[gpui::test]
+fn a_faces_menu_edits_any_resident_and_removes_all_but_the_orchestrator(cx: &mut TestAppContext) {
+    use okena_workspace::requests::ResidentForm;
+    let (broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto"), resident("jeff", "Jeff")],
+    );
+    let right_click = |vcx: &mut VisualTestContext, s: &'static str| {
+        let at = center(vcx, s);
+        vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        vcx.run_until_parked();
+    };
+    right_click(vcx, "resident-local-daemon-orchestrator");
+    assert!(vcx.debug_bounds("resident-menu-remove").is_none());
+    press(vcx, "resident-menu-edit");
+    right_click(vcx, "resident-local-daemon-jeff");
+    press(vcx, "resident-menu-remove");
+    assert_eq!(
+        resident_forms(vcx, &broker),
+        [
+            ResidentForm::Edit { resident: "orchestrator".into() },
+            ResidentForm::Remove { resident: "jeff".into(), name: "Jeff".into() },
+        ]
+    );
+}
+
+#[gpui::test]
+fn only_a_free_form_agent_offers_to_become_a_resident(cx: &mut TestAppContext) {
+    use okena_workspace::requests::ResidentForm;
+    let (broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto")],
+    );
+    let right_click = |vcx: &mut VisualTestContext, s: &'static str| {
+        let at = center(vcx, s);
+        vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        vcx.run_until_parked();
+    };
+    right_click(vcx, "agent-card-free");
+    press(vcx, "agent-menu-resident");
+    let forms = resident_forms(vcx, &broker);
+    assert!(
+        matches!(&forms[..], [ResidentForm::Adopt { project_id, .. }] if project_id == "free"),
+        "{forms:?}"
+    );
+    // On a ticket. Second, since its menu would cover the other card.
+    right_click(vcx, "agent-card-fix");
+    assert!(vcx.debug_bounds("agent-menu-view").is_some());
+    assert!(vcx.debug_bounds("agent-menu-resident").is_none());
+}
+
+#[gpui::test]
+fn no_residents_no_row(cx: &mut TestAppContext) {
+    let (_broker, vcx) =
+        draw_with_residents(cx, agents_by_project_data(), SidebarList::Agents, Vec::new());
+    assert!(vcx.debug_bounds("residents-dock").is_none());
 }
 
 #[gpui::test]
@@ -783,6 +954,43 @@ fn the_open_agent_leads_the_active_view_whatever_it_is_doing(cx: &mut TestAppCon
         open < older && older < heading && heading < recent,
         "the open agent above the rest"
     );
+}
+
+#[gpui::test]
+fn opening_an_agent_scrolls_to_it_once(cx: &mut TestAppContext) {
+    let mut data = active_view_data();
+    let now = okena_ui::ago::now_millis();
+    // More than fits, `a0` the most recent.
+    for i in 0..60 {
+        let mut p = agent(&format!("a{i}"), false);
+        p.last_activity_at = Some(now - 1000 * (i + 1));
+        data.project_order.push(p.id.clone());
+        data.projects.push(p);
+    }
+    let (sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    let scroll_to = |vcx: &mut VisualTestContext, y: f32| {
+        sidebar.update(vcx, |s, cx| {
+            s.scroll_handle.set_offset(point(px(0.0), px(y)));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+    };
+    let shows = |vcx: &mut VisualTestContext, card: &'static str| {
+        let view = sidebar.read_with(vcx, |s, _| s.scroll_handle.bounds());
+        let card = vcx.debug_bounds(card).expect("drawn");
+        card.top() >= view.top() && card.bottom() <= view.bottom()
+    };
+    scroll_to(vcx, -900.0);
+    let far = (0..60)
+        .map(|i| -> &'static str { Box::leak(format!("agent-card-a{i}").into_boxed_str()) })
+        .find(|card| shows(vcx, card))
+        .expect("a card in view");
+    press(vcx, far);
+    assert!(shows(vcx, far), "it went to the top, and the list with it");
+    assert!(shows(vcx, "active-agents-tier-Open"), "its heading too");
+    // From here on the list is the user's to scroll.
+    scroll_to(vcx, -900.0);
+    assert!(!shows(vcx, far));
 }
 
 #[gpui::test]

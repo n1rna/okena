@@ -16,6 +16,7 @@ pub mod fleet;
 pub mod loops;
 pub mod orchestrator;
 pub mod project_run;
+pub mod residents;
 pub mod review_request;
 pub mod state;
 

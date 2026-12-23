@@ -3029,6 +3029,7 @@ pub async fn daemon_command_loop(
                 | ActionRequest::OrchestratorPeerTool { .. }
                 | ActionRequest::AgentCloseSessions { .. }
                 | ActionRequest::OrchestratorOpen
+                | ActionRequest::ResidentOpen { .. }
                 | ActionRequest::OrchestratorStatus
                 | ActionRequest::FleetSort { .. }
                 | ActionRequest::FleetMapGet
@@ -3119,6 +3120,11 @@ pub async fn daemon_command_loop(
                         .and_then(|r| r),
                         ActionRequest::OrchestratorOpen => {
                             ask(Request::OrchestratorOpen).await.and_then(|r| r)
+                        }
+                        ActionRequest::ResidentOpen { resident } => {
+                            ask(|reply| Request::ResidentOpen { resident, reply })
+                                .await
+                                .and_then(|r| r)
                         }
                         ActionRequest::OrchestratorStatus => ask(Request::OrchestratorStatus).await,
                         ActionRequest::FleetSort { snapshot } => {
@@ -6077,6 +6083,7 @@ pub async fn daemon_command_loop(
                     );
                     resp.active_space = s.active_space.clone();
                     resp.orchestrator_enabled = s.automations.orchestrator.enabled;
+                    resp.residents = s.automations.api_residents();
                     resp.machine_id = okena_remote_server::tls::machine_id();
                 }
 

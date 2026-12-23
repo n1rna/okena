@@ -1,8 +1,17 @@
 import { useEffect, useMemo, useRef } from "react";
-import type { AgentActivity } from "../api/types";
+import type { AgentActivity, ApiProject } from "../api/types";
 import { useApp } from "../state/store";
 import { ACTIVITY_LABEL, buildAgentsModel, sessionTitle, wantsAttention } from "../utils/agents";
 import { snippet } from "../utils/format";
+import { dockResidents } from "../utils/residents";
+
+/** A session to watch: a list row, or a resident's (whose name is its own). */
+interface Watched {
+  project: ApiProject;
+  title: string;
+  activity: AgentActivity;
+  children: Watched[];
+}
 
 const BASE_TITLE = "Okena";
 
@@ -17,6 +26,16 @@ const BASE_TITLE = "Okena";
 export function useAgentAttention(): void {
   const { state, dispatch } = useApp();
   const model = useMemo(() => buildAgentsModel(state.workspace), [state.workspace]);
+  // Residents are faces, not rows, but one waiting on you is news all the same.
+  const residents = useMemo(
+    () =>
+      dockResidents(state.workspace).flatMap((r): Watched[] =>
+        r.session && r.activity
+          ? [{ project: r.session, title: r.resident.name, activity: r.activity, children: [] }]
+          : [],
+      ),
+    [state.workspace],
+  );
   const previous = useRef<Map<string, AgentActivity> | null>(null);
   const connected = state.wsStatus === "connected";
   const selectedId = state.selectedProjectId;
@@ -27,9 +46,15 @@ export function useAgentAttention(): void {
 
   useEffect(() => {
     if (!state.workspace || !connected) return;
-    const rows = [...model.top, ...model.buckets.flatMap((bucket) => bucket.rows)];
+    const asWatched = (row: (typeof model.buckets)[number]["rows"][number]): Watched => ({
+      project: row.project,
+      title: sessionTitle(row.project),
+      activity: row.activity,
+      children: row.children.map(asWatched),
+    });
+    const rows: Watched[] = [...residents, ...model.buckets.flatMap((bucket) => bucket.rows).map(asWatched)];
     const current = new Map<string, AgentActivity>();
-    const visit = (row: (typeof rows)[number]) => {
+    const visit = (row: Watched) => {
       current.set(row.project.id, row.activity);
       const before = previous.current?.get(row.project.id);
       // The first snapshot after connecting is the baseline, not news.
@@ -43,7 +68,7 @@ export function useAgentAttention(): void {
           toast: {
             id: `agent-waiting-${row.project.id}`,
             level: row.activity === "blocked" ? "error" : "warning",
-            message: `${sessionTitle(row.project)} · ${ACTIVITY_LABEL[row.activity]}`,
+            message: `${row.title} · ${ACTIVITY_LABEL[row.activity]}`,
             detail: detail ? snippet(detail, 240) : null,
             ttl_ms: 20000,
             projectId: row.project.id,
@@ -55,9 +80,9 @@ export function useAgentAttention(): void {
     rows.forEach(visit);
     previous.current = current;
     // `selectedId` is read, not watched: selecting a session is not a change to announce.
-  }, [model, connected, dispatch]);
+  }, [model, residents, connected, dispatch]);
 
-  const waiting = model.attention.length;
+  const waiting = model.attention.length + residents.filter((r) => wantsAttention(r.activity)).length;
   useEffect(() => {
     document.title = waiting > 0 ? `(${waiting}) ${BASE_TITLE}` : BASE_TITLE;
   }, [waiting]);

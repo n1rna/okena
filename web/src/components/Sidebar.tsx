@@ -3,6 +3,7 @@ import { SidebarProject } from "./SidebarProject";
 import { SpaceSelector } from "./SpaceSelector";
 import { buildSidebarItems } from "../utils/sidebar";
 import { AgentsList } from "./agents/AgentsList";
+import { ResidentsDock } from "./agents/ResidentsDock";
 import { buildAgentsModel, isAgentSession } from "../utils/agents";
 import type { SidebarTab } from "../state/store";
 import { blockingCount } from "../utils/setup";
@@ -81,6 +82,7 @@ export function Sidebar({ isMobile = false }: { isMobile?: boolean }) {
           <SetupCount left={setupLeft} />
         </button>
       </div>
+      <ResidentsDock isMobile={isMobile} />
       <div role="tablist" className="flex border-b border-[var(--ok-border)]">
         {tabButton("agents", "Agents", waiting)}
         {tabButton("projects", "Projects")}

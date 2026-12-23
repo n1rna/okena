@@ -198,9 +198,6 @@ struct ProjectBucket {
     /// The repo's project id; `None` for agents tied to no repo.
     id: Option<String>,
     name: String,
-    /// The machine's orchestrator, when it runs in this repo: above all else
-    /// under the heading.
-    lead: Vec<AnyElement>,
     /// The pinned agent groups, first under the heading, as arranged.
     pinned: Vec<AnyElement>,
     /// The rest, in the header's sort.
@@ -1099,6 +1096,8 @@ impl Sidebar {
                 gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .debug_selector(|| format!("agent-card-{}", row.info.id))
+            .relative()
+            .children(focused.then(|| self.reveal_probe(&row.info.id, cx)))
             // Picked up to be placed among the pinned agents, or back out of
             // them. A sub-agent is not: it goes where its parent goes.
             .when(!nested, |d| {
@@ -1441,12 +1440,13 @@ impl Sidebar {
         let live: Vec<&okena_workspace::state::ProjectData> = workspace
             .projects_in_active_space()
             // Closed sessions are the history's, behind the header's button;
-            // okena's own agents are the System row's; snoozed ones wait in
-            // the Snoozed section below the list.
+            // okena's own agents are the System row's; residents are faces
+            // above the list; snoozed ones wait in the Snoozed section below.
             .filter(|p| {
                 p.agent_role().is_some()
                     && !p.is_closed()
                     && !is_system(workspace, p)
+                    && !super::is_resident(p)
                     && !p.is_snoozed(now)
             })
             .collect();
@@ -1831,51 +1831,9 @@ impl Sidebar {
             })
             .collect();
 
-        // Every machine's orchestrator on top: its session when it runs, a
-        // card that starts it when it does not.
-        let local = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
-        let snapshots = self.remote_connection_snapshots(cx);
-        let local_orchestrator_enabled = snapshots
-            .iter()
-            .find(|c| c.config.id == local)
-            .map(|c| c.orchestrator_enabled)
-            .unwrap_or(true);
-        let mut machines: Vec<(String, Option<String>)> = if local_orchestrator_enabled {
-            vec![(local.to_string(), None)]
-        } else {
-            Vec::new()
-        };
-        machines.extend(
-            snapshots
-                .into_iter()
-                .filter(|c| {
-                    c.config.id != local
-                        && c.orchestrator_enabled
-                        && matches!(
-                            c.status,
-                            okena_transport::client::ConnectionStatus::Connected
-                        )
-                })
-                .map(|c| (c.config.id, Some(c.config.name))),
-        );
-        // Read now: the workspace borrow cannot outlast the cards drawn below.
-        let machine_of: HashMap<String, String> = sessions
-            .iter()
-            .filter(|row| row.orchestrator)
-            .map(|row| {
-                let machine = by_id
-                    .get(row.info.id.as_str())
-                    .and_then(|p| p.connection_id.clone())
-                    .unwrap_or_else(|| local.to_string());
-                (row.info.id.clone(), machine)
-            })
-            .collect();
-
         // Each top-level agent with its sub-agents is one group, and the unit
         // that is pinned and arranged. Every group sits under the project it
         // works in, the pinned ones first under the heading.
-        let mut orchestrators: Vec<(String, AnyElement)> = Vec::new();
-        let mut running_orchestrators: Vec<String> = Vec::new();
         let mut buckets: Vec<ProjectBucket> = Vec::new();
         let mut first_pinned: Option<String> = None;
         let mut open: Option<AnyElement> = None;
@@ -1884,26 +1842,14 @@ impl Sidebar {
         while i < sessions.len() {
             let root = &sessions[i];
             let repo = root.repos.first().cloned();
-            // An orchestrator tied to no repo has no section: it goes on top
-            // with the placeholders.
-            if root.orchestrator && repo.is_none() {
-                let (group, used) = self.render_agent_group(&sessions[i..], None, cx);
-                i += used.max(1);
-                let machine = machine_of.get(&root.info.id).cloned().unwrap_or_default();
-                orchestrators.push((machine, group));
-                continue;
-            }
             let (group, used) = self.render_agent_group(
                 &sessions[i..],
                 repo.as_ref().map(|(id, _)| id.as_str()),
                 cx,
             );
             // The group of the session open in the main area goes on top,
-            // out of its project, wherever it would sit. A machine's
-            // orchestrator keeps its own place, which is already on top.
-            if !root.orchestrator
-                && sessions[i..i + used.max(1)].iter().any(|row| row.focused)
-            {
+            // out of its project, wherever it would sit.
+            if sessions[i..i + used.max(1)].iter().any(|row| row.focused) {
                 open = Some(group);
                 i += used.max(1);
                 continue;
@@ -1919,7 +1865,6 @@ impl Sidebar {
                     buckets.push(ProjectBucket {
                         id,
                         name: repo.map_or_else(|| "No project".to_string(), |(_, name)| name),
-                        lead: Vec::new(),
                         pinned: Vec::new(),
                         groups: Vec::new(),
                         agents: 0,
@@ -1931,12 +1876,6 @@ impl Sidebar {
             let bucket = &mut buckets[at];
             bucket.agents += 1;
             bucket.attention |= attention;
-            // Its machine's orchestrator leads the section of the repo it runs in.
-            if root.orchestrator {
-                bucket.lead.push(group);
-                running_orchestrators.push(machine_of.get(&root.info.id).cloned().unwrap_or_default());
-                continue;
-            }
             if !root.pinned {
                 bucket.groups.push(group);
                 continue;
@@ -1963,17 +1902,6 @@ impl Sidebar {
             );
         }
 
-        let mut top: Vec<AnyElement> = Vec::new();
-        for (machine, name) in machines {
-            match orchestrators.iter().position(|(m, _)| *m == machine) {
-                Some(at) => top.push(orchestrators.remove(at).1),
-                None if running_orchestrators.contains(&machine) => {}
-                None => top.push(self.render_orchestrator_placeholder(machine, name, cx)),
-            }
-        }
-        // An orchestrator of a machine no longer connected still shows.
-        top.extend(orchestrators.into_iter().map(|(_, group)| group));
-
         let has_pinned = first_pinned.is_some();
         let head = self.render_pin_zone(
             "agent-pin-head",
@@ -1986,7 +1914,7 @@ impl Sidebar {
         );
         // The tab header already says AGENTS, so an empty list says why it is
         // empty rather than showing nothing at all.
-        let empty = sessions.iter().all(|row| row.orchestrator).then(|| {
+        let empty = sessions.is_empty().then(|| {
             div()
                 .px(px(4.0))
                 .py(px(10.0))
@@ -2001,7 +1929,6 @@ impl Sidebar {
             .w_full()
             .px(px(8.0))
             .pb(px(4.0))
-            .child(v_flex().w_full().gap(px(6.0)).children(top))
             .children(open.map(|group| {
                 v_flex()
                     .w_full()
@@ -2022,83 +1949,6 @@ impl Sidebar {
                 self.render_system_agents(cx)
                     .map(|row| div().w_full().pt(px(8.0)).child(row)),
             )
-            .into_any_element()
-    }
-
-    /// A machine's orchestrator while it is not running: a quiet dashed card
-    /// that starts it, so the one agent that steers the others is always a
-    /// click away in the list where the others are.
-    fn render_orchestrator_placeholder(
-        &self,
-        connection_id: String,
-        machine: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let hover_border = okena_ui::theme::with_alpha(t.term_magenta, 0.6);
-        let broker = self.request_broker.clone();
-        let selector = format!("agent-orchestrator-start-{connection_id}");
-        h_flex()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .cursor_pointer()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .py(px(7.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_dashed()
-            .border_color(okena_ui::theme::with_alpha(t.border, 0.9))
-            .hover(move |s| s.border_color(hover_border))
-            .child(
-                svg()
-                    .path("icons/sparkles.svg")
-                    .flex_shrink_0()
-                    .size(px(13.0))
-                    .text_color(rgb(t.term_magenta)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(okena_ui::tokens::ui_text(13.0, cx))
-                            .text_color(rgb(t.text_primary))
-                            .child(match &machine {
-                                Some(name) => format!("Orchestrator · {name}"),
-                                None => "Orchestrator".to_string(),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_ms(cx))
-                            .text_color(rgb(t.text_muted))
-                            .child("Not running · click to start"),
-                    ),
-            )
-            .child(
-                svg()
-                    .path("icons/play.svg")
-                    .flex_shrink_0()
-                    .size(px(12.0))
-                    .text_color(rgb(t.text_muted)),
-            )
-            .on_click(move |_, _window, cx| {
-                let connection_id = connection_id.clone();
-                broker.update(cx, |b, cx| {
-                    b.push_workbench_request(
-                        okena_workspace::requests::WorkbenchRequest::OpenOrchestrator {
-                            connection_id,
-                        },
-                        cx,
-                    );
-                });
-            })
             .into_any_element()
     }
 
@@ -2196,8 +2046,7 @@ impl Sidebar {
                     .when(!folded, |d| {
                         let key = bucket.id.clone().unwrap_or_default();
                         let has_pinned = !bucket.pinned.is_empty();
-                        d.children(bucket.lead)
-                            .children(bucket.pinned)
+                        d.children(bucket.pinned)
                             // Below its last pinned agent: still pinned, after
                             // every pinned one.
                             .when(has_pinned, |d| {
@@ -2417,6 +2266,41 @@ impl Sidebar {
                             cx.notify();
                         }),
                     ),
+            );
+        }
+        // A free-form agent can be kept as a resident; one on a task or a
+        // document ends with it.
+        let resident_on = self
+            .workspace
+            .read(cx)
+            .project(&id)
+            .filter(|p| p.can_be_resident())
+            .map(|p| {
+                p.connection_id.clone().unwrap_or_else(|| {
+                    okena_transport::client::LOCAL_DAEMON_CONNECTION_ID.to_string()
+                })
+            });
+        if let Some(connection_id) = resident_on {
+            let form = okena_workspace::requests::ResidentForm::Adopt {
+                project_id: id.clone(),
+                name: name.clone(),
+            };
+            panel = panel.child(
+                okena_ui::menu::menu_item(
+                    "agent-menu-resident",
+                    "icons/bot.svg",
+                    "Make resident…",
+                    &t,
+                )
+                .debug_selector(|| "agent-menu-resident".to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.agent_menu = None;
+                        this.request_resident_form(connection_id.clone(), form.clone(), cx);
+                        cx.notify();
+                    }),
+                ),
             );
         }
         let rename_id = id.clone();

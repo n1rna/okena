@@ -506,6 +506,7 @@ mod tests {
             spaces: Vec::new(),
             active_space: okena_core::spaces::default_space_id(),
             orchestrator_enabled: true,
+            residents: Vec::new(),
             state_version: 1,
             machine_id: None,
             supports_start_page: false,

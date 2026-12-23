@@ -30,6 +30,12 @@ export interface StateResponse {
   active_space?: string;
   /** Whether the daemon's orchestrator is enabled (`automations.orchestrator.enabled`). */
   orchestrator_enabled?: boolean;
+  /**
+   * The daemon's residents (docs/reference/residents.md): the orchestrator
+   * first while enabled, then `automations.residents`, running or not.
+   * Absent from a daemon that predates residents.
+   */
+  residents?: ApiResident[];
   /** Open Claude remote dialogs per terminal id; terminals without one are absent. */
   claude_dialogs?: Record<string, number>;
   /** Terminals whose `claude` is connected to Claude remote. */
@@ -241,7 +247,17 @@ export type AgentPurpose =
   | { kind: "freeform_edit"; root: string; path: string }
   | { kind: "automation"; job: string }
   | { kind: "orchestrator" }
+  | { kind: "resident"; id: string }
   | { kind: "extension"; extension: string; item?: string; item_label?: string };
+
+/** One resident: a long-lived agent kept one of, known by its name. */
+export interface ApiResident {
+  id: string;
+  name: string;
+  role?: string;
+  /** `#rrggbb`. */
+  color: string;
+}
 
 export interface TaskId {
   provider: string;
@@ -705,6 +721,8 @@ export type ActionRequest =
   /** `goal`: null stops the loop, "" is the configured default, else "reviewed" | "merged". */
   | { action: "loop_set"; project_id: string; goal: string | null }
   | { action: "orchestrator_open" }
+  /** Start or resume a resident (`orchestrator` among them); replies `{project_id, started}`. */
+  | { action: "resident_open"; resident: string }
   /** Replies `{loops, orchestrator, runs}`: what the PR loops and the orchestrator are doing. */
   | { action: "supervisor_status" }
   | { action: "list_actions" }
