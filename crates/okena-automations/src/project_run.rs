@@ -10,8 +10,8 @@ use okena_core::agent_loop::{AgentLoop, LoopGoal, LoopPhase};
 use okena_core::api::VerificationVerdict;
 use okena_core::harness::AgentState;
 use okena_core::project_run::{
-    Blocker, MAX_PARALLEL, ProjectRun, QaPhase, RunControl, RunEvent, RunNote, RunStatus,
-    RunTicket, TicketPhase, TicketRole,
+    Blocker, ClosePhase, MAX_PARALLEL, ProjectRun, QaPhase, RunControl, RunEvent, RunNote,
+    RunStatus, RunTicket, TicketPhase, TicketRole,
 };
 use okena_core::tasks::{Task, TaskBlocker, TaskState};
 
@@ -291,6 +291,8 @@ pub struct Plan {
     pub rerun_qa: bool,
     /// No fix ticket came after a failed round: file one.
     pub file_fix: bool,
+    /// QA passed: start the agent that closes the run's change.
+    pub close: bool,
     /// The run is over.
     pub finished: Option<RunStatus>,
 }
@@ -298,6 +300,44 @@ pub struct Plan {
 /// Why a ticket is [`TicketPhase::External`] while another machine or
 /// session claims it (`okena_core::claims`).
 pub const CLAIMED_ELSEWHERE: &str = "claimed elsewhere";
+
+/// Closing the run's change, once QA passed: whether to start the close-out
+/// agent now. One try: a start that never answered (the daemon restarted
+/// mid-start) counts as failed, since the agent may well be running.
+fn close_step(run: &mut ProjectRun) -> bool {
+    if run.change().is_none() {
+        return false;
+    }
+    match run.close.phase {
+        ClosePhase::Waiting => true,
+        ClosePhase::Starting => {
+            close_failed(
+                run,
+                "okena restarted while its agent was starting; look for its session".into(),
+            );
+            false
+        }
+        ClosePhase::Started | ClosePhase::Failed | ClosePhase::Unknown => false,
+    }
+}
+
+/// The close-out agent could not be started: the run ends without it.
+pub fn close_failed(run: &mut ProjectRun, reason: String) {
+    run.close.phase = ClosePhase::Failed;
+    run.close.reason = reason;
+}
+
+/// What the run says when it is over; a change left open is said with it.
+pub fn end_text(run: &ProjectRun, status: RunStatus) -> String {
+    let name = &run.spec.group_name;
+    if status != RunStatus::Done {
+        return format!("{name}: QA gave up");
+    }
+    match run.close_line() {
+        Some(line) if run.close.phase == ClosePhase::Failed => format!("{name} is done. {line}"),
+        _ => format!("{name} is done"),
+    }
+}
 
 /// Decide what to start. `claimed` are the issue ids whose ticket carries the
 /// claim label (another machine, a session started by hand or from outside
@@ -378,7 +418,13 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
     }
     match run.qa.phase {
         QaPhase::Waiting => out.start_qa = true,
-        QaPhase::Passed => out.finished = Some(RunStatus::Done),
+        QaPhase::Passed => {
+            // The run ends on the tick after the close-out was tried.
+            out.close = close_step(run);
+            if !out.close {
+                out.finished = Some(RunStatus::Done);
+            }
+        }
         QaPhase::GaveUp => out.finished = Some(RunStatus::Failed),
         QaPhase::Failed => {
             let fixes = run
@@ -1273,5 +1319,85 @@ mod tests {
             2,
             "attempts are not capped"
         );
+    }
+
+    /// Every build done and QA passed, on a run carrying `change`.
+    fn passed(change: Option<&str>) -> ProjectRun {
+        let mut r = run();
+        r.spec.group_name = "Search".into();
+        r.spec.change = change.map(str::to_string);
+        for t in r.tickets.iter_mut() {
+            t.phase = TicketPhase::Done;
+        }
+        r.qa.phase = QaPhase::Passed;
+        r
+    }
+
+    #[test]
+    fn a_passed_run_closes_its_change_once_and_then_ends() {
+        let mut r = passed(Some("add-search"));
+        let p = plan(&mut r, &[]);
+        assert!(p.close);
+        assert_eq!(p.finished, None, "not over until the close-out was tried");
+        r.close.phase = ClosePhase::Started;
+        let p = plan(&mut r, &[]);
+        assert!(!p.close);
+        assert_eq!(p.finished, Some(RunStatus::Done));
+        assert_eq!(end_text(&r, RunStatus::Done), "Search is done");
+    }
+
+    #[test]
+    fn a_run_without_a_change_ends_as_it_did() {
+        for change in [None, Some(" ")] {
+            let p = plan(&mut passed(change), &[]);
+            assert!(!p.close);
+            assert_eq!(p.finished, Some(RunStatus::Done));
+        }
+    }
+
+    #[test]
+    fn a_verify_ticket_closed_by_hand_closes_the_change_too() {
+        let mut r = passed(Some("add-search"));
+        r.qa.phase = QaPhase::Waiting;
+        let verify = r.verify().expect("a Verify ticket").clone();
+        let done = task(
+            &verify.issue_id,
+            &verify.key,
+            &verify.title,
+            TaskState::Done,
+        );
+        merge_tickets(&mut r, &[done], &[], 9);
+        assert_eq!(r.qa.phase, QaPhase::Passed);
+        assert!(plan(&mut r, &[]).close);
+    }
+
+    #[test]
+    fn a_close_out_cut_short_or_refused_is_not_tried_again_and_the_run_ends_done() {
+        // Saved as starting, then the daemon restarted.
+        let mut r = passed(Some("add-search"));
+        r.close.phase = ClosePhase::Starting;
+        let p = plan(&mut r, &[]);
+        assert!(!p.close, "never a second agent");
+        assert_eq!(p.finished, Some(RunStatus::Done));
+        assert_eq!(r.close.phase, ClosePhase::Failed);
+
+        let mut r = passed(Some("add-search"));
+        close_failed(&mut r, "no agent".into());
+        let p = plan(&mut r, &[]);
+        assert!(!p.close);
+        assert_eq!(p.finished, Some(RunStatus::Done));
+        assert_eq!(
+            end_text(&r, RunStatus::Done),
+            "Search is done. Change add-search was not closed: no agent"
+        );
+    }
+
+    #[test]
+    fn a_paused_or_stopped_run_does_not_close_its_change() {
+        for status in [RunStatus::Paused, RunStatus::Stopped] {
+            let mut r = passed(Some("add-search"));
+            r.status = status;
+            assert!(!plan(&mut r, &[]).close);
+        }
     }
 }

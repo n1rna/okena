@@ -504,7 +504,7 @@ mod tests {
             SpecDetect => Some("haiku"),
             // The orchestrator runs the model its settings name, else the CLI's.
             // A run's lead too: it is sent within `agent-session`.
-            AgentSession | Orchestrator | ProjectRunLead => None,
+            AgentSession | Orchestrator | ProjectRunLead | SpecClose => None,
             // Reading and grouping, every few minutes: not the dearest model.
             FleetCurator => Some("sonnet"),
             // Sent into a session already running on its own model.
@@ -1108,6 +1108,80 @@ mod tests {
             assert!(b.text().contains(needle), "missing {needle}: {}", b.text());
         }
         assert_eq!(Flow::ProjectRunLead.sent_within(), Some(Flow::AgentSession));
+    }
+
+    #[test]
+    fn a_close_out_opens_a_draft_and_leaves_accepting_to_the_person() {
+        for partial in ["spec-close-skill", "spec-close-cli"] {
+            let how = super::render(
+                &super::defaults::partial_body(partial).expect("partial"),
+                &vars(&[("change", "add-search"), ("cli", "scripts/openspec.sh")]),
+            );
+            assert!(how.is_complete(), "{partial}: {:?}", how.unknown);
+            let b = brief(
+                Flow::SpecClose,
+                &[],
+                &vars(&[
+                    ("change", "add-search"),
+                    ("project", "Search"),
+                    ("url", "https://linear.app/acme/project/search"),
+                    ("key", "ENG-4"),
+                    ("results", "- Search finds a match: passed"),
+                    ("workflow", &how.text),
+                ]),
+            );
+            assert!(b.rendered.is_complete(), "{:?}", b.rendered.unknown);
+            for needle in [
+                "`add-search`",
+                "- Search finds a match: passed",
+                "scripts/openspec.sh",
+                "**draft**",
+                "already archived",
+                "Never merge it",
+                "Not proven",
+                "- Result: pass | fail | not run | waived",
+                "auto-merge",
+                "`ready_for_review`",
+                "\"phase\": \"testing\"",
+                "\"phase\": \"done\"",
+            ] {
+                assert!(b.text().contains(needle), "missing {needle}: {}", b.text());
+            }
+        }
+        let skill = super::defaults::partial_body("spec-close-skill").unwrap();
+        for needle in [
+            "/build {change} close",
+            "/build {change} accept",
+            "scripts/openspec_trace.py {change} --stage close",
+        ] {
+            assert!(skill.contains(needle), "missing {needle}: {skill}");
+        }
+        assert!(builtin(Flow::SpecClose).contains("spec/{change}-archive"));
+        assert_eq!(Flow::SpecClose.sent_within(), Some(Flow::AgentSession));
+    }
+
+    #[test]
+    fn shaping_asks_how_to_verify_and_qa_tests_that_plan() {
+        for flow in [Flow::SpecBuild, Flow::SessionToSpec] {
+            let filled: Vars = flow
+                .variables()
+                .iter()
+                .map(|v| (*v, "x".to_string()))
+                .collect();
+            let text = brief(flow, &[], &filled).rendered.text;
+            for needle in [
+                "verification.md",
+                "- Agreed: OPEN",
+                "- By: person | agent | test",
+                "## Not verified",
+            ] {
+                assert!(text.contains(needle), "{flow} is missing {needle}: {text}");
+            }
+        }
+        let qa = builtin(Flow::ProjectVerify);
+        for needle in ["verification.md", "origin/spec/<id>", "By: person", "OPEN"] {
+            assert!(qa.contains(needle), "missing {needle}: {qa}");
+        }
     }
 
     #[test]

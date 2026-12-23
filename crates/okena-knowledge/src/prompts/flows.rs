@@ -115,6 +115,10 @@ pub enum Flow {
     /// whole on its Verify ticket, and file a fix ticket for each failure.
     /// Rendered into `task-start`'s note, like [`Flow::TaskVerify`].
     ProjectVerify,
+    /// Closing the OpenSpec change of a project run whose QA passed: a draft
+    /// archive PR with the evidence, for a person to accept. Rendered into
+    /// `agent-session`'s goal.
+    SpecClose,
     /// The lead of a project run: an orchestrator scoped to one run, opened
     /// in the repository's main checkout, that watches the workers the run
     /// starts, answers and unblocks them and keeps the person told. Rendered
@@ -164,6 +168,7 @@ impl Flow {
             Flow::SessionToSpec => "session-to-spec",
             Flow::SessionToTask => "session-to-task",
             Flow::ProjectVerify => "project-verify",
+            Flow::SpecClose => "spec-close",
             Flow::ProjectRunLead => "project-run-lead",
             Flow::WireframeCreate => "wireframe-create",
         }
@@ -203,6 +208,7 @@ impl Flow {
             Flow::SessionToSpec => "Turn a session into a spec",
             Flow::SessionToTask => "Turn a session into a task",
             Flow::ProjectVerify => "Project run: QA",
+            Flow::SpecClose => "Project run: close the change",
             Flow::ProjectRunLead => "Project run: lead",
             Flow::WireframeCreate => "Draw a wireframe",
         }
@@ -442,6 +448,20 @@ impl Flow {
                 "round",
                 "previous",
             ],
+            Flow::SpecClose => &[
+                // The change to close, its Linear project and page.
+                "change",
+                "project",
+                "url",
+                // The Verify ticket.
+                "key",
+                // QA's steps with their outcome and evidence, one line each,
+                // or the `spec-close-no-qa` partial.
+                "results",
+                // How to archive here: the `spec-close-skill` partial when
+                // the repository has its own `/build`, else `spec-close-cli`.
+                "workflow",
+            ],
             Flow::ProjectRunLead => &[
                 // The Linear project, its page, and the OpenSpec change it
                 // carries (the `project-run-change` partial, or empty).
@@ -511,6 +531,7 @@ impl Flow {
             Flow::SessionToSpec,
             Flow::SessionToTask,
             Flow::ProjectVerify,
+            Flow::SpecClose,
             Flow::ProjectRunLead,
             Flow::WireframeCreate,
         ]
@@ -522,7 +543,7 @@ impl Flow {
     pub const fn sent_within(self) -> Option<Flow> {
         match self {
             Flow::TaskVerify | Flow::ProjectVerify => Some(Flow::TaskStart),
-            Flow::ProjectRunLead => Some(Flow::AgentSession),
+            Flow::ProjectRunLead | Flow::SpecClose => Some(Flow::AgentSession),
             _ => None,
         }
     }

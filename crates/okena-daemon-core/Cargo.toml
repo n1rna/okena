@@ -25,6 +25,7 @@ okena-theme = { path = "../okena-theme", default-features = false }
 # daemon links no gpui.
 okena-app-core = { path = "../okena-app-core", default-features = false }
 okena-knowledge = { path = "../okena-knowledge" }
+okena-openspec = { path = "../okena-openspec" }
 # Task backend connections: the daemon owns the credential file, so adding,
 # renaming and removing a connection happens here.
 okena-tasks = { path = "../okena-tasks" }

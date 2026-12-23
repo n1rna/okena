@@ -11,6 +11,8 @@ What the session did:
 
 {workflow}
 
+{>spec-verification}
+
 This change is written after the work, so adapt the process:
 - Read the branches, commits and pull requests above before you ask me anything; interview me only about what they leave open.
 - The proposal says what was built and why. `tasks.md` has a group for the work already done and a group for each piece that is left.

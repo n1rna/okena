@@ -42,6 +42,7 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::SessionToSpec => include_str!("templates/briefs/session-to-spec.md"),
         Flow::SessionToTask => include_str!("templates/briefs/session-to-task.md"),
         Flow::ProjectVerify => include_str!("templates/briefs/project-verify.md"),
+        Flow::SpecClose => include_str!("templates/briefs/spec-close.md"),
         Flow::ProjectRunLead => include_str!("templates/briefs/project-run-lead.md"),
         Flow::WireframeCreate => include_str!("templates/briefs/wireframe-create.md"),
     }
@@ -246,6 +247,22 @@ pub const PARTIALS: &[(&str, &str)] = &[
     (
         "spec-build-cli",
         include_str!("templates/partials/spec-build-cli.md"),
+    ),
+    (
+        "spec-verification",
+        include_str!("templates/partials/spec-verification.md"),
+    ),
+    (
+        "spec-close-skill",
+        include_str!("templates/partials/spec-close-skill.md"),
+    ),
+    (
+        "spec-close-cli",
+        include_str!("templates/partials/spec-close-cli.md"),
+    ),
+    (
+        "spec-close-no-qa",
+        include_str!("templates/partials/spec-close-no-qa.md"),
     ),
 ];
 
