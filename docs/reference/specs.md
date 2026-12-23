@@ -168,7 +168,7 @@ by the [`spec-build`](knowledge.md#flows) flow:
 | The root has | The brief says |
 |---|---|
 | `.claude/skills/build/SKILL.md` | Run `/build` with the idea and sources and follow the skill, running OpenSpec as it says (`scripts/openspec.sh` when the repository pins the CLI there). The skill dispatches with intake labels (`okena:build`, `okena:build-n-merge`), which cmd-twr's label intake picks up and starts in okena; the brief has the agent say which tickets it labelled. |
-| no `/build` | Interview, `openspec new change`, write the artifacts from `openspec instructions`, split `tasks.md` into independent groups, validate, then file one task per group with okena's task tools and start an agent per group. |
+| no `/build` | Interview, `openspec new change`, write the artifacts from `openspec instructions`, write `verification.md`, split `tasks.md` into groups, validate, then file one task per group and a Verify ticket with okena's task tools and start an agent per group. A group with `- Depends on: group N` under its heading is blocked by that group's ticket in Linear and starts once that one merged. |
 
 okena calls no Slack, Notion, Granola or Linear API for the sources. The brief
 lists each link with the connector to read it with, and quotes pasted notes
@@ -179,6 +179,45 @@ content. okena does not scaffold the change: the process picks its id.
 Each agent the process dispatches, by an intake label (through cmd-twr) or `okena_start_work`,
 [claims its ticket](automations.md#ticket-claims) as it starts, so a ticket
 already worked on, here or on another machine, is not started twice.
+
+### How a change is verified
+
+The `spec-build` and `session-to-spec` briefs have the agent ask the author how
+the change is to be tested (where, with what data and account, who signs off,
+what evidence convinces them), with a recommendation, and write the answer to
+`openspec/changes/<id>/verification.md`:
+
+```markdown
+# Verification
+
+## Approach
+- Where: / - Data: / - Who signs off: / - Evidence:
+- Agreed: by <person>, <date>      (or OPEN)
+
+## Steps
+
+### 1. <title>
+- Do: / - Expect:
+- Proves: <scenario names; separated by semicolons>
+- By: person | agent | test
+- Screen: design/x.png             (optional)
+- Result: pass | fail | not run | waived — <evidence, or who waived it>
+
+## Not verified
+- <what the plan leaves out>
+```
+
+- `Agreed: OPEN` is a question nobody answered. It does not hold up building;
+  it is asked again before dispatch and at QA, and it blocks acceptance.
+- [QA](automations.md#project-runs) uses the steps as its plan and leaves
+  `By: person` steps to the person.
+- `Result` is written by the agent that
+  [closes the change](automations.md#closing-the-change), from the QA run; a
+  person's steps get theirs from the person. A step without one was not run.
+- The change is acceptable when every step is `pass` or `waived` and `Agreed`
+  is not `OPEN`.
+
+The file is a convention between the agents: okena itself does not parse it.
 
 ### The link
 
@@ -452,7 +491,7 @@ The section's first line, when the change needs a person, most urgent first:
 | Needs your input | An open ticket has `okena:needs-you` or `cmd-twr:needs-you`, or an agent on the change reported `needs_input` or `blocked`. |
 | Agent failed | An open ticket has `okena:failed` or `cmd-twr:failed`. |
 | Ready to test | Every group's ticket is closed (with no ticket state, every task ticked), or the agent reported phase `testing`, and the Verify ticket is not closed. |
-| Tested: run `/build` to archive | The Verify ticket is done and the change is not archived. |
+| Tested: run `/build` to archive | The Verify ticket is done and the change is not archived. A [project run](automations.md#closing-the-change) starts an agent for this itself. |
 
 The sidebar and notifications learn the same through the agents themselves: the
 `spec-build` brief tells the agent to report `needs_input` for an interview

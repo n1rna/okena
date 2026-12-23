@@ -441,6 +441,9 @@ pub(super) fn collect_project(
         if let Some(s) = &run.qa.session {
             wanted.push((s.clone(), None, "QA".to_string()));
         }
+        if let Some(s) = &run.close.session {
+            wanted.push((s.clone(), None, "Close-out".to_string()));
+        }
     }
     let now = now_ms();
     let mut worktrees: Vec<WorktreeFacts> = Vec::new();

@@ -649,14 +649,57 @@ Each minute, and right after any control, an active run:
    - The agent tests the base branch with the test-plan tools, files a fix
      ticket under the Verify ticket for each failure, and records a verdict
      (`okena_test_run_finish`).
-   - **Passed** ends the run as done.
+   - The steps come from the change's
+     [`verification.md`](specs.md#how-a-change-is-verified) when it has one.
+     The agent never passes a step marked `By: person`: it records it
+     `skipped` ("left to a person").
+   - **Passed** means every step passed except those left to a person. It
+     [closes the change](#closing-the-change) when the run has one, then ends
+     the run as done. With no step left to a person the agent also moves the
+     Verify ticket to Done; with one left it leaves the ticket open and lists
+     those steps on it. A pass is therefore not an acceptance: the person
+     accepts on the archive PR. Closing the Verify ticket by hand counts as a
+     pass.
    - **Failed** waits for the agent's fix tickets, which the run dispatches.
      When none comes within two minutes, the run files one itself with the
      failed steps. Once the fixes are done, the QA session is told to test
      again (`project-verify-again`), or a new one starts when it was closed.
    - After `max_qa_rounds` failed rounds the run fails. A QA session that
      ends with no verdict stops QA until **Retry QA**.
-5. With no Verify ticket, the run is done when every build ticket is.
+5. With no Verify ticket, the run is done when every build ticket is, and its
+   change is left open.
+
+### Closing the change
+
+A run whose spec has a `change` starts one more agent once QA passed, before
+it ends: a session `Close <change>` on the `spec-close` flow, with the run's
+agent and model, in the repository's main checkout. The brief has it cut its
+own worktree from the base branch, so neither that checkout nor QA's leftovers
+get into the pull request. It is told QA's steps with their outcomes and
+evidence. It is not nested under the run's lead: the person answers it.
+
+The agent works on the branch `spec/<change>-archive`. It runs
+`/build <change> close` when the repository has a `/build` skill (and
+`/build <change> accept` once the person accepts), else archives with the `openspec` CLI, and stops when the change is
+already archived or has an open archive PR. It writes each step's result into
+`verification.md`, opens the archive PR as a **draft** listing every step with
+its evidence and what is not proven, and reports phase `testing` and
+`ready_for_review`. The person accepts by marking the PR ready or telling the
+agent; only then does it request one reviewer and turn on auto-merge. okena
+does not watch the PR for that: an agent that is idle learns of a PR marked
+ready the next time it is messaged.
+
+It is tried once, kept on the run as `close` (`phase`, `session`, `reason`):
+
+| `phase` | Means |
+|---|---|
+| `waiting` | QA has not passed, or the run has no change. Not written to the file. |
+| `starting` | Saved before the start is sent. Found again after a restart it becomes `failed`, since that agent may be running: it is never started twice. |
+| `started` | The agent was started (`session`). The run ends as done on its next tick and does not follow it further. |
+| `failed` | It could not be started (`reason`). The run still ends as done; its last event, a warning toast and its attention line say the change was not closed. |
+
+A paused run closes its change once resumed. A run that finished before this
+existed is not reopened to close its change.
 
 Controls (`ActionRequest::ProjectRunControl { run_id, control }`):
 

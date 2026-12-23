@@ -10,6 +10,8 @@ Take this idea through the OpenSpec process of the repository at `{root_path}`:
 
 {workflow}
 
+{>spec-verification}
+
 {>naming}
 
 Keep okena told where the change stands with `okena_report_spec`, sending only what changed:

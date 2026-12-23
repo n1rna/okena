@@ -366,6 +366,44 @@ pub struct QaState {
     pub waited: u32,
 }
 
+/// Where closing the run's OpenSpec change is, once QA passed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosePhase {
+    /// QA has not passed yet, or the run carries no change.
+    #[default]
+    Waiting,
+    /// The close-out agent's start was sent. Saved before it is sent, so a
+    /// restart mid-start is never followed by a second one.
+    Starting,
+    /// The close-out agent was started: it opens the draft archive PR.
+    Started,
+    /// The agent could not be started. The run ends all the same.
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The one try at closing the run's change
+/// (`docs/reference/automations.md#closing-the-change`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloseState {
+    pub phase: ClosePhase,
+    /// The close-out agent's session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Why it could not be started.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+impl CloseState {
+    fn is_untouched(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A line a person added for every worker started after it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunNote {
@@ -397,6 +435,9 @@ pub struct ProjectRun {
     pub notes: Vec<RunNote>,
     #[serde(default)]
     pub qa: QaState,
+    /// Closing the change after QA passed. Absent on a run from before it.
+    #[serde(default, skip_serializing_if = "CloseState::is_untouched")]
+    pub close: CloseState,
     /// The session every agent of the run is nested under (`started_by`):
     /// the run's own lead (see [`ProjectRun::lead_opened`]). A run from
     /// before leads used the first worker it started that was still open.
@@ -441,6 +482,7 @@ impl ProjectRun {
             tickets: Vec::new(),
             notes: Vec::new(),
             qa: QaState::default(),
+            close: CloseState::default(),
             lead: None,
             lead_opened: false,
             repo_id: String::new(),
@@ -468,6 +510,31 @@ impl ProjectRun {
 
     pub fn verify(&self) -> Option<&RunTicket> {
         self.tickets.iter().find(|t| t.role == TicketRole::Verify)
+    }
+
+    /// The OpenSpec change the run carries, when it names one.
+    pub fn change(&self) -> Option<&str> {
+        self.spec
+            .change
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+    }
+
+    /// Where closing the change is, in a line; `None` while there is nothing
+    /// to say.
+    pub fn close_line(&self) -> Option<String> {
+        let change = self.change()?;
+        match self.close.phase {
+            ClosePhase::Starting | ClosePhase::Started => {
+                Some(format!("An agent was started to close change {change}"))
+            }
+            ClosePhase::Failed => Some(format!(
+                "Change {change} was not closed: {}",
+                self.close.reason
+            )),
+            ClosePhase::Waiting | ClosePhase::Unknown => None,
+        }
     }
 
     /// Record `text` in the log.
@@ -538,6 +605,9 @@ impl ProjectRun {
                 self.qa.rounds
             )),
             _ => {}
+        }
+        if self.close.phase == ClosePhase::Failed {
+            out.extend(self.close_line());
         }
         if let Some(e) = &self.last_error {
             out.push(e.clone());
@@ -619,6 +689,36 @@ mod tests {
         assert_eq!(t.phase, TicketPhase::Unknown);
         let s: RunStatus = serde_json::from_value(serde_json::json!("hibernating")).unwrap();
         assert_eq!(s, RunStatus::Unknown);
+    }
+
+    #[test]
+    fn a_run_from_before_close_outs_reads_and_an_untouched_one_writes_nothing() {
+        let run = ProjectRun::new("r", ProjectRunSpec::new("linear", "p"), 0);
+        let json = serde_json::to_value(&run).unwrap();
+        assert!(json.get("close").is_none(), "{json}");
+        let back: ProjectRun = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back.close, CloseState::default());
+
+        let mut newer = json;
+        newer["close"] = serde_json::json!({ "phase": "teleporting", "shape": "round" });
+        let back: ProjectRun = serde_json::from_value(newer).unwrap();
+        assert_eq!(back.close.phase, ClosePhase::Unknown);
+    }
+
+    #[test]
+    fn a_change_that_was_not_closed_needs_a_person() {
+        let mut run = ProjectRun::new("r", ProjectRunSpec::new("linear", "p"), 0);
+        run.close.phase = ClosePhase::Failed;
+        run.close.reason = "no agent".into();
+        assert!(run.attention().is_empty(), "no change, nothing to close");
+        run.spec.change = Some("add-search".into());
+        assert_eq!(
+            run.attention(),
+            vec!["Change add-search was not closed: no agent"]
+        );
+        run.close.phase = ClosePhase::Started;
+        assert!(run.attention().is_empty());
+        assert!(run.close_line().unwrap().contains("add-search"));
     }
 
     #[test]

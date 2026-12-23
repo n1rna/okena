@@ -238,6 +238,7 @@ pub(super) fn collect(
                     .iter()
                     .filter_map(|t| t.session.clone())
                     .chain(run.qa.session.clone())
+                    .chain(run.close.session.clone())
                     .collect(),
                 progress: (done as u32, total as u32),
             }

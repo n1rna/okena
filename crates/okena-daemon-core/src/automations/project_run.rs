@@ -14,7 +14,7 @@ use okena_automations::AutomationsConfig;
 use okena_automations::project_run::{self as decide, ControlEffect, SessionView, Verification};
 use okena_core::api::VerificationStepState;
 use okena_core::project_run::{
-    ProjectRun, ProjectRunSpec, QaPhase, RunControl, RunStatus, TicketPhase, TicketRole,
+    ClosePhase, ProjectRun, ProjectRunSpec, QaPhase, RunControl, RunStatus, TicketPhase, TicketRole,
 };
 use okena_core::tasks::{GroupAxis, Task, TaskBlocker, TaskId, TaskKind, TaskState};
 use okena_state::Toast;
@@ -169,6 +169,32 @@ fn no_session_reason(reply: &serde_json::Value) -> String {
     } else {
         format!("the start opened no agent session — {}", failed.join("; "))
     }
+}
+
+/// QA's last finished run for the close-out: every step with its outcome,
+/// the agent's reason and where the evidence is.
+fn qa_results(run: &okena_core::api::VerificationRun) -> String {
+    let mut lines: Vec<String> = run
+        .steps
+        .iter()
+        .map(|s| {
+            let mut line = format!("- {}: {}", s.title, s.state.label());
+            if let Some(why) = &s.reason {
+                line.push_str(&format!(" — {why}"));
+            }
+            for e in [&s.evidence.url, &s.evidence.screenshot_path]
+                .into_iter()
+                .flatten()
+            {
+                line.push_str(&format!(" ({e})"));
+            }
+            line
+        })
+        .collect();
+    if let Some(summary) = &run.summary {
+        lines.push(format!("\nQA's summary: {summary}"));
+    }
+    lines.join("\n")
 }
 
 impl Engine {
@@ -422,14 +448,15 @@ impl Engine {
         if plan.file_fix {
             self.file_fix(&mut run).await;
         }
+        if plan.close {
+            self.start_close(&mut run).await;
+        }
         if let Some(status) = plan.finished {
             run.status = status;
-            let text = match status {
-                RunStatus::Done => format!("{} is done", run.spec.group_name),
-                _ => format!("{}: QA gave up", run.spec.group_name),
-            };
+            let text = decide::end_text(&run, status);
             run.log(now, text.clone());
             self.toast(match status {
+                RunStatus::Done if run.close.phase == ClosePhase::Failed => Toast::warning(text),
                 RunStatus::Done => Toast::success(text),
                 _ => Toast::error(text),
             });
@@ -926,6 +953,115 @@ impl Engine {
         self.render_flow(okena_knowledge::prompts::Flow::ProjectVerify, &vars)
     }
 
+    /// QA passed: start the one agent that closes the run's change. It starts
+    /// in the repository's main checkout and cuts its own worktree from the
+    /// base branch; the QA session's checkout holds test leftovers. Not
+    /// nested under the run's lead: its "ready for review" is the person's to
+    /// answer, and the run is about to end.
+    async fn start_close(&mut self, run: &mut ProjectRun) {
+        let now = now_secs();
+        let Some(change) = run.change().map(str::to_string) else {
+            return;
+        };
+        // Saved before the start: a restart from here on never starts a
+        // second agent.
+        run.close.phase = ClosePhase::Starting;
+        self.store(run);
+        match self.open_close(run, &change).await {
+            Ok(session) => {
+                run.close.phase = ClosePhase::Started;
+                run.close.session = Some(session);
+                run.log(
+                    now,
+                    format!("QA passed: started an agent to close {change}"),
+                );
+            }
+            Err(e) => {
+                log::warn!("[automations] run {}: closing {change}: {e}", run.id);
+                // Logged and toasted with the run's end, on its next tick.
+                decide::close_failed(run, e);
+            }
+        }
+        self.store(run);
+    }
+
+    async fn open_close(&mut self, run: &mut ProjectRun, change: &str) -> Result<String, String> {
+        let agent = self.run_agent(run)?;
+        let mut start = serde_json::json!({
+            "action": "agent_start_session",
+            "goal": self.close_brief(run, change),
+            "name": format!("Close {change}"),
+            "root": run.repo_path,
+            "project_ids": [run.repo_id],
+            "agent_command": agent,
+        });
+        if let Some(model) = run.spec.model.as_deref().filter(|m| !m.trim().is_empty()) {
+            start["model"] = model.into();
+        }
+        let session = self
+            .action(start)
+            .await?
+            .and_then(|v| v["project_id"].as_str().map(str::to_string))
+            .ok_or("its session started without an id")?;
+        let mut spec = serde_json::json!({ "change": change, "phase": "testing" });
+        if let Some(url) = &run.spec.group_url {
+            spec["linear_project"] = url.clone().into();
+        }
+        if let Some(verify) = run.verify() {
+            spec["verify_ticket"] = verify.key.clone().into();
+        }
+        // Best effort: the brief has the agent report the change itself.
+        if let Err(e) = self
+            .action(serde_json::json!({
+                "action": "agent_report_spec", "project_id": session, "spec": spec,
+            }))
+            .await
+        {
+            log::info!("[automations] run {}: linking its close-out: {e}", run.id);
+        }
+        Ok(session)
+    }
+
+    fn close_brief(&self, run: &ProjectRun, change: &str) -> String {
+        let results = {
+            let ws = self.workspace.lock();
+            run.qa
+                .session
+                .as_deref()
+                .and_then(|s| ws.project(s))
+                .and_then(|p| {
+                    p.verification_runs
+                        .iter()
+                        .filter(|r| r.is_finished())
+                        .max_by_key(|r| r.created_at)
+                })
+                .map(qa_results)
+        }
+        .unwrap_or_else(|| self.render_text("{>spec-close-no-qa}", &Default::default()));
+        let workflow = okena_openspec::workflow::detect(std::path::Path::new(&run.repo_path));
+        let how = okena_knowledge::prompts::Vars::from([
+            ("change", change.to_string()),
+            ("cli", workflow.cli),
+        ]);
+        let how = if workflow.build_skill {
+            self.render_text("{>spec-close-skill}", &how)
+        } else {
+            self.render_text("{>spec-close-cli}", &how)
+        };
+        let vars = okena_knowledge::prompts::Vars::from([
+            ("change", change.to_string()),
+            ("project", run.spec.group_name.clone()),
+            ("url", run.spec.group_url.clone().unwrap_or_default()),
+            (
+                "key",
+                run.verify().map(|v| v.key.clone()).unwrap_or_default(),
+            ),
+            ("results", results),
+            ("workflow", how),
+        ]);
+        self.render_flow(okena_knowledge::prompts::Flow::SpecClose, &vars)
+    }
+
     /// The fixes are in: tell the QA agent to test again, or start it again.
     async fn rerun_qa(&mut self, run: &mut ProjectRun) {
         let now = now_secs();
@@ -1008,6 +1144,27 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_close_out_is_told_each_step_with_its_evidence() {
+        let run: okena_core::api::VerificationRun = serde_json::from_value(serde_json::json!({
+            "id": "v", "terminal_id": "t", "created_at": 1, "verdict": "passed",
+            "summary": "One step is yours.",
+            "steps": [
+                { "title": "Search finds a match", "state": "passed", "reason": "3 rows",
+                  "evidence": { "url": "http://localhost:3000/search" } },
+                { "title": "A colleague reads the page", "state": "skipped",
+                  "reason": "left to a person" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            qa_results(&run),
+            "- Search finds a match: passed — 3 rows (http://localhost:3000/search)\n\
+             - A colleague reads the page: skipped — left to a person\n\n\
+             QA's summary: One step is yours."
+        );
+    }
 
     #[test]
     fn the_snapshot_filters_by_project_and_puts_active_runs_first() {

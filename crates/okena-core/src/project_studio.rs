@@ -23,7 +23,8 @@ use crate::agent_studio::{
 };
 use crate::api::{CiCheckSummary, CiStatus, VerificationRun, VerificationVerdict};
 use crate::project_run::{
-    MAX_PARALLEL, ProjectRun, QaPhase, RunControl, RunStatus, RunTicket, TicketPhase, TicketRole,
+    ClosePhase, MAX_PARALLEL, ProjectRun, QaPhase, RunControl, RunStatus, RunTicket, TicketPhase,
+    TicketRole,
 };
 use crate::studio_worktrees::WorktreeFacts;
 use crate::test_env::{EnvState, Target, TestEnvRecord};
@@ -286,6 +287,15 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
             } else {
                 hub.rows
                     .push(NodeRow::new("No Verify ticket: no QA at the end"));
+            }
+            if let Some(line) = r.close_line() {
+                let failed = r.close.phase == ClosePhase::Failed;
+                let mut row =
+                    NodeRow::new(line).tone(if failed { Tone::Warn } else { Tone::Accent });
+                if let Some(s) = r.close.session.as_ref().and_then(|s| input.sessions.get(s)) {
+                    row = row.action(StudioAction::FocusSession(s.project_id.clone()));
+                }
+                hub.rows.push(row);
             }
             for note in r.notes.iter().rev().take(2) {
                 hub.rows.push(

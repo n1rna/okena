@@ -7350,6 +7350,7 @@ dependencies = [
  "okena-git",
  "okena-hooks",
  "okena-knowledge",
+ "okena-openspec",
  "okena-remote-server",
  "okena-services",
  "okena-state",

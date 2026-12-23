@@ -432,6 +432,7 @@ an override of your own stays where you put it and simply stops applying.
 | `loop-not-done` | A loop answering an agent that reported done before the goal holds | `pr`, `number`, `url`, `goal`, `missing` |
 | `loop-stalled` | A loop nudging an agent idle with its goal unmet | `pr`, `number`, `url`, `goal`, `missing`, `minutes` |
 | `project-verify` | QA at the end of a [project run](automations.md#project-runs): the Verify ticket's agent tests the base branch with a test environment and the `okena_test_*` tools, files a fix ticket under the Verify ticket for each failure, and records a verdict. Sent within `task-start` as its note. `tickets` lists what the run built; `previous` is the last round's failures, else empty | `project`, `url`, `project_id`, `change`, `key`, `title`, `tickets`, `round`, `previous` |
+| `spec-close` | Closing the OpenSpec change of a [project run](automations.md#closing-the-change) whose QA passed: a draft archive PR with each step's evidence, for a person to accept. Rendered into `agent-session`'s goal. `results` is QA's steps or the `spec-close-no-qa` partial; `workflow` is `spec-close-skill` or `spec-close-cli` | `change`, `project`, `url`, `key`, `results`, `workflow` |
 | `project-run-lead` | The lead of a [project run](automations.md#project-runs): an orchestrator scoped to one run, in the repository's main checkout. It watches the workers the run starts (all nested under it), answers and unblocks them with the orchestrator tools its mode allows, and keeps the person told; it starts no workers itself. Sent within `agent-session` as its goal. `tickets` lists every ticket with its phase; `mode_rule` is the orchestrator mode's rule | `project`, `url`, `change`, `machine`, `repo`, `goal`, `max_parallel`, `tickets`, `mode_rule` |
 | `machine-setup` | The agent that finishes setting up a machine okena [joined over SSH](remote.md) | `machine`, `destination`, `probe`, `repos` |
 | `orchestrator` | This machine's [orchestrator](automations.md#orchestrator), the one session that sees and steers the others. `mode` is `observe`, `nudge` or `act` and `mode_rule` says what it allows; `projects` here is every project on the machine that is not a worktree, one `- name: path` line each, not a block | `machine`, `mode`, `mode_rule`, `projects`, `summary`, `context` |
@@ -469,6 +470,9 @@ the partial it picks.
 | `spec-sources` | Heading over a spec's sources (`{list}`) |
 | `spec-build-skill`, `spec-build-cli` | How `spec-build` runs the process: the repository's `/build` (`{cli}`, `{idea_note}`), or OpenSpec by hand (`{cli}`) |
 | `spec-build-idea` | The repository's `/idea` beside its `/build` |
+| `spec-verification` | Asking the author how a change is to be verified, and the [`verification.md`](specs.md#how-a-change-is-verified) to write; in `spec-build` and `session-to-spec` |
+| `spec-close-skill`, `spec-close-cli` | How `spec-close` archives: the repository's `/build <change> close`, or OpenSpec by hand (`{change}`, `{cli}`) |
+| `spec-close-no-qa` | What `spec-close` is told when QA left no recorded steps |
 | `wireframe-approved`, `wireframe-approved-maker` | A [wireframe](wireframes.md) approved: to the waiting session (`{title}`, `{revision}`, `{feedback}`, `{pull}`, `{where}`) and to the agent that drew it |
 | `wireframe-changes-requested` | What the reviewer asked to change (`{title}`, `{revision}`, `{feedback}`, `{id}`, `{next}`) |
 | `wireframe-open` | Render a `.jsx` screen in OpenPencil (`{screen}`, `{title}`, `{source}`) |
