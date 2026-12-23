@@ -199,6 +199,21 @@ impl ProjectData {
         self.is_agent_session().then_some(AgentPurpose::Work)
     }
 
+    /// Whether this session can be made a resident's: an open free-form one.
+    /// A session about something (a task, a document, a job of the daemon's)
+    /// ends with it, and its card says what it is, which a face does not.
+    pub fn can_be_resident(&self) -> bool {
+        self.is_custom_session()
+            && !self.is_closed()
+            && self.agent_purpose.is_none()
+            && self.worktree_info.is_none()
+            && self.linked_tasks().next().is_none()
+            && self.spec_change.is_none()
+            && self.knowledge_root.is_none()
+            && self.project_scan.is_none()
+            && self.task_draft.is_none()
+    }
+
     /// Whether this agent session was closed, and so belongs in the history
     /// rather than the Agents list. See [`ProjectData::closed_at`].
     pub fn is_closed(&self) -> bool {

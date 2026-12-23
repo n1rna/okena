@@ -3426,6 +3426,18 @@ pub enum ActionRequest {
     /// `orchestrator`), or hand back its open session, resuming its agent
     /// when it was stopped. Replies `{project_id, started}`.
     ResidentOpen { resident: String },
+    /// Make an open free-form session the session of `resident`, which is
+    /// configured first (`automations.residents`), under its `name`. Its agent
+    /// runs on, untold. Refused for a session about something else (a task, a
+    /// document) and while the resident has another open session.
+    ResidentAdopt {
+        project_id: String,
+        resident: String,
+        name: String,
+    },
+    /// Make a resident's session an ordinary free-form one again; its agent
+    /// runs on. Refused for the orchestrator's.
+    ResidentRelease { project_id: String },
     /// The orchestrator: whether it is on, its mode, its session and how that
     /// session is doing, and the wakes sessions have set.
     OrchestratorStatus,

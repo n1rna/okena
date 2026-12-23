@@ -248,10 +248,11 @@ impl Sidebar {
             .collect();
         let has_extensions = !extensions.is_empty();
 
-        let divider = || div().h(px(1.0)).mx(px(12.0)).my(px(6.0)).bg(rgb(t.border));
+        // Edge to edge, like the line under the residents' row below it, and
+        // with no space under it: what follows brings its own.
+        let divider = || div().w_full().h(px(1.0)).mt(px(6.0)).bg(rgb(t.border));
 
         v_flex()
-            .pb(px(2.0))
             .child(self.render_search_row(cx))
             .child(
                 v_flex()

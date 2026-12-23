@@ -6,7 +6,8 @@
 //! are left out of those (`is_resident`). A face shows how its session is
 //! doing (a ring in the state's colour, a dot when it wants you, grey and
 //! asleep when it is not running), its name sits under it, and a click opens
-//! it — starting or resuming it on its machine when it is not running.
+//! it — starting or resuming it on its machine when it is not running. The
+//! row's **+** adds one; a right-click on a face edits or removes it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,7 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::tooltip::Tooltip;
-use okena_core::residents::{ApiResident, Mood, blob_svg};
+use okena_core::residents::{ApiResident, Mood, ORCHESTRATOR_ID, blob_svg};
+use okena_workspace::requests::{ResidentForm, WorkbenchRequest};
 use okena_ui::theme::theme;
 
 use super::Sidebar;
@@ -23,6 +25,17 @@ use crate::agent_card::{CardState, card_state};
 /// The face's size, and the ring's around it.
 const FACE: f32 = 30.0;
 const RING: f32 = 38.0;
+
+/// The menu open on a face.
+#[derive(Clone)]
+pub(crate) struct ResidentMenu {
+    connection_id: String,
+    resident: String,
+    name: String,
+    /// Whether it has an open session.
+    open: bool,
+    at: Point<Pixels>,
+}
 
 /// One face in the row.
 pub(super) struct DockResident {
@@ -47,9 +60,12 @@ pub fn is_resident(p: &okena_workspace::state::ProjectData) -> bool {
         .is_some_and(|purpose| purpose.resident_id().is_some())
 }
 
+/// Faces already made, by colour and mood.
+type FaceCache = Mutex<HashMap<(String, Mood), Arc<Image>>>;
+
 /// The face of a resident in `color` and `mood`, made once per pair.
-fn face(color: &str, mood: Mood) -> Arc<Image> {
-    static FACES: OnceLock<Mutex<HashMap<(String, Mood), Arc<Image>>>> = OnceLock::new();
+pub fn resident_face(color: &str, mood: Mood) -> Arc<Image> {
+    static FACES: OnceLock<FaceCache> = OnceLock::new();
     let mut faces = FACES
         .get_or_init(Default::default)
         .lock()
@@ -152,15 +168,138 @@ impl Sidebar {
                 .w_full()
                 .flex_shrink_0()
                 .flex()
-                .items_start()
-                .gap(px(2.0))
-                .px(px(8.0))
-                .pt(px(8.0))
-                .pb(px(6.0))
+                .items_center()
                 .border_b_1()
                 .border_color(rgb(t.border))
-                .overflow_x_scroll()
-                .children(faces)
+                .child(
+                    div()
+                        .id("residents-faces")
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .gap(px(2.0))
+                        .pl(px(8.0))
+                        .pt(px(4.0))
+                        .pb(px(4.0))
+                        .overflow_x_scroll()
+                        .children(faces),
+                )
+                // Beside the faces, not after them: it stays in reach when
+                // they scroll.
+                .child(
+                    div()
+                        .id("resident-add")
+                        .debug_selector(|| "resident-add".to_string())
+                        .cursor_pointer()
+                        .size(px(22.0))
+                        .mx(px(8.0))
+                        .flex_shrink_0()
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(rgb(t.bg_hover)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path("icons/plus.svg")
+                                .size(px(14.0))
+                                .text_color(rgb(t.text_secondary)),
+                        )
+                        .tooltip(|window, cx| Tooltip::new("New resident").build(window, cx))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.request_new_resident(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Ask for the form that adds a resident to this machine.
+    pub(super) fn request_new_resident(&self, cx: &mut Context<Self>) {
+        self.request_resident_form(
+            okena_transport::client::LOCAL_DAEMON_CONNECTION_ID.to_string(),
+            ResidentForm::Add,
+            cx,
+        );
+    }
+
+    pub(super) fn request_resident_form(
+        &self,
+        connection_id: String,
+        form: ResidentForm,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_broker.update(cx, |b, cx| {
+            b.push_workbench_request(
+                WorkbenchRequest::ResidentForm {
+                    connection_id,
+                    form,
+                },
+                cx,
+            );
+        });
+    }
+
+    /// The menu a right-click on a face opens.
+    pub(super) fn render_resident_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.resident_menu.clone()?;
+        let t = theme(cx);
+        let mut items = vec![(
+            "resident-menu-edit",
+            "icons/edit.svg",
+            "Edit resident…",
+            ResidentForm::Edit {
+                resident: menu.resident.clone(),
+            },
+        )];
+        // The orchestrator is built in: Settings → Automations turns it off.
+        if menu.resident != ORCHESTRATOR_ID {
+            if menu.open {
+                items.push((
+                    "resident-menu-release",
+                    "icons/bot.svg",
+                    "Turn back into a normal agent…",
+                    ResidentForm::Release {
+                        resident: menu.resident.clone(),
+                        name: menu.name.clone(),
+                    },
+                ));
+            }
+            items.push((
+                "resident-menu-remove",
+                "icons/trash.svg",
+                "Remove resident…",
+                ResidentForm::Remove {
+                    resident: menu.resident.clone(),
+                    name: menu.name.clone(),
+                },
+            ));
+        }
+        let mut panel = okena_ui::menu::context_menu_panel("resident-menu", &t)
+            .min_w(px(180.0))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.resident_menu = None;
+                cx.notify();
+            }));
+        for (id, icon, label, form) in items {
+            let connection_id = menu.connection_id.clone();
+            panel = panel.child(
+                okena_ui::menu::menu_item(id, icon, label, &t)
+                    .debug_selector(move || id.to_string())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            this.resident_menu = None;
+                            this.request_resident_form(connection_id.clone(), form.clone(), cx);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        Some(
+            deferred(anchored().position(menu.at).snap_to_window().child(panel))
+                .with_priority(1)
                 .into_any_element(),
         )
     }
@@ -217,6 +356,12 @@ impl Sidebar {
         let broker = self.request_broker.clone();
         let connection_id = r.connection_id.clone();
         let resident_id = r.resident.id.clone();
+        let menu_for = (
+            r.connection_id.clone(),
+            r.resident.id.clone(),
+            r.resident.name.clone(),
+            r.session.is_some(),
+        );
         let name_color = if attention {
             state_color
         } else if open {
@@ -233,7 +378,7 @@ impl Sidebar {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(3.0))
+            .gap(px(2.0))
             .child(
                 div()
                     .relative()
@@ -245,7 +390,7 @@ impl Sidebar {
                             .top(px((RING - FACE) / 2.0))
                             .left(px((RING - FACE) / 2.0))
                             .size(px(FACE))
-                            .child(img(face(&r.resident.color, r.mood)).size(px(FACE))),
+                            .child(img(resident_face(&r.resident.color, r.mood)).size(px(FACE))),
                     )
                     .when(attention, |d| {
                         d.child(
@@ -271,12 +416,27 @@ impl Sidebar {
                     .child(r.resident.name.clone()),
             )
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    let (connection_id, resident, name, open) = menu_for.clone();
+                    this.resident_menu = Some(ResidentMenu {
+                        connection_id,
+                        resident,
+                        name,
+                        open,
+                        at: event.position,
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .on_click(move |_, _window, cx| {
                 let connection_id = connection_id.clone();
                 let resident = resident_id.clone();
                 broker.update(cx, |b, cx| {
                     b.push_workbench_request(
-                        okena_workspace::requests::WorkbenchRequest::OpenResident {
+                        WorkbenchRequest::OpenResident {
                             connection_id,
                             resident,
                         },

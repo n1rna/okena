@@ -460,6 +460,68 @@ impl WindowView {
         .detach();
     }
 
+    /// Open the form that adds, edits or removes a resident of the daemon
+    /// behind `connection_id`.
+    pub(super) fn show_resident_form(
+        &mut self,
+        connection_id: String,
+        form: crate::workspace::requests::ResidentForm,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::views::overlays::resident_dialog::{ProjectChoice, ResidentDialogMode};
+        use crate::workspace::requests::ResidentForm;
+        let Some((client, _)) = self.remote_params("", &connection_id, cx) else {
+            crate::workspace::toast::ToastManager::error("That machine is not connected", cx);
+            return;
+        };
+        let local = okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
+        let workspace = self.workspace.read(cx);
+        let on_machine = || {
+            workspace
+                .projects()
+                .iter()
+                .filter(|p| p.connection_id.as_deref().unwrap_or(local) == connection_id)
+        };
+        let sessions_of = |resident: &str| -> Vec<String> {
+            on_machine()
+                .filter(|p| {
+                    !p.is_closed()
+                        && p.agent_purpose.as_ref().and_then(|a| a.resident_id()) == Some(resident)
+                })
+                .map(|p| okena_transport::client::strip_prefix(&p.id, &connection_id))
+                .collect()
+        };
+        let mode = match form {
+            ResidentForm::Add => ResidentDialogMode::Add,
+            ResidentForm::Edit { resident } => ResidentDialogMode::Edit { id: resident },
+            ResidentForm::Remove { resident, name } => ResidentDialogMode::Remove {
+                sessions: sessions_of(&resident),
+                id: resident,
+                name,
+            },
+            ResidentForm::Release { resident, name } => ResidentDialogMode::Release {
+                sessions: sessions_of(&resident),
+                id: resident,
+                name,
+            },
+            ResidentForm::Adopt { project_id, name } => ResidentDialogMode::Adopt {
+                project_id: okena_transport::client::strip_prefix(&project_id, &connection_id),
+                name,
+            },
+        };
+        let projects = on_machine()
+            // What the daemon can run a resident in (`resolve_project`).
+            .filter(|p| !p.is_any_agent_session() && p.worktree_info.is_none())
+            .map(|p| ProjectChoice {
+                name: p.name.clone(),
+                path: p.path.clone(),
+            })
+            .collect();
+        self.overlay_manager.update(cx, |overlays, cx| {
+            overlays.show_resident_dialog(client, mode, projects, cx)
+        });
+    }
+
     /// Resolve the local daemon's HTTP endpoint + bearer token, for the views
     /// that talk to its protected REST API directly (pairing, paired devices).
     /// `None` while the local daemon connection has not been established.
@@ -1832,6 +1894,12 @@ impl WindowView {
                     resident,
                 } => {
                     self.open_resident(connection_id, resident, cx);
+                }
+                crate::workspace::requests::WorkbenchRequest::ResidentForm {
+                    connection_id,
+                    form,
+                } => {
+                    self.show_resident_form(connection_id, form, cx);
                 }
                 crate::workspace::requests::WorkbenchRequest::OpenTask {
                     provider,

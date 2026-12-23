@@ -1069,6 +1069,23 @@ impl OverlayManager {
         self.open_modal(dialog, cx);
     }
 
+    /// Add, edit or remove a resident of the daemon `client` talks to.
+    pub fn show_resident_dialog(
+        &mut self,
+        client: okena_transport::remote_action::RemoteActionClient,
+        mode: crate::views::overlays::resident_dialog::ResidentDialogMode,
+        projects: Vec<crate::views::overlays::resident_dialog::ProjectChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::views::overlays::resident_dialog::{ResidentDialog, ResidentDialogEvent};
+        let dialog = cx.new(|cx| ResidentDialog::new(client, mode, projects, cx));
+        cx.subscribe(&dialog, |this, _, event: &ResidentDialogEvent, cx| match event {
+            ResidentDialogEvent::Close => this.close_modal(cx),
+        })
+        .detach();
+        self.open_modal(dialog, cx);
+    }
+
     /// Toggle project switcher overlay.
     pub fn toggle_project_switcher(&mut self, cx: &mut Context<Self>) {
         if self.is_modal::<ProjectSwitcher>() {

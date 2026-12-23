@@ -1988,6 +1988,18 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             project_id: s(&project_id),
             relative_path,
         },
+        ActionRequest::ResidentAdopt {
+            project_id,
+            resident,
+            name,
+        } => ActionRequest::ResidentAdopt {
+            project_id: s(&project_id),
+            resident,
+            name,
+        },
+        ActionRequest::ResidentRelease { project_id } => ActionRequest::ResidentRelease {
+            project_id: s(&project_id),
+        },
         ActionRequest::RenameProject { project_id, name } => ActionRequest::RenameProject {
             project_id: s(&project_id),
             name,

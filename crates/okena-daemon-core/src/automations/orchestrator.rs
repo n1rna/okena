@@ -605,7 +605,19 @@ impl Engine {
         let resident = config.resident(id).cloned().ok_or_else(|| {
             format!("there is no resident `{id}` on this machine (automations.residents)")
         })?;
-        if let Some(session) = self.state.residents.sessions.get(id).cloned()
+        // Its session says whose it is, as clients read it: one made a
+        // resident or turned back (`ResidentAdopt`) needs no other record.
+        let open = self
+            .workspace
+            .lock()
+            .projects()
+            .iter()
+            .find(|p| {
+                !p.is_closed()
+                    && p.agent_purpose.as_ref().and_then(|a| a.resident_id()) == Some(id)
+            })
+            .map(|p| p.id.clone());
+        if let Some(session) = open
             && let Some(reply) = self.reopen_standing(&session).await?
         {
             return Ok(reply);
@@ -629,11 +641,6 @@ impl Engine {
             .and_then(|v| v["project_id"].as_str())
             .ok_or("the session started without an id")?
             .to_string();
-        self.state
-            .residents
-            .sessions
-            .insert(resident.id.clone(), session.clone());
-        self.save();
         Ok(json!({ "project_id": session, "started": true }))
     }
 
@@ -3198,12 +3205,11 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_resident_starts_under_its_name_and_purpose_and_is_remembered() {
+    async fn a_resident_starts_under_its_name_and_purpose() {
         let (mut engine, rx) = engine();
         let sent = answer_starts(rx);
         let out = engine.resident_open(&with_jeff(), "jeff").await.unwrap();
         assert_eq!(out, json!({ "project_id": "new", "started": true }));
-        assert_eq!(engine.state.residents.sessions.get("jeff").map(String::as_str), Some("new"));
         let sent = sent.lock();
         let Some(ActionRequest::AgentStartSession { name, goal, purpose, .. }) = sent.first() else {
             panic!("{sent:?}");
@@ -3220,7 +3226,15 @@ pub(super) mod tests {
     async fn an_open_resident_is_handed_back_not_started_again() {
         let (mut engine, rx) = engine();
         let sent = answer_starts(rx);
-        engine.state.residents.sessions.insert("jeff".into(), "worker".into());
+        {
+            let mut ws = engine.workspace.lock();
+            let mut data = ws.data().clone();
+            for p in data.projects.iter_mut().filter(|p| p.id == "worker") {
+                p.agent_purpose =
+                    Some(okena_core::harness::AgentPurpose::Resident { id: "jeff".into() });
+            }
+            *ws = Workspace::new(data);
+        }
         let out = engine.resident_open(&with_jeff(), "jeff").await.unwrap();
         assert_eq!(out, json!({ "project_id": "worker", "started": false }));
         assert!(

@@ -262,6 +262,64 @@ pub(super) fn rename_project(
     })
 }
 
+/// Make a running free-form session the resident `resident`'s, under its name.
+pub(super) fn adopt_resident(
+    ws: &mut Workspace,
+    project_id: String,
+    resident: String,
+    name: String,
+    cx: &mut impl WorkspaceCx,
+) -> ActionResult {
+    let name = name.trim().to_string();
+    if name.is_empty() || resident.is_empty() || resident == okena_core::residents::ORCHESTRATOR_ID
+    {
+        return ActionResult::Err("a resident needs an id of its own and a name".to_string());
+    }
+    let Some(session) = ws.project(&project_id) else {
+        return ActionResult::Err(format!("project not found: {project_id}"));
+    };
+    if !session.can_be_resident() {
+        return ActionResult::Err(
+            "only an open free-form agent session can become a resident".to_string(),
+        );
+    }
+    if ws.projects().iter().any(|p| {
+        !p.is_closed()
+            && p.agent_purpose.as_ref().and_then(|a| a.resident_id()) == Some(resident.as_str())
+    }) {
+        return ActionResult::Err(format!("`{resident}` already has an open session"));
+    }
+    // Named first: a resident's session refuses a rename.
+    ws.rename_project(&project_id, name, cx);
+    ws.with_project(&project_id, cx, |p| {
+        p.agent_purpose = Some(okena_core::harness::AgentPurpose::Resident { id: resident });
+        p.snoozed_until = None;
+        true
+    });
+    ActionResult::Ok(None)
+}
+
+/// Make a resident's session an ordinary free-form one again.
+pub(super) fn release_resident(
+    ws: &mut Workspace,
+    project_id: String,
+    cx: &mut impl WorkspaceCx,
+) -> ActionResult {
+    use okena_core::harness::AgentPurpose;
+    match ws.project(&project_id).map(|p| &p.agent_purpose) {
+        None => return ActionResult::Err(format!("project not found: {project_id}")),
+        Some(Some(AgentPurpose::Resident { .. })) => {}
+        Some(_) => {
+            return ActionResult::Err("this is not the session of a configured resident".into());
+        }
+    }
+    ws.with_project(&project_id, cx, |p| {
+        p.agent_purpose = None;
+        true
+    });
+    ActionResult::Ok(None)
+}
+
 pub(super) fn update_project_hooks(
     ws: &mut Workspace,
     project_id: String,
@@ -2175,5 +2233,65 @@ mod resident_name_tests {
         let result = rename_project(&mut ws, "work".into(), "Fix login".into(), &mut TestCx);
         assert!(matches!(result, ActionResult::Ok(_)));
         assert_eq!(ws.project("work").unwrap().name, "Fix login");
+    }
+
+    fn refused(result: ActionResult) -> String {
+        match result {
+            ActionResult::Err(e) => e,
+            ActionResult::Ok(_) => panic!("it should be refused"),
+        }
+    }
+
+    #[test]
+    fn a_free_form_session_becomes_a_resident_and_back() {
+        let mut data = crate::workspace::state::WorkspaceData::empty();
+        data.projects = vec![session("work", None), session("other", None)];
+        let mut ws = Workspace::new(data);
+        let adopt = |ws: &mut Workspace, project: &str, id: &str, name: &str| {
+            adopt_resident(ws, project.into(), id.into(), name.into(), &mut TestCx)
+        };
+        assert!(matches!(adopt(&mut ws, "work", "jeff", " Jeff "), ActionResult::Ok(_)));
+        let p = ws.project("work").unwrap();
+        assert_eq!(p.name, "Jeff");
+        assert_eq!(p.agent_purpose.as_ref().and_then(|a| a.resident_id()), Some("jeff"));
+        assert_eq!(p.custom_session.as_deref(), Some("work"), "its brief is kept");
+
+        let e = refused(adopt(&mut ws, "other", "jeff", "Jeff"));
+        assert!(e.contains("already has an open session"), "{e}");
+        refused(adopt(&mut ws, "work", "sara", "Sara"));
+        refused(adopt(&mut ws, "other", "orchestrator", "Otto"));
+        refused(adopt(&mut ws, "other", "sara", " "));
+
+        assert!(matches!(
+            release_resident(&mut ws, "work".into(), &mut TestCx),
+            ActionResult::Ok(_)
+        ));
+        let p = ws.project("work").unwrap();
+        assert!(p.agent_purpose.is_none() && p.can_be_resident());
+        refused(release_resident(&mut ws, "work".into(), &mut TestCx));
+    }
+
+    #[test]
+    fn a_session_about_something_cannot_become_a_resident() {
+        let mut data = crate::workspace::state::WorkspaceData::empty();
+        let mut on_task = session("task", None);
+        on_task.task_ref = serde_json::from_value(serde_json::json!({
+            "id": { "provider": "linear", "external_id": "T-1" },
+            "display_key": "T-1", "title": "t", "url": "http://x",
+        }))
+        .unwrap();
+        let mut closed = session("closed", None);
+        closed.closed_at = Some(1);
+        let mut repo = session("repo", None);
+        repo.custom_session = None;
+        let orch = session("orch", Some(serde_json::json!({ "kind": "orchestrator" })));
+        data.projects = vec![on_task, closed, repo, orch];
+        let mut ws = Workspace::new(data);
+        for id in ["task", "closed", "repo", "orch"] {
+            let e = refused(adopt_resident(&mut ws, id.into(), "j".into(), "J".into(), &mut TestCx));
+            assert!(e.contains("free-form"), "{id}: {e}");
+            assert_eq!(ws.project(id).unwrap().name, id);
+        }
+        refused(release_resident(&mut ws, "orch".into(), &mut TestCx));
     }
 }

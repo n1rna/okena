@@ -312,7 +312,7 @@ impl Sidebar {
                 Tooltip::new(if agents {
                     "New agent session"
                 } else {
-                    "New project or folder"
+                    "New project, folder or resident"
                 })
                 .build(window, cx)
             })
@@ -439,6 +439,19 @@ impl Sidebar {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.header_menu = None;
                         this.create_folder(window, cx);
+                    })),
+                )
+                .child(
+                    okena_ui::menu::menu_item(
+                        "create-resident-menu-item",
+                        "icons/bot.svg",
+                        "New resident",
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.header_menu = None;
+                        this.request_new_resident(cx);
+                        cx.notify();
                     })),
                 )
                 .into_any_element(),

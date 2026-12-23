@@ -39,7 +39,7 @@ pub fn of_state(state: &crate::api::StateResponse) -> Vec<ApiResident> {
 
 /// Colours a resident without one of its own is given, picked by its id so
 /// it keeps the same one.
-const PALETTE: [&str; 6] = [
+pub const PALETTE: [&str; 6] = [
     "#56b6c2", "#e5c07b", "#98c379", "#61afef", "#d19a66", "#e06c75",
 ];
 

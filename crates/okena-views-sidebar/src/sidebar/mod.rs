@@ -22,7 +22,7 @@ mod project_cards;
 mod renames;
 mod render;
 mod residents_dock;
-pub use residents_dock::is_resident;
+pub use residents_dock::{is_resident, resident_face};
 pub(crate) mod section_header;
 pub(crate) mod sections;
 mod space_selector;
@@ -338,6 +338,8 @@ pub struct Sidebar {
     /// The agent whose menu is open (pin / rename), and where it was
     /// right-clicked.
     pub(super) agent_menu: Option<(String, Point<Pixels>)>,
+    /// The resident whose menu is open (edit / remove).
+    pub(super) resident_menu: Option<residents_dock::ResidentMenu>,
     pub(super) overflow_button_bounds: Bounds<Pixels>,
     /// The Active agents view's rows as last drawn, `(tier, project id)`.
     /// Held while the pointer is over the list (`activity_pointer_inside`) so
@@ -502,6 +504,7 @@ impl Sidebar {
             space_overflow_menu: None,
             space_menu: None,
             agent_menu: None,
+            resident_menu: None,
             overflow_button_bounds: Bounds::default(),
             active_agents_order: Vec::new(),
             active_agents_show_all: false,

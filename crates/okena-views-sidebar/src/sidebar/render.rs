@@ -124,6 +124,7 @@ impl Sidebar {
             .child(self.render_space_overflow_menu(cx))
             .child(self.render_space_menu(cx))
             .child(self.render_agent_menu(cx))
+            .children(self.render_resident_menu(cx))
             .child(self.render_harness_nav(cx))
             // The residents, above whichever list shows: they are no one
             // list's, and never more than a row.

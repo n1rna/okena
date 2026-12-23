@@ -36,6 +36,36 @@ tested against `crates/okena-core/fixtures/resident_faces.txt`.
 On the web a resident waiting on you raises the same toast and tab-title
 count as an agent in the list.
 
+## Adding, editing and removing
+
+On the desktop, the **+** at the end of the row opens a form for a new
+resident on this machine: name, role, colour, instructions, and optionally the
+project it runs in, its model and its agent command. The **+** menu of the
+Projects list has the same **New resident**, for a sidebar with no row.
+Right-click a face, on any connected machine, to edit or remove it. The
+orchestrator can only be renamed and recoloured there; Settings → Automations
+turns it off.
+
+The id is made from the name when it is added and never changes after. A
+resident already running keeps its conversation when edited: its face changes
+at once, its instructions, model, agent command and project apply to its next
+session, after this one is closed. Removing a resident first closes its
+session, which stays in the Agents history; otherwise its agent would run on
+with no face and no card.
+
+A running free-form agent becomes a resident with **Make resident…** in its
+right-click menu: the same form, with its name filled in. Its agent runs on
+and is not told; its card gives way to a face. Its face's **Turn back into a
+normal agent…** undoes it, and deletes the resident's entry. An agent on a
+task, a spec or a Library document, or in a worktree of its own, is not
+offered: it ends with that work, and its card shows it.
+
+The web client lists and opens residents but has no form.
+
+The form (`okena-app` `views/overlays/resident_dialog.rs`) reads the machine's
+settings, changes `automations.residents` and writes that list back with
+`SetSettings`, so it works on a connected machine as on this one.
+
 ## Configuring
 
 `settings.json` → `automations.residents`:
@@ -85,8 +115,13 @@ the orchestrator has the steering tools (see
   `orchestrator_enabled` (`okena_core::residents::of_state`).
 - `ActionRequest::ResidentOpen { resident }` is answered by the supervisor
   loop (`automations/orchestrator.rs`, `resident_open`). The orchestrator's
-  id goes to `orchestrator_open`; the session ids of the others are kept in
-  `automations_state.json` under `residents.sessions`.
+  id goes to `orchestrator_open`; the session of another is, as for clients,
+  the open one whose `agent_purpose` names it.
+- `ResidentAdopt { project_id, resident, name }` and `ResidentRelease {
+  project_id }` set and clear that purpose on a running session
+  (`okena-app-core` `execute/project.rs`; `ProjectData::can_be_resident` says
+  which). Neither reads settings: the client adds the entry before adopting,
+  taking it out again when refused, and removes it after releasing.
 - Desktop: `okena-views-sidebar` `sidebar/residents_dock.rs` draws the row
   in `render_sidebar_container`; a click is
   `WorkbenchRequest::OpenResident`, handled by the window

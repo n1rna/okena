@@ -2266,6 +2266,41 @@ impl Sidebar {
                     ),
             );
         }
+        // A free-form agent can be kept as a resident; one on a task or a
+        // document ends with it.
+        let resident_on = self
+            .workspace
+            .read(cx)
+            .project(&id)
+            .filter(|p| p.can_be_resident())
+            .map(|p| {
+                p.connection_id.clone().unwrap_or_else(|| {
+                    okena_transport::client::LOCAL_DAEMON_CONNECTION_ID.to_string()
+                })
+            });
+        if let Some(connection_id) = resident_on {
+            let form = okena_workspace::requests::ResidentForm::Adopt {
+                project_id: id.clone(),
+                name: name.clone(),
+            };
+            panel = panel.child(
+                okena_ui::menu::menu_item(
+                    "agent-menu-resident",
+                    "icons/bot.svg",
+                    "Make resident…",
+                    &t,
+                )
+                .debug_selector(|| "agent-menu-resident".to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.agent_menu = None;
+                        this.request_resident_form(connection_id.clone(), form.clone(), cx);
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
         let rename_id = id.clone();
         panel = panel.child(
             okena_ui::menu::menu_item("agent-menu-rename", "icons/edit.svg", "Rename", &t)

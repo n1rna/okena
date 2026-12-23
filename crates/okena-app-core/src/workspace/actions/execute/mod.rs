@@ -787,6 +787,14 @@ pub fn execute_action(
         ActionRequest::RenameProject { project_id, name } => {
             project::rename_project(ws, project_id, name, cx)
         }
+        ActionRequest::ResidentAdopt {
+            project_id,
+            resident,
+            name,
+        } => project::adopt_resident(ws, project_id, resident, name, cx),
+        ActionRequest::ResidentRelease { project_id } => {
+            project::release_resident(ws, project_id, cx)
+        }
         ActionRequest::UpdateProjectHooks { project_id, hooks } => {
             project::update_project_hooks(ws, project_id, *hooks, cx)
         }

@@ -27,7 +27,7 @@ export function ResidentsDock({ isMobile }: { isMobile: boolean }) {
   };
 
   return (
-    <div className="flex items-start gap-0.5 overflow-x-auto border-b border-[var(--ok-border)] px-2 pb-1.5 pt-2">
+    <div className="flex items-start gap-0.5 overflow-x-auto border-b border-[var(--ok-border)] px-2 py-0.5">
       {residents.map((r) => (
         <Face
           key={r.resident.id}

@@ -771,6 +771,92 @@ fn clicking_a_face_opens_that_resident_on_its_machine(cx: &mut TestAppContext) {
     );
 }
 
+/// The resident forms asked for since the last drain.
+fn resident_forms(
+    vcx: &mut VisualTestContext,
+    broker: &Entity<RequestBroker>,
+) -> Vec<okena_workspace::requests::ResidentForm> {
+    vcx.update(|_, cx| broker.update(cx, |b, _| b.drain_workbench_requests()))
+        .into_iter()
+        .filter_map(|r| match r {
+            okena_workspace::requests::WorkbenchRequest::ResidentForm { form, .. } => Some(form),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_rows_plus_asks_for_a_new_resident(cx: &mut TestAppContext) {
+    let (broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto")],
+    );
+    press(vcx, "resident-add");
+    assert_eq!(
+        resident_forms(vcx, &broker),
+        [okena_workspace::requests::ResidentForm::Add]
+    );
+}
+
+#[gpui::test]
+fn a_faces_menu_edits_any_resident_and_removes_all_but_the_orchestrator(cx: &mut TestAppContext) {
+    use okena_workspace::requests::ResidentForm;
+    let (broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto"), resident("jeff", "Jeff")],
+    );
+    let right_click = |vcx: &mut VisualTestContext, s: &'static str| {
+        let at = center(vcx, s);
+        vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        vcx.run_until_parked();
+    };
+    right_click(vcx, "resident-local-daemon-orchestrator");
+    assert!(vcx.debug_bounds("resident-menu-remove").is_none());
+    press(vcx, "resident-menu-edit");
+    right_click(vcx, "resident-local-daemon-jeff");
+    press(vcx, "resident-menu-remove");
+    assert_eq!(
+        resident_forms(vcx, &broker),
+        [
+            ResidentForm::Edit { resident: "orchestrator".into() },
+            ResidentForm::Remove { resident: "jeff".into(), name: "Jeff".into() },
+        ]
+    );
+}
+
+#[gpui::test]
+fn only_a_free_form_agent_offers_to_become_a_resident(cx: &mut TestAppContext) {
+    use okena_workspace::requests::ResidentForm;
+    let (broker, vcx) = draw_with_residents(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto")],
+    );
+    let right_click = |vcx: &mut VisualTestContext, s: &'static str| {
+        let at = center(vcx, s);
+        vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        vcx.run_until_parked();
+    };
+    right_click(vcx, "agent-card-free");
+    press(vcx, "agent-menu-resident");
+    let forms = resident_forms(vcx, &broker);
+    assert!(
+        matches!(&forms[..], [ResidentForm::Adopt { project_id, .. }] if project_id == "free"),
+        "{forms:?}"
+    );
+    // On a ticket. Second, since its menu would cover the other card.
+    right_click(vcx, "agent-card-fix");
+    assert!(vcx.debug_bounds("agent-menu-view").is_some());
+    assert!(vcx.debug_bounds("agent-menu-resident").is_none());
+}
+
 #[gpui::test]
 fn no_residents_no_row(cx: &mut TestAppContext) {
     let (_broker, vcx) =

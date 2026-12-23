@@ -318,4 +318,24 @@ pub enum WorkbenchRequest {
         connection_id: String,
         resident: String,
     },
+    /// Open the form that adds, edits or removes a resident of the daemon
+    /// behind `connection_id`.
+    ResidentForm {
+        connection_id: String,
+        form: ResidentForm,
+    },
+}
+
+/// Which form [`WorkbenchRequest::ResidentForm`] opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResidentForm {
+    Add,
+    /// Edit the resident with this id; the orchestrator's sets how it is shown.
+    Edit { resident: String },
+    /// Confirm removing it. Never the orchestrator, which settings turn off.
+    Remove { resident: String, name: String },
+    /// Make the running session `project_id`, called `name`, a resident.
+    Adopt { project_id: String, name: String },
+    /// Confirm turning it back into an ordinary agent, which runs on.
+    Release { resident: String, name: String },
 }
