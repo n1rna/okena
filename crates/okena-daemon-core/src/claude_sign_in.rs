@@ -4,7 +4,6 @@
 //! listens on, so nothing has to be copied. Checked on Claude Code 2.1.358.
 
 use std::io::{Read, Write};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -163,7 +162,7 @@ pub(crate) fn sign_in(
 /// A "browser" that writes down the page instead of opening it, so the client
 /// can open it, and again, or in another browser than the default one.
 #[cfg(unix)]
-fn page_catcher(dir: &Path) -> Result<std::path::PathBuf, String> {
+fn page_catcher(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let script = dir.join("browser");
     let text = "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s' \"$1\" >\"$d/page.new\" && mv \"$d/page.new\" \"$d/page\"\n";
