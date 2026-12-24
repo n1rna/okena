@@ -10,6 +10,7 @@ mod footer;
 mod header;
 mod render_ai_proxy;
 mod render_automations;
+mod render_claude_accounts;
 mod render_extensions;
 mod render_font;
 mod render_general;
@@ -159,6 +160,7 @@ pub struct SettingsPanel {
     pub(super) tasks_rename_input: Entity<SimpleInputState>,
     pub(super) paired_devices: PairedDevices,
     ai_proxy: render_ai_proxy::AiProxyPanel,
+    claude_accounts: render_claude_accounts::ClaudeAccountsPanel,
     /// Cached extension settings views (lazily created on first access).
     extension_views: HashMap<String, AnyView>,
     /// Extensions installed from git, made when the Extensions page first shows.
@@ -1205,6 +1207,7 @@ impl SettingsPanel {
             board_column_inputs: Vec::new(),
             paired_devices: PairedDevices::Loading,
             ai_proxy: render_ai_proxy::AiProxyPanel::new(cx),
+            claude_accounts: render_claude_accounts::ClaudeAccountsPanel::new(cx),
             daemon_endpoint,
             action_client: None,
             tasks_api_key_input,
@@ -1619,6 +1622,7 @@ impl SettingsPanel {
             SettingsCategory::Hooks => self.render_hooks(cx).into_any_element(),
             SettingsCategory::Extensions => self.render_extensions(cx).into_any_element(),
             SettingsCategory::PairedDevices => self.render_paired_devices(cx).into_any_element(),
+            SettingsCategory::ClaudeAccounts => self.render_claude_accounts(cx).into_any_element(),
             SettingsCategory::AiProxy => self.render_ai_proxy(cx).into_any_element(),
             SettingsCategory::Extension(ext_id) => {
                 self.render_extension_settings(ext_id.clone(), cx)

@@ -135,6 +135,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ImportCmd,
     },
+    /// Saved Claude accounts: list them, add one, switch `claude` between them
+    Accounts {
+        #[command(subcommand)]
+        cmd: AccountsCmd,
+    },
     /// The AI proxy's Claude account pool
     Ai {
         #[command(subcommand)]
@@ -744,6 +749,58 @@ pub enum ImportCmd {
         /// Output the daemon's reply as JSON instead
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AccountsCmd {
+    /// The accounts on this machine and the connected ones
+    ///
+    /// One tab-separated line per account: machine, `*` for the one in use,
+    /// name, email, `token` or `login`, id.
+    Ls {
+        /// Output the daemon's reply as JSON instead
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save a long-lived token, read from stdin, here and on every connected
+    /// machine
+    ///
+    /// Get one with `claude setup-token`, signed in to that account in the
+    /// browser. Example: `okena accounts add Work`, paste, Enter.
+    Add {
+        name: String,
+        /// Save it on this machine only
+        #[arg(long)]
+        local: bool,
+    },
+    /// Save the login `claude` uses on this machine now
+    Save { name: String },
+    /// Switch `claude` to an account, in running sessions too
+    ///
+    /// Agents that stopped at the usage limit are told to continue.
+    Use {
+        /// Its name or id
+        account: String,
+        /// Switch on this connected machine instead
+        #[arg(long, conflicts_with = "everywhere")]
+        machine: Option<String>,
+        /// Switch here and on every connected machine
+        #[arg(long)]
+        everywhere: bool,
+        /// Leave the agents that stopped at the limit stopped
+        #[arg(long)]
+        no_continue: bool,
+    },
+    /// Save every token on every connected machine, e.g. after adding one
+    Share,
+    /// Forget an account
+    Rm {
+        /// Its name or id
+        account: String,
+        /// On every connected machine too
+        #[arg(long)]
+        everywhere: bool,
     },
 }
 

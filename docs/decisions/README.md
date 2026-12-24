@@ -33,3 +33,4 @@ on either side.
 - 0012 — [Extensions from git run as sandboxed WASM in the daemon and return declarative views](0012-wasm-extensions.md) — accepted (2026-09-18)
 - 0013 — [Claim a ticket in the tracker before any machine works on it](0013-ticket-claims.md) — accepted (2026-12-14)
 - 0014 — [Schedules and triggers live in cmd-twr; okena exposes actions and owns agent management](0014-schedules-and-triggers-live-in-cmd-twr.md) — accepted (2026-12-20)
+- 0015 — [Switch Claude accounts by replacing the login claude already uses](0015-switch-claude-accounts-by-replacing-the-login.md) — accepted (2026-12-24)

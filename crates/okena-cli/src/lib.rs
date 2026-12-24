@@ -1,3 +1,4 @@
+mod accounts;
 pub mod agent;
 pub mod agent_event;
 pub mod claude;
@@ -284,6 +285,7 @@ fn dispatch(cli: Cli) -> i32 {
             } => commands::cli_service("restart", &name, project.as_deref(), json),
         },
         Command::Usage { json } => commands::cli_usage(json),
+        Command::Accounts { cmd } => accounts::run(cmd),
         Command::Ai { cmd } => match cmd {
             AiCmd::Accounts { json } => commands::cli_ai_accounts(json),
         },

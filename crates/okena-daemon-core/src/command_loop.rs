@@ -3280,6 +3280,20 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
+            // Reads and replaces `claude`'s login, which can wait on its lock
+            // or the Keychain, and asks other machines to: off the loop.
+            RemoteCommand::Action(ActionRequest::ClaudeAccounts { request }) => {
+                runtime.spawn(async move {
+                    let result = crate::claude_accounts::handle(request).await;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(state) => CommandResult::Ok(serde_json::to_value(state).ok()),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // Talks to the AI proxy over its management socket (and may start
             // it), so it runs off the loop.
             RemoteCommand::Action(ActionRequest::AiProxy { request }) => {

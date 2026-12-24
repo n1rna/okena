@@ -16,6 +16,7 @@
 //! talks to gpui. All fetch functions block — call them from a blocking pool.
 
 pub mod claude;
+pub mod claude_login;
 pub mod codex;
 pub mod grok;
 pub mod history;

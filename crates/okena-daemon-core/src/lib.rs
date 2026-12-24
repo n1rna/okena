@@ -36,6 +36,7 @@ mod ai_proxy;
 pub mod automations;
 pub mod claims;
 mod claude_pane_session;
+mod claude_accounts;
 pub mod claude_remote;
 pub mod command_loop;
 mod context;

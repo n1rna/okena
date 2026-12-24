@@ -52,6 +52,8 @@ serde_json = "1.0"
 log = "0.4"
 # PTY event channel type (`PtyEvent` receiver) shared with `okena-terminal`.
 async-channel = "2.3"
+# Asking every connected machine at once.
+futures = "0.3"
 # Window-id parsing (the gpui-free `parse_window_id` copy).
 uuid = { version = "1.10", features = ["v4"] }
 base64 = "0.22"

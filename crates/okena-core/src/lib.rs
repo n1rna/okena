@@ -16,6 +16,7 @@ pub mod api;
 pub mod build_info;
 pub mod canvas;
 pub mod claims;
+pub mod claude_accounts;
 pub mod claude_remote;
 pub mod connections;
 pub mod context;

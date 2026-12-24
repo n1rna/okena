@@ -7336,6 +7336,7 @@ dependencies = [
  "async-channel",
  "base64",
  "dirs 5.0.1",
+ "futures",
  "globset",
  "jiff",
  "libc",
