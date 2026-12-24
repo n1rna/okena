@@ -167,6 +167,33 @@ fn private_temp_file(path: &Path, bytes: &[u8]) -> anyhow::Result<tempfile::Name
     Ok(file)
 }
 
+/// A credential on the wire. Its `Debug` never shows it, so a command that is
+/// logged does not leak it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// A long-lived account to copy to another machine. Only the daemon can ask the
+/// proxy for these; no reply to a client has them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiLongLivedToken {
+    pub id: String,
+    pub label: String,
+    pub token: Secret,
+    pub made_ms: i64,
+}
+
+/// `CLAUDE_CODE_OAUTH_TOKEN` of a routed terminal on a machine where `claude`
+/// is not signed in: it does not start without a login, and the proxy replaces
+/// this one with a pool account's.
+pub const PLACEHOLDER_TOKEN: &str = "sk-ant-oat01-okena-proxy";
+
 /// Management commands, sent by clients through the daemon (`ActionRequest::AiProxy`)
 /// and forwarded verbatim to the proxy. Every command answers with [`AiProxyStatus`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +215,24 @@ pub enum AiProxyCommand {
     },
     CancelLogin {
         login_id: String,
+    },
+    /// Add an account from a long-lived token (`claude setup-token`), or give
+    /// the long-lived account `id` a new one. The id is the same on every
+    /// machine the token is copied to.
+    AddToken {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        label: String,
+        token: Secret,
+        /// When the token was made, on a copy; now when missing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made_ms: Option<i64>,
+    },
+    /// Move everything the default policy covers to this account now, running
+    /// conversations included: prefer it, enable it, and forget which account
+    /// served whom.
+    UseAccount {
+        account_id: String,
     },
     RemoveAccount {
         account_id: String,
@@ -373,7 +418,14 @@ pub struct AiAccount {
     /// The last successful token refresh since that login.
     #[serde(default)]
     pub refreshed_ms: Option<i64>,
+    /// Set for a long-lived token: when it ends. Nothing renews it, and it
+    /// works on every machine it is copied to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_ends_ms: Option<i64>,
 }
+
+/// How long before its end a long-lived token reads as expiring.
+const TOKEN_EXPIRING_DAYS: i64 = 30;
 
 /// Login age from which the UI warns that the login will soon stop working.
 /// The provider ends a subscription login after about a month and says nothing
@@ -442,13 +494,23 @@ impl AiAccount {
             .map(|logged_in| login_age_days(logged_in, now_ms))
     }
 
+    /// Whether it would serve a request now, as far as is known.
+    pub fn has_room(&self, now_ms: i64) -> bool {
+        self.enabled
+            && !self.needs_login
+            && self.cooldown_until_ms.is_none_or(|until| until <= now_ms)
+            && self.exhausted_period(now_ms).is_none()
+    }
+
     pub fn login_state(&self, now_ms: i64) -> AiLoginState {
         if self.needs_login {
             AiLoginState::Rejected
-        } else if self
-            .login_age_days(now_ms)
-            .is_some_and(|days| days >= AI_LOGIN_EXPIRING_DAYS)
-        {
+        } else if match self.token_ends_ms {
+            Some(ends) => ends - now_ms < TOKEN_EXPIRING_DAYS * DAY_MS,
+            None => self
+                .login_age_days(now_ms)
+                .is_some_and(|days| days >= AI_LOGIN_EXPIRING_DAYS),
+        } {
             AiLoginState::Expiring
         } else {
             AiLoginState::Ok
@@ -620,6 +682,7 @@ mod tests {
             last_used_ms: None,
             logged_in_ms: logged_in_days_ago.map(|days| now - days * DAY_MS - 1),
             refreshed_ms: None,
+            token_ends_ms: None,
         };
         assert_eq!(account(Some(24), false).login_age_days(now), Some(24));
         assert_eq!(account(Some(24), false).login_state(now), AiLoginState::Ok);

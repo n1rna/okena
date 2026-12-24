@@ -9,7 +9,8 @@ use okena_agent_usage::pool;
 use okena_agent_usage::pool_summary;
 use okena_ai::client::ProxyClient;
 use okena_core::ai_proxy::{
-    AiAccount, AiProxyCommand, AiProxyState, AiProxyStatus, ensure_endpoint,
+    AiAccount, AiLongLivedToken, AiProxyCommand, AiProxyState, AiProxyStatus, PLACEHOLDER_TOKEN,
+    ensure_endpoint,
 };
 use okena_core::usage_history::Provider;
 use okena_remote_server::usage::UsageHub;
@@ -17,8 +18,9 @@ use okena_terminal::backend::{LaunchEnvironment, TerminalBackend};
 use okena_workspace::persistence::AppSettings;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
@@ -61,6 +63,7 @@ pub(crate) fn launch_environment(
         None
     };
     let poll = poll.clone();
+    let claude_dir = okena_workspace::claude_env::resolve_claude_dir(settings);
     Arc::new(move |project_id| {
         let mut env = shared.clone();
         if let Some(root) = &routed_root {
@@ -72,12 +75,48 @@ pub(crate) fn launch_environment(
                         |project_id| endpoint.project_url(project_id),
                     );
                     env.push(("ANTHROPIC_BASE_URL".into(), Some(url)));
+                    // A box nobody signed in to `claude` on: it does not start
+                    // without a login, and the proxy brings the real one.
+                    if poll.has_accounts.load(Ordering::Relaxed) && !claude_signed_in(&claude_dir) {
+                        env.push((
+                            "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                            Some(PLACEHOLDER_TOKEN.into()),
+                        ));
+                    }
                 }
                 Err(error) => log::error!("[ai-proxy] no endpoint for a new shell: {error:#}"),
             }
         }
         env
     })
+}
+
+/// Whether `claude` has a login or key of its own. Reads files only, since it
+/// runs for every new terminal: on macOS the login is in the Keychain, but the
+/// account it belongs to is named in `.claude.json`.
+fn claude_signed_in(claude_dir: &Path) -> bool {
+    const KEYS: [&str; 3] = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ];
+    if KEYS.iter().any(|key| std::env::var_os(key).is_some()) {
+        return true;
+    }
+    let has = |path: PathBuf, keys: &[&str]| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|value| keys.iter().any(|key| value.get(key).is_some()))
+    };
+    let mut configs = vec![claude_dir.join(".claude.json")];
+    if let Some(home) = dirs::home_dir().filter(|home| home.join(".claude") == claude_dir) {
+        configs.push(home.join(".claude.json"));
+    }
+    has(claude_dir.join(".credentials.json"), &["claudeAiOauth"])
+        || configs
+            .into_iter()
+            .any(|config| has(config, &["oauthAccount", "primaryApiKey"]))
 }
 
 async fn connect() -> anyhow::Result<ProxyClient> {
@@ -149,6 +188,8 @@ pub(crate) fn apply_settings_change(
 pub(crate) fn changes_accounts(command: &AiProxyCommand) -> bool {
     match command {
         AiProxyCommand::FinishLogin { .. }
+        | AiProxyCommand::AddToken { .. }
+        | AiProxyCommand::UseAccount { .. }
         | AiProxyCommand::RemoveAccount { .. }
         | AiProxyCommand::SetAccountEnabled { .. } => true,
         AiProxyCommand::Status
@@ -185,11 +226,23 @@ pub(crate) async fn execute(command: AiProxyCommand) -> AiProxyState {
     }
 }
 
+/// This machine's long-lived accounts with their tokens, to copy to another
+/// machine. Never part of a reply to a client.
+pub(crate) async fn long_lived_tokens() -> Result<Vec<AiLongLivedToken>, String> {
+    let client = connect().await.map_err(|e| format!("{e:#}"))?;
+    client
+        .long_lived_tokens()
+        .await
+        .map_err(|e| format!("could not read the accounts: {e:#}"))
+}
+
 /// Handle on [`run_accounts_poll`] for starting a pass before its interval.
 #[derive(Clone, Default)]
 pub struct AiProxyPoll {
     refresh: Arc<Notify>,
     check: Arc<Notify>,
+    /// The pool had an account at the last look.
+    has_accounts: Arc<AtomicBool>,
 }
 
 impl AiProxyPoll {
@@ -246,6 +299,8 @@ pub(crate) async fn run_accounts_poll(
             pass = wait_for_next_poll(&poll, &mut clients, pass, &mut pool_due).await;
             continue;
         };
+        let has_accounts = current.iter().any(pool::in_service);
+        poll.has_accounts.store(has_accounts, Ordering::Relaxed);
         if pass == Pass::ProxyCheck {
             pass = wait_for_next_poll(&poll, &mut clients, pass, &mut pool_due).await;
             continue;
@@ -476,6 +531,7 @@ mod tests {
             last_used_ms: None,
             logged_in_ms: None,
             refreshed_ms: None,
+            token_ends_ms: None,
         }
     }
 
@@ -510,6 +566,22 @@ mod tests {
             account_id: account_id.into(),
             samples,
         })
+    }
+
+    #[test]
+    fn a_machine_with_its_own_claude_login_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let signed_in = || claude_signed_in(dir.path());
+        assert!(!signed_in());
+        let config = dir.path().join(".claude.json");
+        std::fs::write(&config, r#"{"numStartups":3}"#).unwrap();
+        assert!(!signed_in());
+        std::fs::write(&config, r#"{"oauthAccount":{}}"#).unwrap();
+        assert!(signed_in());
+        std::fs::remove_file(&config).unwrap();
+        let credentials = dir.path().join(".credentials.json");
+        std::fs::write(credentials, r#"{"claudeAiOauth":{}}"#).unwrap();
+        assert!(signed_in());
     }
 
     #[test]

@@ -45,6 +45,8 @@ okena-ai = { path = "../okena-ai" }
 # Tokio reactor backing the gpui-free trait impls.
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal", "test-util", "process", "io-util"] }
 parking_lot = "0.12"
+portable-pty = "0.9"
+tempfile = "3"
 serde = { version = "1.0", features = ["derive"] }
 # Detected test environments are kept, and written into okena.yaml, as YAML.
 serde_yaml_ng = "0.10"

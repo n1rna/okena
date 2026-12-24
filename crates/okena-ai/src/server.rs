@@ -57,7 +57,7 @@ pub fn run(profile_root: PathBuf) -> anyhow::Result<()> {
         .enable_all()
         .thread_name("okena-ai-proxy")
         .build()?;
-    let result = runtime.block_on(serve(profile_root, Upstream::default(), async {
+    let result = runtime.block_on(serve(profile_root, Upstream::from_env(), async {
         let _ = tokio::signal::ctrl_c().await;
     }));
     if let Err(error) = &result {
@@ -296,6 +296,12 @@ async fn manage(service: &Service, path: &str, body: Body) -> Response {
             service.shutdown.send_replace(true);
             StatusCode::NO_CONTENT.into_response()
         }
+        // Not a command: clients' commands are passed on as they are, and these
+        // must never go to one.
+        "tokens" => match service.relay.accounts.long_lived_tokens().await {
+            Ok(tokens) => axum::Json(tokens).into_response(),
+            Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        },
         "command" => {
             let command: AiProxyCommand = match axum::body::to_bytes(body, 64 * 1024)
                 .await
@@ -322,7 +328,14 @@ async fn manage(service: &Service, path: &str, body: Body) -> Response {
                     accounts.cancel_login(&login_id);
                     Ok(())
                 }
-                AiProxyCommand::RemoveAccount { account_id } => accounts.remove(&account_id),
+                AiProxyCommand::AddToken {
+                    id,
+                    label,
+                    token,
+                    made_ms,
+                } => accounts.add_token(id, &label, &token.0, made_ms).await,
+                AiProxyCommand::UseAccount { account_id } => accounts.use_account(&account_id),
+                AiProxyCommand::RemoveAccount { account_id } => accounts.remove(&account_id).await,
                 AiProxyCommand::SetAccountEnabled {
                     account_id,
                     enabled,
@@ -549,6 +562,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let api = fake_upstream(fake.clone()).await;
         let upstream = Upstream {
+            keychain: false,
             token_url: format!("{api}/v1/oauth/token"),
             api,
             silence_timeout,
@@ -1213,6 +1227,99 @@ mod tests {
         }
     }
 
+    fn token_command(id: Option<&str>, label: &str, token: &str) -> AiProxyCommand {
+        AiProxyCommand::AddToken {
+            id: id.map(str::to_owned),
+            label: label.into(),
+            token: okena_core::ai_proxy::Secret(token.into()),
+            made_ms: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_lived_token_serves_and_is_only_given_to_the_daemon() {
+        let h = harness(vec![account("a", "a-token", "uuid-a")]).await;
+        let add = token_command(Some("t1"), "Work", "sk-ant-oat01-one\n");
+        let status = h.client.command(&add).await.unwrap();
+        assert!(!serde_json::to_string(&status).unwrap().contains("sk-ant-"));
+        let work = status.accounts.iter().find(|a| a.id == "t1").unwrap();
+        assert!(work.token_ends_ms.is_some());
+
+        let use_it = AiProxyCommand::UseAccount {
+            account_id: "t1".into(),
+        };
+        h.client.command(&use_it).await.unwrap();
+        assert_eq!(h.message("s1").await.1, "served by sk-ant-oat01-one");
+        // Whose token it is is unknown: the caller's own id must not go along.
+        let sent = h.fake.seen.lock().last().unwrap().1.clone();
+        assert!(!sent.contains("caller"), "{sent}");
+
+        let tokens = h.client.long_lived_tokens().await.unwrap();
+        assert_eq!(tokens.len(), 1, "a normal login is not copied");
+        assert_eq!(tokens[0].token.0, "sk-ant-oat01-one");
+
+        // Signing in again gives the same account a new token.
+        let again = token_command(Some("t1"), "Work", "sk-ant-oat01-two");
+        let status = h.client.command(&again).await.unwrap();
+        assert_eq!(status.accounts.len(), 2);
+        assert_eq!(h.message("s1").await.1, "served by sk-ant-oat01-two");
+        for bad in ["sk-ant-api03-key", "sk-ant-oat01-", "sk-ant-oat01-a\"b"] {
+            assert!(
+                h.client
+                    .command(&token_command(None, "x", bad))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_long_lived_token_is_not_refreshed() {
+        let h = harness(vec![account("a", "a-token", "uuid-a")]).await;
+        let add = token_command(Some("t1"), "Work", "sk-ant-oat01-one");
+        h.client.command(&add).await.unwrap();
+        let use_it = AiProxyCommand::UseAccount {
+            account_id: "t1".into(),
+        };
+        h.client.command(&use_it).await.unwrap();
+        h.fake
+            .replies
+            .lock()
+            .insert("sk-ant-oat01-one".into(), vec![401]);
+        assert_eq!(h.message("s1").await.1, "served by a-token");
+        assert_eq!(h.fake.refreshes.load(Ordering::SeqCst), 0);
+        let status = h.client.command(&AiProxyCommand::Status).await.unwrap();
+        assert!(
+            status
+                .accounts
+                .iter()
+                .any(|a| a.id == "t1" && a.needs_login)
+        );
+        assert!(h.client.command(&use_it).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn using_an_account_moves_running_conversations_to_it() {
+        let h = harness(vec![
+            account("a", "a-token", "uuid-a"),
+            account("b", "b-token", "uuid-b"),
+        ])
+        .await;
+        let first = h.message("s1").await.1;
+        let (other, token) = if first.ends_with("a-token") {
+            ("b", "b-token")
+        } else {
+            ("a", "a-token")
+        };
+        let use_it = AiProxyCommand::UseAccount {
+            account_id: other.into(),
+        };
+        let status = h.client.command(&use_it).await.unwrap();
+        let rules = status.routing.default.accounts;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(h.message("s1").await.1, format!("served by {token}"));
+    }
+
     #[tokio::test]
     async fn empty_pool_passes_caller_credentials_through() {
         let h = harness(vec![]).await;
@@ -1310,6 +1417,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let api = fake_upstream(fake.clone()).await;
         let upstream = Upstream {
+            keychain: false,
             token_url: format!("{api}/v1/oauth/token"),
             api,
             ..Upstream::default()
@@ -1360,6 +1468,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let api = fake_upstream(fake.clone()).await;
         let upstream = Upstream {
+            keychain: false,
             token_url: format!("{api}/v1/oauth/token"),
             api,
             ..Upstream::default()
@@ -1438,6 +1547,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let api = fake_upstream(fake.clone()).await;
         let upstream = Upstream {
+            keychain: false,
             token_url: format!("{api}/v1/oauth/token"),
             api,
             ..Upstream::default()

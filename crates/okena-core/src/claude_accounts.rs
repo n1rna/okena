@@ -1,45 +1,10 @@
-//! Wire contract of the Claude account switcher: saved logins of a machine,
-//! and which one `claude` there runs on. See `docs/reference/claude-accounts.md`.
+//! Wire contract for sharing the AI proxy's Claude accounts between machines:
+//! signing in once in the browser, copying the token to every connected
+//! machine's proxy, choosing the account each one uses, and telling the agents
+//! that stopped at a usage limit to continue. See `docs/reference/ai-proxy.md`.
 
+use crate::ai_proxy::{AiAccount, Secret};
 use serde::{Deserialize, Serialize};
-
-/// A credential on the wire. Its `Debug` never shows it, so an action that is
-/// logged does not leak it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Secret(pub String);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
-
-/// How an account's login works.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClaudeAccountKind {
-    /// A long-lived token (`claude setup-token`). Nothing renews it, so the
-    /// same one works on every machine.
-    Token,
-    /// A normal `claude` login. Its refresh token changes with every use, so
-    /// it stays on the machine it was made on.
-    Login,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClaudeAccount {
-    /// The same on every machine a token is shared with.
-    pub id: String,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
-    pub kind: ClaudeAccountKind,
-    /// `claude` on this machine runs on it.
-    pub active: bool,
-    /// When it was saved, Unix millis.
-    pub added_ms: i64,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -49,6 +14,20 @@ pub enum ClaudeAccountsCommand {
         #[serde(default)]
         peers: bool,
     },
+    /// Sign in to an account in the browser on this machine, and save the
+    /// long-lived token that makes here and on every connected machine.
+    /// Answers at once; `Status` tells how it goes. Replaces a sign-in still
+    /// waiting.
+    SignIn {
+        /// Without one the account gets a numbered name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// Give this long-lived account a new token instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<String>,
+    },
+    /// Give up the sign-in, or put away the result of the last one.
+    CancelSignIn,
     /// Save a long-lived token. `share` also saves it on every connected
     /// machine, under the same `id`.
     AddToken {
@@ -56,20 +35,23 @@ pub enum ClaudeAccountsCommand {
         id: Option<String>,
         label: String,
         token: Secret,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made_ms: Option<i64>,
         #[serde(default)]
         share: bool,
     },
-    /// Save the login `claude` uses here now.
-    SaveCurrent { label: String },
-    /// Save every token account on every connected machine.
+    /// Save every long-lived token on every connected machine.
     ShareAll,
-    /// Forget a saved account. Refused for the one in use.
+    /// Remove an account on `machine`, else here, and with `everywhere` on
+    /// every connected machine too.
     Remove {
         account_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
         #[serde(default)]
         everywhere: bool,
     },
-    /// Make `claude` run on this account: on `machine`, else here, and with
+    /// Move `claude` to this account now: on `machine`, else here, and with
     /// `everywhere` on every connected machine too.
     Use {
         account_id: String,
@@ -77,39 +59,75 @@ pub enum ClaudeAccountsCommand {
         machine: Option<String>,
         #[serde(default)]
         everywhere: bool,
-        /// Tell the agents that stopped at the usage limit to continue.
-        #[serde(default)]
-        continue_agents: bool,
+    },
+    /// Turn the AI proxy on or off for new terminals on `machine`, else here.
+    Route {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
     },
 }
 
-/// The accounts of a connected machine, or why they could not be read.
+/// How far a sign-in in the browser is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum ClaudeSignIn {
+    /// `claude` is starting.
+    Starting,
+    /// Waiting for the person. `url` is the page to sign in on; it works in
+    /// any browser on this machine. `None` when `claude` opened it itself.
+    Waiting {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// Signed in; saving the account here and on the connected machines.
+    Saving,
+    /// Done: what was saved, and which machines could not be reached.
+    Saved {
+        messages: Vec<String>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+impl ClaudeSignIn {
+    pub fn running(&self) -> bool {
+        matches!(self, Self::Starting | Self::Waiting { .. } | Self::Saving)
+    }
+}
+
+/// The accounts of a connected machine, or why they could not be read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClaudeAccountsPeer {
     pub connection_id: String,
     pub name: String,
     #[serde(default)]
-    pub accounts: Vec<ClaudeAccount>,
+    pub accounts: Vec<AiAccount>,
+    #[serde(default)]
+    pub preferred: Vec<String>,
+    #[serde(default)]
+    pub routed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 /// The reply to every command.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClaudeAccountsState {
-    pub accounts: Vec<ClaudeAccount>,
-    /// `claude` is signed in with a login that is not saved.
+    /// The accounts of this machine's AI proxy.
+    pub accounts: Vec<AiAccount>,
+    /// The accounts the default policy prefers: what `Use` sets.
     #[serde(default)]
-    pub unsaved_login: bool,
-    /// New terminals here go through the AI proxy, whose pool decides the
-    /// account; a switch does not reach them.
+    pub preferred: Vec<String>,
+    /// New terminals here go through the AI proxy.
     #[serde(default)]
-    pub proxied: bool,
-    /// Agents that will be told to continue.
-    #[serde(default)]
-    pub continuing: usize,
+    pub routed: bool,
     #[serde(default)]
     pub peers: Vec<ClaudeAccountsPeer>,
+    /// The sign-in going on, or how the last one ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<ClaudeSignIn>,
     /// What happened, and what did not work, for a person.
     #[serde(default)]
     pub messages: Vec<String>,
@@ -176,22 +194,5 @@ mod tests {
         assert!(!stopped_at_limit(
             &LIMIT.replace("❯\u{a0}", "❯ half a thought")
         ));
-    }
-
-    #[test]
-    fn a_token_is_sent_but_never_printed() {
-        let add = ClaudeAccountsCommand::AddToken {
-            id: None,
-            label: "Work".into(),
-            token: Secret("sk-ant-oat01-hidden".into()),
-            share: true,
-        };
-        assert!(!format!("{add:?}").contains("hidden"));
-        let json = serde_json::to_string(&add).unwrap();
-        assert!(json.contains("sk-ant-oat01-hidden"));
-        assert_eq!(
-            serde_json::from_str::<ClaudeAccountsCommand>(&json).unwrap(),
-            add
-        );
     }
 }

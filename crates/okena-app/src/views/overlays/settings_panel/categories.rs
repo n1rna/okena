@@ -15,8 +15,6 @@ pub(in crate::views::overlays) enum SettingsCategory {
     Hooks,
     Extensions,
     PairedDevices,
-    /// Saved Claude logins and which one each machine runs on.
-    ClaudeAccounts,
     AiProxy,
     /// Dynamic category for an extension's own settings (keyed by extension ID).
     Extension(String),
@@ -38,7 +36,6 @@ impl SettingsCategory {
             Self::Hooks => "Hooks",
             Self::Extensions => "Extensions",
             Self::PairedDevices => "Devices",
-            Self::ClaudeAccounts => "Claude Accounts",
             Self::AiProxy => "AI Proxy",
             Self::Extension(_) => "", // label provided dynamically from registry
         }
@@ -59,7 +56,6 @@ impl SettingsCategory {
             Self::Hooks,
             Self::Extensions,
             Self::PairedDevices,
-            Self::ClaudeAccounts,
             Self::AiProxy,
         ]
     }
@@ -84,7 +80,6 @@ impl SettingsCategory {
             Self::Hooks => "hooks",
             Self::Extensions => "extensions",
             Self::PairedDevices => "devices",
-            Self::ClaudeAccounts => "claude-accounts",
             Self::AiProxy => "ai-proxy",
             Self::Extension(id) => id,
         }

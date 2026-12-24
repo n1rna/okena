@@ -38,6 +38,7 @@ pub mod claims;
 mod claude_pane_session;
 mod claude_accounts;
 pub mod claude_remote;
+mod claude_sign_in;
 pub mod command_loop;
 mod context;
 pub mod daemon;

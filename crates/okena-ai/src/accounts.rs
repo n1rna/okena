@@ -5,8 +5,9 @@ use crate::now_ms;
 use crate::oauth::{self, Pkce, RefreshError, Tokens, Upstream};
 use okena_agent_usage::history::{self as usage_history, LimitSample, Provider, UsageSample};
 use okena_core::ai_proxy::{
-    AiAccount, AiAccountHistory, AiAccountRule, AiActivity, AiPendingLogin, AiProxyStatus,
-    AiRouting, AiRoutingPolicy, AiUsage, is_routable_project_id, login_age_days, write_private,
+    AiAccount, AiAccountHistory, AiAccountRule, AiActivity, AiLongLivedToken, AiPendingLogin,
+    AiProxyStatus, AiRouting, AiRoutingPolicy, AiUsage, Secret, is_routable_project_id,
+    login_age_days, write_private,
 };
 use parking_lot::Mutex;
 use reqwest::header::HeaderMap;
@@ -18,6 +19,9 @@ use std::sync::Arc;
 /// How long a conversation keeps preferring the account that served it last.
 const AFFINITY_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 const LOGIN_TTL_MS: i64 = 30 * 60 * 1000;
+/// How long a `claude setup-token` token works.
+const LONG_LIVED_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+const LONG_LIVED_PREFIX: &str = "sk-ant-oat01-";
 const DEFAULT_COOLDOWN_MS: i64 = 60 * 1000;
 /// 5-hour utilization below which an account still has room in that window.
 const SESSION_ROOM_PERCENT: f64 = 90.0;
@@ -39,6 +43,10 @@ struct StoredAccount {
     logged_in_ms: Option<i64>,
     #[serde(default)]
     refreshed_ms: Option<i64>,
+    /// A long-lived token: no refresh token, `tokens.expires_at_ms` is its end.
+    /// With the Keychain in use, `tokens.access_token` is empty in the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    long_lived: bool,
 }
 
 impl StoredAccount {
@@ -180,6 +188,8 @@ pub struct Accounts {
     http: reqwest::Client,
     upstream: Upstream,
     state: Mutex<State>,
+    /// Held while a long-lived token is added or removed.
+    tokens_change: tokio::sync::Mutex<()>,
 }
 
 /// Account picked for one upstream attempt.
@@ -232,6 +242,7 @@ impl Accounts {
                 routing,
                 ..State::default()
             }),
+            tokens_change: tokio::sync::Mutex::default(),
         })
     }
 
@@ -240,7 +251,13 @@ impl Accounts {
             accounts: state
                 .accounts
                 .iter()
-                .map(|account| account.stored.clone())
+                .map(|account| {
+                    let mut stored = account.stored.clone();
+                    if stored.long_lived && self.upstream.keychain {
+                        stored.tokens.access_token.clear();
+                    }
+                    stored
+                })
                 .collect(),
         };
         write_private(&self.path, &serde_json::to_vec_pretty(&stored)?)
@@ -283,6 +300,10 @@ impl Accounts {
                     last_used_ms: account.runtime.last_used_ms,
                     logged_in_ms: account.stored.logged_in_ms,
                     refreshed_ms: account.stored.refreshed_ms,
+                    token_ends_ms: account
+                        .stored
+                        .long_lived
+                        .then_some(account.stored.tokens.expires_at_ms),
                 })
                 .collect(),
             logins: state
@@ -420,6 +441,7 @@ impl Accounts {
                     tokens: result.tokens,
                     logged_in_ms: Some(now),
                     refreshed_ms: None,
+                    long_lived: false,
                 },
                 runtime: Runtime {
                     plan_checked: true,
@@ -431,9 +453,193 @@ impl Accounts {
         self.persist(&state)
     }
 
-    pub fn remove(&self, account_id: &str) -> anyhow::Result<()> {
+    /// Add a long-lived token, or give the account `id` a new one. The same
+    /// token again is the same account.
+    pub async fn add_token(
+        &self,
+        id: Option<String>,
+        label: &str,
+        token: &str,
+        made_ms: Option<i64>,
+    ) -> anyhow::Result<()> {
+        let label = label.trim().to_owned();
+        // A token copied from a terminal can be wrapped over lines.
+        let token: String = token.chars().filter(|c| !c.is_whitespace()).collect();
+        anyhow::ensure!(!label.is_empty(), "Account label is required");
+        anyhow::ensure!(
+            token
+                .strip_prefix(LONG_LIVED_PREFIX)
+                .is_some_and(|rest| !rest.is_empty() && rest.chars().all(is_token_char)),
+            "That is not a long-lived Claude token ({LONG_LIVED_PREFIX}…)"
+        );
+        if let Some(id) = &id {
+            anyhow::ensure!(
+                !id.is_empty() && id.len() <= 128 && id.chars().all(is_token_char),
+                "Invalid account id"
+            );
+        }
+        // One at a time, so the Keychain and the file agree.
+        let _adding = self.tokens_change.lock().await;
+        self.load_secrets().await?;
+        let (id, refresh) = {
+            let state = self.state.lock();
+            let same = state.accounts.iter().find(|account| {
+                account.stored.long_lived
+                    && (Some(&account.stored.id) == id.as_ref()
+                        || account.stored.tokens.access_token == token)
+            });
+            match (same, id) {
+                (Some(account), _) => (account.stored.id.clone(), Some(account.refresh.clone())),
+                (None, Some(id)) => {
+                    anyhow::ensure!(
+                        state.accounts.iter().all(|a| a.stored.id != id),
+                        "That account has a normal login"
+                    );
+                    (id, None)
+                }
+                (None, None) => (okena_core::ai_proxy::random_token()?, None),
+            }
+        };
+        if self.upstream.keychain {
+            crate::keychain::write(self.keychain_scope(), id.clone(), token.clone()).await?;
+        }
+        let _refreshing = match &refresh {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        let made = made_ms.unwrap_or_else(now_ms).min(now_ms());
         let mut state = self.state.lock();
-        state.account(account_id)?;
+        let tokens = Tokens {
+            access_token: token,
+            refresh_token: String::new(),
+            expires_at_ms: made + LONG_LIVED_MS,
+        };
+        if let Ok(account) = state.account(&id) {
+            log::info!("[ai-proxy] token account={id:?} (new token)");
+            account.stored.label = label;
+            account.stored.tokens = tokens;
+            account.stored.logged_in_ms = Some(made);
+            account.stored.needs_login = false;
+            account.runtime.cooldown_until_ms = None;
+        } else {
+            log::info!("[ai-proxy] token account={id:?} (new account)");
+            state.accounts.push(Account {
+                stored: StoredAccount {
+                    id,
+                    label,
+                    email: None,
+                    account_uuid: None,
+                    plan: None,
+                    rate_limit_tier: None,
+                    enabled: true,
+                    needs_login: false,
+                    tokens,
+                    logged_in_ms: Some(made),
+                    refreshed_ms: None,
+                    long_lived: true,
+                },
+                runtime: Runtime::default(),
+                refresh: Arc::default(),
+            });
+        }
+        self.persist(&state)
+    }
+
+    /// The long-lived accounts with their tokens. One whose token is gone is
+    /// left out.
+    pub async fn long_lived_tokens(&self) -> anyhow::Result<Vec<AiLongLivedToken>> {
+        self.load_secrets().await?;
+        let state = self.state.lock();
+        Ok(state
+            .accounts
+            .iter()
+            .map(|account| &account.stored)
+            .filter(|s| s.long_lived && !s.needs_login && !s.tokens.access_token.is_empty())
+            .map(|stored| AiLongLivedToken {
+                id: stored.id.clone(),
+                label: stored.label.clone(),
+                token: Secret(stored.tokens.access_token.clone()),
+                made_ms: stored.tokens.expires_at_ms - LONG_LIVED_MS,
+            })
+            .collect())
+    }
+
+    /// Read the tokens that are only in the Keychain. They are not read at the
+    /// start, so a locked Keychain does not keep the proxy from serving the
+    /// other accounts.
+    async fn load_secrets(&self) -> anyhow::Result<()> {
+        if !self.upstream.keychain {
+            return Ok(());
+        }
+        let missing: Vec<String> = {
+            let state = self.state.lock();
+            state
+                .accounts
+                .iter()
+                .map(|account| &account.stored)
+                .filter(|s| s.long_lived && !s.needs_login && s.tokens.access_token.is_empty())
+                .map(|stored| stored.id.clone())
+                .collect()
+        };
+        for id in missing {
+            let token = crate::keychain::read(self.keychain_scope(), id.clone()).await?;
+            let mut state = self.state.lock();
+            let Ok(account) = state.account(&id) else {
+                continue;
+            };
+            match token {
+                Some(token) => account.stored.tokens.access_token = token,
+                None => {
+                    log::warn!("[ai-proxy] the token of account={id:?} is gone from the Keychain");
+                    account.stored.needs_login = true;
+                    self.persist(&state)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Keeps the items of two profiles apart.
+    fn keychain_scope(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    pub fn use_account(&self, account_id: &str) -> anyhow::Result<()> {
+        let mut state = self.state.lock();
+        let account = state.account(account_id)?;
+        anyhow::ensure!(
+            !account.stored.needs_login,
+            "The account needs a new login first"
+        );
+        account.stored.enabled = true;
+        for rule in state.routing.default.accounts.values_mut() {
+            if *rule == AiAccountRule::Prefer {
+                *rule = AiAccountRule::Allow;
+            }
+        }
+        state
+            .routing
+            .default
+            .accounts
+            .insert(account_id.to_owned(), AiAccountRule::Prefer);
+        state.affinity.clear();
+        self.persist(&state)?;
+        self.persist_routing(&state)
+    }
+
+    pub async fn remove(&self, account_id: &str) -> anyhow::Result<()> {
+        let _changing = self.tokens_change.lock().await;
+        let long_lived = self.remove_account(account_id)?;
+        if long_lived && self.upstream.keychain {
+            crate::keychain::delete(self.keychain_scope(), account_id.to_owned()).await;
+        }
+        Ok(())
+    }
+
+    /// Returns whether it was a long-lived token.
+    fn remove_account(&self, account_id: &str) -> anyhow::Result<bool> {
+        let mut state = self.state.lock();
+        let long_lived = state.account(account_id)?.stored.long_lived;
         state
             .accounts
             .retain(|account| account.stored.id != account_id);
@@ -443,7 +649,8 @@ impl Accounts {
         for policy in std::iter::once(&mut routing.default).chain(routing.projects.values_mut()) {
             policy.accounts.remove(account_id);
         }
-        self.persist_routing(&state)
+        self.persist_routing(&state)?;
+        Ok(long_lived)
     }
 
     pub fn set_enabled(&self, account_id: &str, enabled: bool) -> anyhow::Result<()> {
@@ -595,6 +802,9 @@ impl Accounts {
     ) -> anyhow::Result<Selected> {
         let lock = self.state.lock().account(account_id)?.refresh.clone();
         let refreshing = lock.lock_owned().await;
+        if let Some(selected) = self.long_lived_token(account_id, rejected).await? {
+            return Ok(selected);
+        }
         let (tokens, account_uuid) = {
             let mut state = self.state.lock();
             let account = state.account(account_id)?;
@@ -621,6 +831,38 @@ impl Accounts {
             accounts.refresh(&id, &tokens, account_uuid).await
         })
         .await?
+    }
+
+    /// The token of a long-lived account, `None` for a normal login. Nothing
+    /// renews it: once it ended or was refused, only signing in again helps.
+    async fn long_lived_token(
+        &self,
+        account_id: &str,
+        rejected: Option<&str>,
+    ) -> anyhow::Result<Option<Selected>> {
+        if !self.state.lock().account(account_id)?.stored.long_lived {
+            return Ok(None);
+        }
+        self.load_secrets().await?;
+        {
+            let mut state = self.state.lock();
+            let stored = &state.account(account_id)?.stored;
+            anyhow::ensure!(!stored.needs_login, "account needs login");
+            anyhow::ensure!(!stored.tokens.access_token.is_empty(), "no token");
+            if rejected != Some(stored.tokens.access_token.as_str())
+                && !stored.tokens.expires_soon(now_ms())
+            {
+                return Ok(Some(Selected {
+                    id: account_id.to_owned(),
+                    access_token: stored.tokens.access_token.clone(),
+                    // Whose token it is is not known; `claude` itself sends an
+                    // empty id then. The caller's own would name another account.
+                    account_uuid: Some(String::new()),
+                }));
+            }
+        }
+        self.mark_needs_login(account_id);
+        anyhow::bail!("the long-lived token ended or was refused")
     }
 
     async fn refresh(
@@ -687,7 +929,7 @@ impl Accounts {
         if let Ok(account) = state.account(account_id) {
             account.stored.needs_login = true;
             log::warn!(
-                "[ai-proxy] token rejected after refresh account={account_id:?} login_age_days={:?}; the account needs a new login",
+                "[ai-proxy] token rejected account={account_id:?} login_age_days={:?}; the account needs a new login",
                 account.stored.login_age_days(now_ms())
             );
             if let Err(error) = self.persist(&state) {
@@ -792,6 +1034,9 @@ impl Accounts {
                 .collect()
         };
         for id in ids {
+            if self.record_long_lived_usage(&id).await {
+                continue;
+            }
             let selected = match self.fresh_token(&id, None).await {
                 Ok(selected) => selected,
                 Err(error) => {
@@ -821,28 +1066,56 @@ impl Accounts {
                             // unchanged, so a 100 % left by a 429's headers cannot outlive it.
                             account.runtime.five_hour = usage.five_hour;
                             account.runtime.seven_day = usage.seven_day;
-                            account.runtime.clear_cooldown_with_room(now_ms(), cooldowns_at_read);
+                            account
+                                .runtime
+                                .clear_cooldown_with_room(now_ms(), cooldowns_at_read);
                             Some(usage_sample(account))
                         } else {
                             None
                         }
                     };
                     if let Some(sample) = sample.filter(|sample| !sample.limits.is_empty()) {
-                        let path = self.history_path.clone();
-                        match tokio::task::spawn_blocking(move || {
-                            usage_history::append(&path, &sample)
-                        })
-                        .await
-                        {
-                            Ok(Ok(())) => {}
-                            result => {
-                                log::warn!("[ai-proxy] could not save usage history: {result:?}")
-                            }
-                        }
+                        self.save_sample(sample).await;
                     }
                 }
                 Err(error) => log::warn!("[ai-proxy] usage poll failed for {id}: {error}"),
             }
+        }
+    }
+
+    /// A long-lived token may not read the usage endpoint, so its windows come
+    /// from response headers only. Keep them in the history like a poll's.
+    /// `false` for a normal login.
+    async fn record_long_lived_usage(&self, id: &str) -> bool {
+        let sample = {
+            let mut state = self.state.lock();
+            let Ok(account) = state.account(id) else {
+                return true;
+            };
+            if !account.stored.long_lived {
+                return false;
+            }
+            let now = now_ms();
+            let runtime = &mut account.runtime;
+            for window in [&mut runtime.five_hour, &mut runtime.seven_day] {
+                // Its reset passed: what it said is over.
+                if window.is_some() && current(window.as_ref(), now).is_none() {
+                    *window = None;
+                }
+            }
+            usage_sample(account)
+        };
+        if !sample.limits.is_empty() {
+            self.save_sample(sample).await;
+        }
+        true
+    }
+
+    async fn save_sample(&self, sample: UsageSample) {
+        let path = self.history_path.clone();
+        match tokio::task::spawn_blocking(move || usage_history::append(&path, &sample)).await {
+            Ok(Ok(())) => {}
+            result => log::warn!("[ai-proxy] could not save usage history: {result:?}"),
         }
     }
 
@@ -872,6 +1145,10 @@ impl Accounts {
             log::warn!("[ai-proxy] could not save the plan of {id}: {error}");
         }
     }
+}
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
 }
 
 fn usage_sample(account: &Account) -> UsageSample {
@@ -1065,6 +1342,7 @@ mod tests {
                     },
                     logged_in_ms: None,
                     refreshed_ms: None,
+                    long_lived: false,
                 })
                 .collect(),
         };

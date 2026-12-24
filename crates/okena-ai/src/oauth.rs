@@ -25,6 +25,23 @@ pub struct Upstream {
     pub token_url: String,
     /// Longest wait for response headers or for the next body chunk.
     pub silence_timeout: Duration,
+    /// Keep long-lived tokens in the macOS Keychain instead of `accounts.json`.
+    pub keychain: bool,
+}
+
+impl Upstream {
+    /// The provider. A debug build can be pointed at a fake for an end-to-end
+    /// test; a release build cannot, since credentials are sent there.
+    pub fn from_env() -> Self {
+        let mut upstream = Self::default();
+        if cfg!(debug_assertions)
+            && let Ok(api) = std::env::var("OKENA_AI_TEST_UPSTREAM")
+        {
+            upstream.token_url = format!("{api}/v1/oauth/token");
+            upstream.api = api;
+        }
+        upstream
+    }
 }
 
 impl Default for Upstream {
@@ -35,6 +52,7 @@ impl Default for Upstream {
             // Longer than the CLI's request timeout (10 min) and stream idle
             // watchdog (3 min): only an upstream the CLI already gave up on is cut.
             silence_timeout: Duration::from_secs(15 * 60),
+            keychain: cfg!(target_os = "macos"),
         }
     }
 }

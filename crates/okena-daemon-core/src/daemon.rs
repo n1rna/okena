@@ -885,6 +885,7 @@ impl DaemonCore {
                 settings.clone(),
                 agent_activity.clone(),
                 self_bridge.clone(),
+                claude_pane_env.ai_proxy().clone(),
             );
             // Machines joined over SSH: joins, and the tunnels to them.
             crate::machines::init(

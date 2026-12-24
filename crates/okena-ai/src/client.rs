@@ -3,8 +3,8 @@
 use crate::management::Address;
 use crate::server::{Health, LOCK_WAIT};
 use okena_core::ai_proxy::{
-    AiProxyCommand, AiProxyStatus, ProxyEndpoint, ensure_endpoint, ensure_management_key,
-    load_endpoint,
+    AiLongLivedToken, AiProxyCommand, AiProxyStatus, ProxyEndpoint, ensure_endpoint,
+    ensure_management_key, load_endpoint,
 };
 use std::path::Path;
 use std::process::Child;
@@ -74,6 +74,18 @@ impl ProxyClient {
             anyhow::bail!("{message}");
         }
         Ok(response.json().await?)
+    }
+
+    /// The long-lived accounts with their tokens, to copy to another machine.
+    pub async fn long_lived_tokens(&self) -> anyhow::Result<Vec<AiLongLivedToken>> {
+        Ok(self
+            .management(reqwest::Method::POST, "tokens")
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
     }
 
     /// Ask an idle proxy to exit. `false` when requests are in flight.

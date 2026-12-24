@@ -1,13 +1,12 @@
-//! `okena accounts` — saved Claude logins and which one `claude` runs on.
+//! `okena ai …`: the AI proxy's accounts, here and on connected machines.
 
-use crate::parser::AccountsCmd;
+use crate::parser::AiCmd;
+use okena_core::ai_proxy::{AiAccount, Secret};
 use okena_core::api::ActionRequest;
-use okena_core::claude_accounts::{
-    ClaudeAccount, ClaudeAccountKind, ClaudeAccountsCommand, ClaudeAccountsState, Secret,
-};
+use okena_core::claude_accounts::{ClaudeAccountsCommand, ClaudeAccountsState};
 use std::io::{BufRead, IsTerminal};
 
-pub fn run(cmd: AccountsCmd) -> i32 {
+pub fn run(cmd: AiCmd) -> i32 {
     match execute(cmd) {
         Ok(()) => 0,
         Err(e) => {
@@ -17,45 +16,49 @@ pub fn run(cmd: AccountsCmd) -> i32 {
     }
 }
 
-fn execute(cmd: AccountsCmd) -> Result<(), String> {
+fn execute(cmd: AiCmd) -> Result<(), String> {
     let request = match cmd {
-        AccountsCmd::Ls { json } => {
+        // Handled by `commands::cli_ai_accounts`.
+        AiCmd::Accounts { .. } => return Ok(()),
+        AiCmd::Machines { json } => {
             let state = send(ClaudeAccountsCommand::Status { peers: true })?;
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string(&state).map_err(|e| e.to_string())?
-                );
+                let reply = serde_json::to_string(&state).map_err(|e| e.to_string())?;
+                println!("{reply}");
             } else {
                 print(&state);
             }
             return Ok(());
         }
-        AccountsCmd::Add { name, local } => ClaudeAccountsCommand::AddToken {
+        AiCmd::Add { name, local } => ClaudeAccountsCommand::AddToken {
             id: None,
             label: name,
             token: Secret(read_token()?),
+            made_ms: None,
             share: !local,
         },
-        AccountsCmd::Save { name } => ClaudeAccountsCommand::SaveCurrent { label: name },
-        AccountsCmd::Use {
+        AiCmd::Use {
             account,
             machine,
             everywhere,
-            no_continue,
         } => ClaudeAccountsCommand::Use {
             account_id: account,
             machine,
             everywhere,
-            continue_agents: !no_continue,
         },
-        AccountsCmd::Share => ClaudeAccountsCommand::ShareAll,
-        AccountsCmd::Rm {
+        AiCmd::Share => ClaudeAccountsCommand::ShareAll,
+        AiCmd::Rm {
             account,
+            machine,
             everywhere,
         } => ClaudeAccountsCommand::Remove {
             account_id: account,
+            machine,
             everywhere,
+        },
+        AiCmd::Route { on, machine } => ClaudeAccountsCommand::Route {
+            enabled: on,
+            machine,
         },
     };
     print(&send(request)?);
@@ -84,36 +87,41 @@ fn send(request: ClaudeAccountsCommand) -> Result<ClaudeAccountsState, String> {
     serde_json::from_str(&reply).map_err(|e| format!("unexpected answer: {e}"))
 }
 
-fn line(machine: &str, account: &ClaudeAccount) -> String {
+fn line(machine: &str, account: &AiAccount, preferred: &[String], now_ms: i64) -> String {
     let field = |text: &str| text.replace(['\t', '\n', '\r'], " ");
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}",
         field(machine),
-        if account.active { "*" } else { "" },
-        field(&account.label),
-        field(account.email.as_deref().unwrap_or("")),
-        match account.kind {
-            ClaudeAccountKind::Token => "token",
-            ClaudeAccountKind::Login => "login",
+        if preferred.contains(&account.id) {
+            "*"
+        } else {
+            ""
         },
+        field(&account.label),
+        account.login_state(now_ms).as_str(),
         account.id
     )
 }
 
 fn print(state: &ClaudeAccountsState) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64);
     for account in &state.accounts {
-        println!("{}", line("local", account));
+        println!("{}", line("local", account, &state.preferred, now_ms));
     }
     for peer in &state.peers {
         for account in &peer.accounts {
-            println!("{}", line(&peer.name, account));
+            println!("{}", line(&peer.name, account, &peer.preferred, now_ms));
         }
-        if let Some(error) = &peer.error {
-            eprintln!("{}: {error}", peer.name);
+        match &peer.error {
+            Some(error) => eprintln!("{}: {error}", peer.name),
+            None if !peer.routed => eprintln!(
+                "{0}: the AI proxy is off; turn it on with `okena ai route on --machine {0}`",
+                peer.name
+            ),
+            None => {}
         }
-    }
-    if state.unsaved_login {
-        eprintln!("claude here uses a login that is not saved; a switch saves it.");
     }
     for message in &state.messages {
         eprintln!("{message}");

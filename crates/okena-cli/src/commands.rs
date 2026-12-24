@@ -3445,6 +3445,7 @@ mod tests {
             last_used_ms: None,
             logged_in_ms: Some(now_ms - 26 * 86_400_000),
             refreshed_ms: Some(now_ms - 1_500),
+            token_ends_ms: None,
         };
         assert_eq!(
             ai_account_line(&account, now_ms),
@@ -3458,6 +3459,7 @@ mod tests {
             email: None,
             logged_in_ms: None,
             refreshed_ms: None,
+            token_ends_ms: None,
             needs_login: true,
             ..account
         };

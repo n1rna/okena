@@ -3574,8 +3574,8 @@ pub enum ActionRequest {
     },
 
     // ── Claude accounts (handled by the daemon's `claude_accounts`) ─────
-    /// The saved Claude logins of this machine and the connected ones, and
-    /// which one `claude` runs on. Replies with
+    /// Sign in to a Claude account, and share the AI proxy's accounts with the
+    /// connected machines. Replies with
     /// [`crate::claude_accounts::ClaudeAccountsState`].
     ClaudeAccounts {
         request: crate::claude_accounts::ClaudeAccountsCommand,

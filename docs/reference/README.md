@@ -22,8 +22,7 @@ behaviour.
 - [`fleet.md`](fleet.md) — the Fleet view: every piece of work in the active space as a topic with its agents, sorted into topics and areas by the fleet curator agent (fixed rules before its first sort), lanes by area, state or machine, Answer on the agents that need you, keys, the filter, the way back from a studio or terminal.
 - [`residents.md`](residents.md) — residents: long-lived agents kept one of each and known by name (the orchestrator among them), drawn as a row of faces above the sidebar's lists; `automations.residents`.
 - [`automations.md`](automations.md) — agents started by a schedule, a GitHub workflow run or a Linear label; PR auto-approve; Slack posts.
-- [`ai-proxy.md`](ai-proxy.md) — Claude account pool proxy: setup, routing, lifecycle, files.
-- [`claude-accounts.md`](claude-accounts.md) — saved Claude logins: switching `claude` between them per machine, sharing tokens, continuing agents stopped at the usage limit, `okena accounts`.
+- [`ai-proxy.md`](ai-proxy.md) — Claude account pool proxy: setup, one sign-in for every machine, choosing an account, continuing stopped agents, routing, lifecycle, files.
 - [`status-board.md`](status-board.md) — manual per-project / per-worktree statuses: status pill, sidebar groups, status lanes in the main area, the columns setting, the `okena status` CLI.
 - [`services.md`](services.md) — Docker Compose integration and port detection.
 - [`agent-studio.md`](agent-studio.md) — the agent studio: one session on a canvas with its sub-agents, task, spec change and wireframes, PRs, CI, tests, test environments, resources and what needs you; how to open it, the lanes, each card's click, where the data comes from.

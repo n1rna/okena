@@ -1,18 +1,19 @@
-//! Switching `claude` between saved accounts, here and on connected machines,
-//! and telling the agents that stopped at the usage limit to continue. The
-//! login itself is replaced in `okena_agent_usage::claude_login`. See
-//! `docs/reference/claude-accounts.md`.
+//! The AI proxy's Claude accounts, here and on the connected machines: signing
+//! in once in the browser, copying the token to every machine's proxy, choosing
+//! the account each one uses, and telling the agents that stopped at the usage
+//! limit to continue. The accounts themselves are the proxy's (`okena-ai`). See
+//! `docs/reference/ai-proxy.md`.
 
 use std::net::{IpAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::join_all;
-use okena_agent_usage::claude_login::{ClaudeLoginStore, KEYCHAIN_SETTLE};
+use okena_core::ai_proxy::{AiAccountRule, AiProxyCommand, AiProxyStatus, Secret};
 use okena_core::api::{ActionRequest, CommandResult};
 use okena_core::claude_accounts::{
-    ClaudeAccountsCommand, ClaudeAccountsPeer, ClaudeAccountsState, Secret, stopped_at_limit,
+    ClaudeAccountsCommand, ClaudeAccountsPeer, ClaudeAccountsState, ClaudeSignIn, stopped_at_limit,
 };
 use okena_core::keys::SpecialKey;
 use okena_remote_server::bridge::{BridgeMessage, BridgeSender, RemoteCommand};
@@ -21,31 +22,47 @@ use okena_workspace::persistence::AppSettings;
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
-/// A peer may wait for its `claude` to finish renewing its login.
+/// A peer may have to start its proxy first.
 const PEER_TIMEOUT: Duration = Duration::from_secs(25);
 /// Between the words and Enter, so `claude` takes them as typed, not pasted.
 const SUBMIT_DELAY: Duration = Duration::from_millis(300);
+/// Lets the person see the switch before the agents move.
+const CONTINUE_DELAY: Duration = Duration::from_secs(1);
+/// How long the result of a sign-in is still told.
+const SIGN_IN_TOLD: Duration = Duration::from_secs(60);
+
+/// A sign-in in the browser. One at a time: the page belongs to one person.
+struct SignIn {
+    step: ClaudeSignIn,
+    changed: Instant,
+    cancelled: Arc<AtomicBool>,
+}
 
 struct Context {
     settings: Arc<Mutex<AppSettings>>,
     activity: Arc<crate::agent_activity::AgentActivityTracker>,
     bridge: BridgeSender,
+    ai_proxy_poll: crate::ai_proxy::AiProxyPoll,
     /// Counts switches: a newer one replaces a continue still waiting.
     switches: AtomicU64,
+    sign_in: Mutex<Option<SignIn>>,
 }
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
 
-pub fn init(
+pub(crate) fn init(
     settings: Arc<Mutex<AppSettings>>,
     activity: Arc<crate::agent_activity::AgentActivityTracker>,
     bridge: BridgeSender,
+    ai_proxy_poll: crate::ai_proxy::AiProxyPoll,
 ) {
     let _ = CONTEXT.set(Context {
         settings,
         activity,
         bridge,
+        ai_proxy_poll,
         switches: AtomicU64::new(0),
+        sign_in: Mutex::new(None),
     });
 }
 
@@ -57,73 +74,95 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| format!("account task failed: {e}"))?
 }
 
+/// One command to this machine's proxy, which starts if it does not run.
+async fn proxy(ctx: &Context, command: AiProxyCommand) -> Result<AiProxyStatus, String> {
+    let changes = crate::ai_proxy::changes_accounts(&command);
+    let state = crate::ai_proxy::execute(command).await;
+    if changes {
+        ctx.ai_proxy_poll.refresh();
+    }
+    match (state.failure, state.status) {
+        (Some(failure), _) => Err(failure),
+        (None, Some(status)) => Ok(status),
+        (None, None) => Err("the AI proxy did not answer".into()),
+    }
+}
+
 pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsState, String> {
     let ctx = CONTEXT.get().ok_or("the daemon is still starting")?;
-    let settings = ctx.settings.clone();
-    let store = blocking(move || {
-        let settings = settings.lock().clone();
-        Ok(ClaudeLoginStore::new(
-            &okena_workspace::claude_env::resolve_claude_dir(&settings),
-        ))
-    })
-    .await?;
-
     let mut messages = Vec::new();
-    let mut continuing = 0;
-    let mut with_peers = true;
+    let mut with_peers = false;
+    // On another machine: that one's daemon does it.
+    if let Some((machine, there)) = for_machine(&command) {
+        let conn = find_peer(&machine).await?;
+        let reply = ask(&conn, there)
+            .await
+            .map_err(|e| format!("{}: {e}", conn.name))?;
+        messages.extend(reply.messages.iter().map(|m| format!("{}: {m}", conn.name)));
+        return state(ctx, true, messages).await;
+    }
     match command {
         ClaudeAccountsCommand::Status { peers } => with_peers = peers,
+        ClaudeAccountsCommand::SignIn { label, account_id } => {
+            let status = proxy(ctx, AiProxyCommand::Status).await?;
+            let label = match &account_id {
+                Some(id) => status
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == *id && a.token_ends_ms.is_some())
+                    .map(|a| a.label.clone())
+                    .ok_or("that account cannot get a new token")?,
+                None => free_label(&status, &label.unwrap_or_default())?,
+            };
+            start_sign_in(ctx, account_id, label);
+        }
+        ClaudeAccountsCommand::CancelSignIn => {
+            if let Some(sign_in) = ctx.sign_in.lock().take() {
+                sign_in.cancelled.store(true, Ordering::SeqCst);
+            }
+        }
         ClaudeAccountsCommand::AddToken {
             id,
             label,
             token,
+            made_ms,
             share,
         } => {
-            let s = store.clone();
-            let (name, secret) = (label.clone(), token.0.clone());
-            let id = blocking(move || s.add_token(id.as_deref(), &name, &secret)).await?;
-            messages.push(format!("Saved `{}`.", label.trim()));
+            messages = save_token(ctx, id, label, token, made_ms, share).await?;
             with_peers = share;
-            if share {
-                let add = ClaudeAccountsCommand::AddToken {
-                    id: Some(id),
-                    label,
-                    token,
-                    share: false,
-                };
-                messages.extend(tell_peers(&peers().await, &add).await);
-            }
-        }
-        ClaudeAccountsCommand::SaveCurrent { label } => {
-            let s = store.clone();
-            blocking(move || s.save_current(&label)).await?;
         }
         ClaudeAccountsCommand::ShareAll => {
-            let s = store.clone();
-            let tokens = blocking(move || s.tokens()).await?;
+            let tokens = crate::ai_proxy::long_lived_tokens().await?;
             let peers = peers().await;
-            for (id, label, token) in tokens {
+            for t in tokens {
                 let add = ClaudeAccountsCommand::AddToken {
-                    id: Some(id),
-                    label,
-                    token: Secret(token),
+                    id: Some(t.id),
+                    label: t.label,
+                    token: t.token,
+                    made_ms: Some(t.made_ms),
                     share: false,
                 };
                 messages.extend(tell_peers(&peers, &add).await);
             }
+            with_peers = true;
         }
         ClaudeAccountsCommand::Remove {
             account_id,
             everywhere,
+            ..
         } => {
-            let s = store.clone();
-            let id = resolve(&store, &account_id).await?;
-            let here = id.clone();
-            blocking(move || s.remove(&here)).await?;
+            let status = proxy(ctx, AiProxyCommand::Status).await?;
+            let id = resolve(&status, &account_id)?;
+            let remove = AiProxyCommand::RemoveAccount {
+                account_id: id.clone(),
+            };
+            proxy(ctx, remove).await?;
+            messages.push("Removed.".into());
             with_peers = everywhere;
             if everywhere {
                 let remove = ClaudeAccountsCommand::Remove {
                     account_id: id,
+                    machine: None,
                     everywhere: false,
                 };
                 messages.extend(tell_peers(&peers().await, &remove).await);
@@ -131,117 +170,253 @@ pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsStat
         }
         ClaudeAccountsCommand::Use {
             account_id,
-            machine,
             everywhere,
-            continue_agents,
+            ..
         } => {
-            // A name is looked up here first, so it means the same account on
-            // every machine; one only the other machine knows goes as given.
-            let account = match resolve(&store, &account_id).await {
-                Ok(id) => id,
-                Err(e) if machine.is_none() => return Err(e),
-                Err(_) => account_id,
+            let status = proxy(ctx, AiProxyCommand::Status).await?;
+            let id = resolve(&status, &account_id)?;
+            let use_it = AiProxyCommand::UseAccount {
+                account_id: id.clone(),
             };
-            let on_peer = ClaudeAccountsCommand::Use {
-                account_id: account.clone(),
-                machine: None,
-                everywhere: false,
-                continue_agents,
-            };
-            if let Some(machine) = machine {
-                let conn = peers()
-                    .await
-                    .into_iter()
-                    .find(|c| c.id == machine || c.name.eq_ignore_ascii_case(machine.trim()))
-                    .ok_or_else(|| format!("no connected machine named `{machine}`"))?;
-                let reply = ask(&conn, on_peer)
-                    .await
-                    .map_err(|e| format!("{}: {e}", conn.name))?;
-                messages.extend(reply.messages.iter().map(|m| format!("{}: {m}", conn.name)));
-            } else {
-                continuing = switch(ctx, &store, &account, continue_agents, &mut messages).await?;
-                with_peers = everywhere;
-                if everywhere {
-                    messages.extend(tell_peers(&peers().await, &on_peer).await);
-                }
+            let status = proxy(ctx, use_it).await?;
+            let name = status.accounts.iter().find(|a| a.id == id);
+            let name = name.map_or(account_id.as_str(), |a| a.label.as_str());
+            messages.push(format!("Now using `{name}`."));
+            if !ctx.settings.lock().ai_proxy_enabled {
+                messages.push("The AI proxy is off here, so terminals do not use it yet.".into());
+            }
+            messages.extend(continue_stopped(ctx).await);
+            with_peers = everywhere;
+            if everywhere {
+                let use_it = ClaudeAccountsCommand::Use {
+                    account_id: id,
+                    machine: None,
+                    everywhere: false,
+                };
+                messages.extend(tell_peers(&peers().await, &use_it).await);
             }
         }
+        ClaudeAccountsCommand::Route { enabled, .. } => {
+            local(
+                ctx,
+                ActionRequest::SetSettings {
+                    patch: serde_json::json!({ "ai_proxy_enabled": enabled }),
+                },
+            )
+            .await?;
+            messages.push(if enabled {
+                "New terminals use the AI proxy.".into()
+            } else {
+                "New terminals use claude's own login.".into()
+            });
+        }
     }
+    state(ctx, with_peers, messages).await
+}
 
-    let s = store.clone();
-    let (accounts, unsaved_login) = blocking(move || s.list()).await?;
-    let proxied = ctx.settings.lock().ai_proxy_enabled;
-    Ok(ClaudeAccountsState {
-        accounts,
-        unsaved_login,
-        proxied,
-        continuing,
-        peers: if with_peers {
+/// The machine a command names, and the command as that machine gets it.
+fn for_machine(command: &ClaudeAccountsCommand) -> Option<(String, ClaudeAccountsCommand)> {
+    let mut there = command.clone();
+    let machine = match &mut there {
+        ClaudeAccountsCommand::Use { machine, .. }
+        | ClaudeAccountsCommand::Remove { machine, .. }
+        | ClaudeAccountsCommand::Route { machine, .. } => machine.take()?,
+        _ => return None,
+    };
+    Some((machine, there))
+}
+
+async fn state(
+    ctx: &Context,
+    with_peers: bool,
+    messages: Vec<String>,
+) -> Result<ClaudeAccountsState, String> {
+    let read_peers = async {
+        if with_peers {
             join_all(peers().await.into_iter().map(peer_accounts)).await
         } else {
             Vec::new()
-        },
+        }
+    };
+    let (status, peers) = tokio::join!(proxy(ctx, AiProxyCommand::Status), read_peers);
+    let status = status?;
+    Ok(ClaudeAccountsState {
+        preferred: status
+            .routing
+            .default
+            .accounts
+            .iter()
+            .filter(|(_, rule)| **rule == AiAccountRule::Prefer)
+            .map(|(id, _)| id.clone())
+            .collect(),
+        accounts: status.accounts,
+        routed: ctx.settings.lock().ai_proxy_enabled,
+        peers,
+        sign_in: ctx
+            .sign_in
+            .lock()
+            .as_ref()
+            .filter(|s| s.step.running() || s.changed.elapsed() < SIGN_IN_TOLD)
+            .map(|s| s.step.clone()),
         messages,
     })
 }
 
-/// The id of the saved account `spec` names by id or label.
-async fn resolve(store: &ClaudeLoginStore, spec: &str) -> Result<String, String> {
-    let store = store.clone();
-    let spec = spec.trim().to_string();
-    blocking(move || {
-        let (accounts, _) = store.list()?;
-        accounts
-            .iter()
-            .find(|a| a.id == spec)
-            .or_else(|| {
-                accounts
-                    .iter()
-                    .find(|a| a.label.eq_ignore_ascii_case(&spec))
-            })
-            .map(|a| a.id.clone())
-            .ok_or_else(|| format!("no saved Claude account `{spec}`"))
-    })
-    .await
+/// Save a token here and, with `share`, on every connected machine under the
+/// same id. Returns what to tell the person.
+async fn save_token(
+    ctx: &'static Context,
+    id: Option<String>,
+    label: String,
+    token: Secret,
+    made_ms: Option<i64>,
+    share: bool,
+) -> Result<Vec<String>, String> {
+    let id = match id {
+        Some(id) => id,
+        None => okena_core::ai_proxy::random_token().map_err(|e| e.to_string())?,
+    };
+    let add = AiProxyCommand::AddToken {
+        id: Some(id.clone()),
+        label: label.clone(),
+        token: token.clone(),
+        made_ms,
+    };
+    proxy(ctx, add).await?;
+    let mut messages = vec![format!("Saved `{}`.", label.trim())];
+    messages.extend(continue_stopped(ctx).await);
+    if share {
+        let add = ClaudeAccountsCommand::AddToken {
+            id: Some(id),
+            label,
+            token,
+            made_ms,
+            share: false,
+        };
+        messages.extend(tell_peers(&peers().await, &add).await);
+    }
+    Ok(messages)
 }
 
-/// Switch this machine, and start the agents that stopped at the limit again
-/// once their `claude` sees the new login. Returns how many.
-async fn switch(
-    ctx: &'static Context,
-    store: &ClaudeLoginStore,
-    account: &str,
-    continue_agents: bool,
-    messages: &mut Vec<String>,
-) -> Result<usize, String> {
-    let (s, id) = (store.clone(), account.to_string());
-    let switched = blocking(move || s.switch(&id)).await?;
-    let number = ctx.switches.fetch_add(1, Ordering::SeqCst) + 1;
-    messages.push(if switched {
-        "Switched.".into()
-    } else {
-        "claude already runs on that account.".into()
+/// `label`, or the first free numbered name when it is empty. Fails when an
+/// account has it already, so a sign-in is not done for nothing.
+fn free_label(status: &AiProxyStatus, label: &str) -> Result<String, String> {
+    let taken = |label: &str| {
+        status
+            .accounts
+            .iter()
+            .any(|a| a.label.eq_ignore_ascii_case(label))
+    };
+    let label = label.trim();
+    if !label.is_empty() {
+        return if taken(label) {
+            Err(format!("there is already an account named `{label}`"))
+        } else {
+            Ok(label.to_string())
+        };
+    }
+    let first = status.accounts.len() + 1;
+    (first..)
+        .map(|n| format!("Account {n}"))
+        .find(|name| !taken(name))
+        .ok_or_else(|| "give the account a name".into())
+}
+
+/// The id of the account `spec` names by id or label.
+fn resolve(status: &AiProxyStatus, spec: &str) -> Result<String, String> {
+    let spec = spec.trim();
+    let accounts = &status.accounts;
+    accounts
+        .iter()
+        .find(|a| a.id == spec)
+        .or_else(|| accounts.iter().find(|a| a.label.eq_ignore_ascii_case(spec)))
+        .map(|a| a.id.clone())
+        .ok_or_else(|| format!("no Claude account `{spec}`"))
+}
+
+/// Let `claude` make a token for the account the person signs in to, and save
+/// it as `label`. Replaces a sign-in still waiting.
+fn start_sign_in(ctx: &'static Context, account_id: Option<String>, label: String) {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let before = ctx.sign_in.lock().replace(SignIn {
+        step: ClaudeSignIn::Starting,
+        changed: Instant::now(),
+        cancelled: cancelled.clone(),
     });
-    if !continue_agents {
-        return Ok(0);
+    if let Some(before) = before {
+        before.cancelled.store(true, Ordering::SeqCst);
+    }
+    // A sign-in that was replaced or given up has nothing to say any more.
+    let mine = cancelled.clone();
+    let step = move |step: ClaudeSignIn| {
+        if let Some(current) = ctx.sign_in.lock().as_mut()
+            && Arc::ptr_eq(&current.cancelled, &mine)
+        {
+            current.step = step;
+            current.changed = Instant::now();
+        }
+    };
+    tokio::spawn(async move {
+        let (flag, waiting) = (cancelled.clone(), step.clone());
+        let token = blocking(move || {
+            crate::claude_sign_in::sign_in("claude", &flag, |url| {
+                waiting(ClaudeSignIn::Waiting { url });
+            })
+        })
+        .await;
+        if cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        step(ClaudeSignIn::Saving);
+        let saved = match token {
+            Ok(token) => save_signed_in(ctx, account_id, label, token).await,
+            Err(e) => Err(e),
+        };
+        step(match saved {
+            Ok(messages) => ClaudeSignIn::Saved { messages },
+            Err(error) => {
+                log::warn!("[claude-accounts] sign-in failed: {error}");
+                ClaudeSignIn::Failed { error }
+            }
+        });
+    });
+}
+
+async fn save_signed_in(
+    ctx: &'static Context,
+    account_id: Option<String>,
+    label: String,
+    token: Secret,
+) -> Result<Vec<String>, String> {
+    let label = if account_id.is_some() {
+        label
+    } else {
+        // The name can be taken since the sign-in began; that must not cost
+        // the person the sign-in.
+        let status = proxy(ctx, AiProxyCommand::Status).await?;
+        free_label(&status, &label).or_else(|_| free_label(&status, ""))?
+    };
+    save_token(ctx, account_id, label, token, None, true).await
+}
+
+/// Tell the agents that stopped at the usage limit to continue, if an account
+/// has room again. Returns what to tell the person.
+async fn continue_stopped(ctx: &'static Context) -> Option<String> {
+    let number = ctx.switches.fetch_add(1, Ordering::SeqCst) + 1;
+    let status = proxy(ctx, AiProxyCommand::Status).await.ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    if !ctx.settings.lock().ai_proxy_enabled || !status.accounts.iter().any(|a| a.has_room(now)) {
+        return None;
     }
     let stopped = stopped_terminals(ctx).await;
     if stopped.is_empty() {
-        return Ok(0);
+        return None;
     }
-    let wait = if store.settles_slowly() {
-        KEYCHAIN_SETTLE
-    } else {
-        Duration::from_secs(1)
-    };
     let count = stopped.len();
-    messages.push(format!(
-        "{count} stopped agent{} will continue in about {} s.",
-        if count == 1 { "" } else { "s" },
-        wait.as_secs()
-    ));
     tokio::spawn(async move {
-        tokio::time::sleep(wait).await;
+        tokio::time::sleep(CONTINUE_DELAY).await;
         for terminal in stopped {
             if ctx.switches.load(Ordering::SeqCst) != number {
                 return;
@@ -254,7 +429,10 @@ async fn switch(
             }
         }
     });
-    Ok(count)
+    Some(format!(
+        "Told {count} stopped agent{} to continue.",
+        if count == 1 { "" } else { "s" }
+    ))
 }
 
 /// The terminals whose `claude` waits at the usage limit.
@@ -328,16 +506,26 @@ async fn peers() -> Vec<RemoteConnectionConfig> {
         .collect()
 }
 
+async fn find_peer(machine: &str) -> Result<RemoteConnectionConfig, String> {
+    peers()
+        .await
+        .into_iter()
+        .find(|c| c.id == machine || c.name.eq_ignore_ascii_case(machine.trim()))
+        .ok_or_else(|| format!("no connected machine named `{machine}`"))
+}
+
 async fn peer_accounts(conn: RemoteConnectionConfig) -> ClaudeAccountsPeer {
     let reply = ask(&conn, ClaudeAccountsCommand::Status { peers: false }).await;
-    let (accounts, error) = match reply {
-        Ok(state) => (state.accounts, None),
-        Err(e) => (Vec::new(), Some(e)),
+    let (state, error) = match reply {
+        Ok(state) => (state, None),
+        Err(e) => (ClaudeAccountsState::default(), Some(e)),
     };
     ClaudeAccountsPeer {
         connection_id: conn.id,
         name: conn.name,
-        accounts,
+        accounts: state.accounts,
+        preferred: state.preferred,
+        routed: state.routed,
         error,
     }
 }
@@ -383,7 +571,7 @@ async fn ask(
             )
             .map_err(|e| {
                 if e.contains("unknown variant") {
-                    "its okena is too old for Claude accounts; update it".to_string()
+                    "its okena is too old to share Claude accounts; update it".to_string()
                 } else {
                     e
                 }
@@ -428,6 +616,46 @@ mod tests {
         .expect("a connection")
     }
 
+    fn status(labels: &[&str]) -> AiProxyStatus {
+        let accounts: Vec<_> = labels
+            .iter()
+            .map(|label| {
+                serde_json::json!({
+                    "id": format!("id-{label}"), "label": label, "enabled": true,
+                    "needs_login": false, "requests": 0,
+                })
+            })
+            .collect();
+        AiProxyStatus {
+            accounts: serde_json::from_value(accounts.into()).expect("accounts"),
+            ..AiProxyStatus::default()
+        }
+    }
+
+    #[test]
+    fn an_unnamed_account_gets_a_free_name_and_a_taken_one_is_refused() {
+        assert_eq!(free_label(&status(&[]), "").unwrap(), "Account 1");
+        let status = status(&["Account 2"]);
+        assert_eq!(free_label(&status, " ").unwrap(), "Account 3");
+        assert_eq!(free_label(&status, " Work ").unwrap(), "Work");
+        assert!(free_label(&status, "account 2").is_err());
+        assert_eq!(resolve(&status, "account 2").unwrap(), "id-Account 2");
+    }
+
+    #[test]
+    fn a_command_for_a_machine_reaches_it_as_its_own() {
+        let use_it = |machine: Option<&str>| ClaudeAccountsCommand::Use {
+            account_id: "a".into(),
+            machine: machine.map(str::to_string),
+            everywhere: false,
+        };
+        assert_eq!(
+            for_machine(&use_it(Some("box"))),
+            Some(("box".to_string(), use_it(None)))
+        );
+        assert_eq!(for_machine(&use_it(None)), None);
+    }
+
     #[test]
     fn a_token_only_goes_over_a_private_route() {
         for host in ["127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"] {
@@ -445,6 +673,7 @@ mod tests {
             id: None,
             label: "Work".into(),
             token: Secret("sk-ant-oat01-x".into()),
+            made_ms: None,
             share: false,
         };
         let lines = tell_peers(&[conn("192.0.2.1", false)], &add).await;

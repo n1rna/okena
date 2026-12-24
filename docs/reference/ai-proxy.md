@@ -8,10 +8,17 @@ separate process: [ADR-0004](../decisions/0004-ai-proxy-process.md). Code:
 ## Use it
 
 1. **Settings → AI Proxy**, turn on *Route Claude Through the AI Proxy*.
-2. Under **Add Account**, enter a name and click **Log In**. Open the login
-   page, sign in with the account to add, and paste the code it shows into the
-   field, then click **Finish**. Repeat for more accounts.
+2. Under **Add Account**, click **Add Account** (a name is optional) and approve
+   the request on the claude.ai page that opens. The account is saved here and
+   on every connected machine. The page uses the account the browser is signed
+   in to: to add another one, switch accounts there, or use **Copy Link** and a
+   private window. Repeat for more accounts.
 3. Open a new terminal and run `claude` as usual.
+
+The proxy moves to another account at a limit by itself. To choose one, click
+**Use** next to it, or **Use Everywhere** for every connected machine too: the
+default policy then prefers it, and running conversations move with their next
+request. A project with its own policy keeps it.
 
 Turning the proxy on affects **new** terminals only. A project terminal,
 including the project's hook and service terminals, gets
@@ -20,10 +27,62 @@ terminal names its main project); other terminals get the URL without
 `/p/<project-id>`. Running terminals keep their environment; turning the proxy
 off leaves the proxy running for them.
 
-`claude` itself still needs its normal login (it refuses to start without one).
-That login is used only when the terminal's policy forbids no account and the
+`claude` itself does not start without a login. Where it has none (no login or
+key in its directory or the daemon's environment) and the pool has an account,
+new terminals get a placeholder `CLAUDE_CODE_OAUTH_TOKEN`, which the proxy
+replaces like any other. `claude`'s own login is used only when the terminal's policy forbids no account and the
 pool has no enabled, logged-in account: then the proxy forwards requests with
 the terminal's own credentials.
+
+## Other machines
+
+Every machine has its own proxy and pool ([ADR-0015](../decisions/0015-share-claude-accounts-as-long-lived-tokens.md)).
+Below **Add Account**, Settings lists each connected machine with a switch for
+its proxy and its accounts, to **Use** or **Remove** there. A machine connected
+later, or that was offline, gets the accounts with **Copy to All Machines**.
+
+Only accounts added with **Add Account** (long-lived tokens) can be copied. A
+normal login made with an older okena stays on its machine: its refresh token
+changes with each renewal, so a second machine would sign the first one out.
+Machines share an account's usage limit.
+
+Clients talk to their local daemon, which asks the other machines' daemons with
+the same `claude_accounts` action (`crates/okena-daemon-core/src/claude_accounts.rs`).
+A token is sent only over TLS, to a loopback address (an SSH tunnel) or to a
+Tailscale address; otherwise the machine is skipped with a message.
+
+From a shell: `okena ai machines | add | use | share | rm | route` (`--help` for
+each). `add` reads a token from `claude setup-token`, as does **Use a Token...**
+in Settings.
+
+## Signing in
+
+Code: `crates/okena-daemon-core/src/claude_sign_in.rs`.
+
+The local daemon runs `claude setup-token` in a terminal nobody sees, with a
+temporary Claude directory. `BROWSER` points at a script that writes down the
+page instead of opening it; the client opens it. After the approval the page
+calls back to a port `claude` listens on, so the browser must be on the same
+machine. `claude` prints the token; the daemon reads it from the hidden screen
+and adds it. On Windows `claude` opens the page itself, and there is no **Copy
+Link**. One sign-in at a time: a new one replaces one that waits, and one nobody
+finishes ends after 10 minutes. The token never goes to a client.
+
+The token lasts a year; from 30 days before its end the account reads *Ends in
+… days*, and **Log In Again** replaces it on every machine. Nothing renews it, so
+a 401 means it was revoked and the account needs a new login. It may not read
+the usage or profile endpoint: its 5-hour and weekly usage come from response
+headers, so they are unknown until it served a request, and its plan is not
+known.
+
+## Agents that stopped at a limit
+
+When every permitted account is limited, `claude` stops with the limit message.
+After **Use** and after an account was added, the daemon looks for terminals
+whose `claude` shows that message at an empty prompt and sends `continue`, if an
+account has room. A session that somebody picked up or is typing in is left
+alone. The message is recognized by its English wording
+(`okena_core::claude_accounts::stopped_at_limit`).
 
 ## Project policies
 
@@ -330,7 +389,7 @@ current user only, and the files inside inherit it.
 | `endpoint.json` | port + path token (0600) |
 | `management.key` | bearer token for the management routes (0600) |
 | `management.sock` | management socket (Unix) |
-| `accounts.json` | accounts with OAuth access/refresh tokens (0600) |
+| `accounts.json` | accounts with OAuth access/refresh tokens (0600); on macOS without the long-lived tokens, which are in the Keychain, one "Okena Claude account …" item each |
 | `routing.json` | default and per-project policies, by account id (0600) |
 | `proxy.lock` | instance lock |
 | `proxy.log` | proxy log (`RUST_LOG=okena_ai=debug` logs every routed request) |
@@ -397,7 +456,6 @@ headers. Response diagnostics additionally allow `x-ratelimit-*`,
   requests on that account until the next usage poll with room. The poll does
   not report per-model limits, so after it each Opus request costs one more 429
   and fails over, once per poll interval.
-- Accounts belong to the host that runs the daemon; a remote host has its own
-  pool, managed through its own daemon.
+- Each host has its own pool. Policies and enabled states are not shared.
 - Only the desktop has management UI; the `ai_proxy` action is available to any
   client over the remote API.

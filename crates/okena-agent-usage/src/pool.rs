@@ -666,6 +666,7 @@ mod tests {
             last_used_ms: None,
             logged_in_ms: None,
             refreshed_ms: None,
+            token_ends_ms: None,
         }
     }
 

@@ -809,7 +809,7 @@ own.
 
 A chat resumes with `cursor-agent --resume <uuid>`. Options are under
 `harness.agents.cursor` ([configuration](configuration.md)). Not supported for
-Cursor: usage bars, the AI proxy, and switching [accounts](claude-accounts.md).
+Cursor: usage bars, the AI proxy, and switching [accounts](ai-proxy.md#other-machines).
 
 ## Antigravity integration
 
