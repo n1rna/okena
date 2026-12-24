@@ -74,6 +74,9 @@ pub fn resume_args(command: &str, args: &[String]) -> Option<Vec<String>> {
         // resumed through its harness (`--conversation <id>`). Without one,
         // its latest conversation in this directory.
         "agy" => Some(vec!["--continue".to_string()]),
+        // Cursor too: the chat it reported is resumed through its harness
+        // (`--resume <id>`), else the previous one.
+        "cursor-agent" => Some(vec!["--continue".to_string()]),
         _ => None,
     }
 }

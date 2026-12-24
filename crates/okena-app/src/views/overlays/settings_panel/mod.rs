@@ -127,6 +127,7 @@ pub struct SettingsPanel {
     pub(super) harness_codex_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_opencode_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_agy_extra_args_input: Entity<SimpleInputState>,
+    pub(super) harness_cursor_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_opencode_model_input: Entity<SimpleInputState>,
     pub(super) harness_agent_mcp_args_input: Entity<SimpleInputState>,
     // File opener input
@@ -1028,6 +1029,12 @@ impl SettingsPanel {
             extra_args_input("opencode", &agents.opencode.extra_args, "--continue", cx);
         let harness_agy_extra_args_input =
             extra_args_input("agy", &agents.agy.extra_args, "--effort\nhigh", cx);
+        let harness_cursor_extra_args_input = extra_args_input(
+            "cursor-agent",
+            &agents.cursor.extra_args,
+            "--approve-mcps",
+            cx,
+        );
         let harness_opencode_model_input = cx.new(|cx| {
             SimpleInputState::new(cx)
                 .placeholder("provider/model, e.g. anthropic/claude-sonnet-4-5")
@@ -1190,6 +1197,7 @@ impl SettingsPanel {
             harness_codex_extra_args_input,
             harness_opencode_extra_args_input,
             harness_agy_extra_args_input,
+            harness_cursor_extra_args_input,
             harness_opencode_model_input,
             harness_agent_mcp_args_input,
             file_opener_input,

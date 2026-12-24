@@ -132,6 +132,13 @@ pub(super) fn launch_option_args(
             }
             &o.extra_args
         }
+        "cursor-agent" => {
+            let o = &agents.cursor;
+            if o.force {
+                args.push("--force".into());
+            }
+            &o.extra_args
+        }
         _ => return Vec::new(),
     };
     if let (Some(model), Some(flag)) = (

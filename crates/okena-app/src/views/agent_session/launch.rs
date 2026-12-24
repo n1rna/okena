@@ -109,7 +109,7 @@ mod tests {
     fn the_configured_agent_leads() {
         assert_eq!(
             offered_commands(Some("copilot")),
-            ["copilot", "claude", "codex", "opencode", "agy"]
+            ["copilot", "claude", "codex", "opencode", "agy", "cursor-agent"]
         );
     }
 
@@ -117,7 +117,7 @@ mod tests {
     fn an_unknown_configured_agent_is_still_offered() {
         assert_eq!(
             offered_commands(Some("aider")),
-            ["aider", "claude", "copilot", "codex", "opencode", "agy"]
+            ["aider", "claude", "copilot", "codex", "opencode", "agy", "cursor-agent"]
         );
     }
 
@@ -125,13 +125,13 @@ mod tests {
     fn a_configured_path_to_a_known_agent_stands_in_for_it() {
         assert_eq!(
             offered_commands(Some("/opt/bin/claude")),
-            ["/opt/bin/claude", "copilot", "codex", "opencode", "agy"]
+            ["/opt/bin/claude", "copilot", "codex", "opencode", "agy", "cursor-agent"]
         );
     }
 
     #[test]
     fn a_blank_configured_agent_offers_the_known_ones() {
-        assert_eq!(offered_commands(Some("  ")), ["claude", "copilot", "codex", "opencode", "agy"]);
-        assert_eq!(offered_commands(None), ["claude", "copilot", "codex", "opencode", "agy"]);
+        assert_eq!(offered_commands(Some("  ")), ["claude", "copilot", "codex", "opencode", "agy", "cursor-agent"]);
+        assert_eq!(offered_commands(None), ["claude", "copilot", "codex", "opencode", "agy", "cursor-agent"]);
     }
 }

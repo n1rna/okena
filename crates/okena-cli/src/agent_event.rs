@@ -24,6 +24,9 @@ pub fn run(signal: &str, payload: Option<&str>) -> i32 {
     if signal == "agy-statusline" {
         return agy_status_line();
     }
+    if signal == "cursor-hook" {
+        return cursor_hook();
+    }
     if signal == "usage" {
         return usage(payload);
     }
@@ -251,6 +254,64 @@ fn agy_status_line() -> i32 {
     }
     if let Ok(text) = serde_json::to_string(&sent) {
         let _ = std::fs::write(&file, text);
+    }
+    0
+}
+
+/// What one of Cursor's hooks says the agent is doing. Cursor has no hook for
+/// waiting on an approval; okena reads that from the terminal.
+fn cursor_event(input: &Value) -> Option<AgentHookEvent> {
+    match input.get("hook_event_name")?.as_str()? {
+        "beforeSubmitPrompt" => Some(AgentHookEvent::TurnStarted),
+        "preToolUse" | "postToolUse" => Some(AgentHookEvent::ToolActivity),
+        "stop" => Some(AgentHookEvent::TurnEnded),
+        _ => None,
+    }
+}
+
+/// The chat a Cursor hook names, as the `SessionStart` okena records. Sent
+/// when a session starts and with each prompt, since `/new` and `/resume`
+/// change the chat inside a running session.
+fn cursor_session(terminal_id: &str, input: &Value) -> Option<Value> {
+    if !matches!(
+        input.get("hook_event_name")?.as_str()?,
+        "sessionStart" | "beforeSubmitPrompt"
+    ) {
+        return None;
+    }
+    let id = input
+        .get("conversation_id")
+        .or_else(|| input.get("session_id"))
+        .and_then(Value::as_str)
+        .filter(|id| okena_core::agent_session::is_uuid_like(id))?;
+    Some(serde_json::json!({
+        "action": "report_agent_session",
+        "terminal_id": terminal_id,
+        "agent": "cursor-agent",
+        "event": {
+            "hook_event_name": "SessionStart",
+            "session_id": id,
+            "transcript_path": input.get("transcript_path"),
+        },
+    }))
+}
+
+/// A hook of okena's Cursor plugin. Cursor reads a hook's stdout as its
+/// answer, so this always gives the one that changes nothing.
+fn cursor_hook() -> i32 {
+    println!("{{}}");
+    let Some(input) = read_stdin().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+        return 0;
+    };
+    let Ok(terminal_id) = std::env::var("OKENA_TERMINAL_ID") else {
+        return 0;
+    };
+    let session = cursor_session(&terminal_id, &input).map(|body| post_body(&body));
+    let event = cursor_event(&input).map(|event| post(&terminal_id, event, None));
+    for result in [session, event].into_iter().flatten() {
+        if let Err(e) = result {
+            eprintln!("okena agent-event: {e}");
+        }
     }
     0
 }
@@ -870,6 +931,27 @@ mod tests {
     #[test]
     fn an_unknown_signal_says_nothing() {
         assert_eq!(interpret("compacting", None, None), None);
+    }
+
+    #[test]
+    fn cursors_hooks_report_the_chat_and_the_turn() {
+        use super::{cursor_event, cursor_session};
+        let id = "a081bae0-e1e8-496f-b305-6c9cf40827ac";
+        let hook = |name: &str| serde_json::json!({"hook_event_name": name, "conversation_id": id});
+        for (name, event) in [
+            ("sessionStart", None),
+            ("beforeSubmitPrompt", Some(AgentHookEvent::TurnStarted)),
+            ("preToolUse", Some(AgentHookEvent::ToolActivity)),
+            ("stop", Some(AgentHookEvent::TurnEnded)),
+        ] {
+            assert_eq!(cursor_event(&hook(name)), event, "{name}");
+        }
+        let report = cursor_session("t1", &hook("sessionStart")).expect("a report");
+        assert_eq!(report["agent"], "cursor-agent");
+        assert_eq!(report["event"]["session_id"], id);
+        assert!(cursor_session("t1", &hook("stop")).is_none());
+        let unnamed = serde_json::json!({"hook_event_name": "sessionStart", "conversation_id": "x"});
+        assert!(cursor_session("t1", &unnamed).is_none());
     }
 
     #[test]

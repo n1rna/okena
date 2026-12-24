@@ -849,6 +849,11 @@ impl SettingsState {
         self.save_and_notify(cx);
     }
 
+    pub fn set_cursor_force(&mut self, value: bool, cx: &mut Context<Self>) {
+        self.settings.harness.agents.cursor.force = value;
+        self.save_and_notify(cx);
+    }
+
     pub fn set_opencode_auto_approve(&mut self, value: bool, cx: &mut Context<Self>) {
         self.settings.harness.agents.opencode.auto_approve = value;
         self.save_and_notify(cx);
@@ -866,7 +871,7 @@ impl SettingsState {
     }
 
     /// Extra arguments for `agent` (`claude`, `copilot`, `codex`,
-    /// `opencode` or `agy`). One per
+    /// `opencode`, `agy` or `cursor-agent`). One per
     /// line in the UI, since an argument may legitimately contain spaces.
     pub fn set_agent_extra_args(&mut self, agent: &str, value: String, cx: &mut Context<Self>) {
         let args: Vec<String> = value
@@ -882,6 +887,7 @@ impl SettingsState {
             "codex" => agents.codex.extra_args = args,
             "opencode" => agents.opencode.extra_args = args,
             "agy" => agents.agy.extra_args = args,
+            "cursor-agent" => agents.cursor.extra_args = args,
             _ => return,
         }
         self.save_and_notify(cx);

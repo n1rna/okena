@@ -193,6 +193,8 @@ pub struct AgentOptions {
     pub opencode: OpenCodeOptions,
     #[serde(default, skip_serializing_if = "AgyOptions::is_unset")]
     pub agy: AgyOptions,
+    #[serde(default, skip_serializing_if = "CursorOptions::is_unset")]
+    pub cursor: CursorOptions,
 }
 
 impl AgentOptions {
@@ -202,6 +204,7 @@ impl AgentOptions {
             && self.codex.is_unset()
             && self.opencode.is_unset()
             && self.agy.is_unset()
+            && self.cursor.is_unset()
     }
 }
 
@@ -380,6 +383,22 @@ pub struct AgyOptions {
 }
 
 impl AgyOptions {
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Cursor CLI (`cursor-agent`) launch options.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorOptions {
+    /// `--force`: runs commands unless they are explicitly denied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+}
+
+impl CursorOptions {
     pub fn is_unset(&self) -> bool {
         *self == Self::default()
     }

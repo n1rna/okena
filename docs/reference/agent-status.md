@@ -15,7 +15,8 @@ Claude Code ships a [bundled plugin](#claude-code-integration). Codex has a
 [SessionStart hook](../../integrations/codex/README.md) and an exact-ID resume
 adapter. OpenCode gets a [generated plugin](#opencode-integration) on every
 launch okena makes. Antigravity (`agy`) reports through a [status
-line](#antigravity-integration) set for each launch okena makes. The native `okena agent report <agent>` transport captures conversation
+line](#antigravity-integration) set for each launch okena makes. Cursor gets a
+[generated plugin](#cursor-integration) the same way. The native `okena agent report <agent>` transport captures conversation
 identity on Windows, macOS and Linux; it does not depend on a Unix slave PTY.
 
 > The bundled **status** script still requires a POSIX shell and a writable
@@ -787,6 +788,29 @@ bills through whichever provider it is configured with), skills and subagents
 loaded into the session (their paths go in the brief, as for Codex), and the
 OSC 9001 identity route for an `opencode` started by hand.
 
+## Cursor integration
+
+On every Cursor launch okena makes (`cursor-agent`), it writes a plugin to
+`agent-cursor-plugin/` in the profile and passes it with `--plugin-dir`. The
+plugin holds okena's MCP server (`okena mcp`) and hooks that run `okena
+agent-event cursor-hook`:
+
+| Cursor hook | Effect |
+|---|---|
+| `sessionStart` | records the chat id, for resume |
+| `beforeSubmitPrompt` | records the chat id; working |
+| `preToolUse`, `postToolUse` | working |
+| `stop` | turn ended |
+
+Cursor asks once to approve okena's MCP server. Okena does not pass
+`--approve-mcps`, which would also approve every server a repository brings.
+Cursor has no hook for a permission prompt, so that state has no signal of its
+own.
+
+A chat resumes with `cursor-agent --resume <uuid>`. Options are under
+`harness.agents.cursor` ([configuration](configuration.md)). Not supported for
+Cursor: usage bars, the AI proxy, and switching [accounts](claude-accounts.md).
+
 ## Antigravity integration
 
 Antigravity's CLI (`agy`) has no hook okena can pass per launch: its hooks
@@ -860,7 +884,7 @@ only with its first prompt. Use `codex --no-daemon` with these hooks: a shared
 Codex server can otherwise run hooks with another client's pane environment.
 Automatic Codex recovery uses `codex resume --no-daemon <uuid>`. Claude uses
 `claude --resume <uuid>`, OpenCode `opencode --session <ses_id>`, Antigravity
-`agy --conversation <uuid>`. A direct program with no arguments or a recognized
+`agy --conversation <uuid>`, Cursor `cursor-agent --resume <uuid>`. A direct program with no arguments or a recognized
 bare resume selector uses the latest reported ID. Direct programs with other
 options or prompts, and arbitrary wrapper scripts, keep their configured
 launch: recovery must not discard sandbox, permission, model or plugin flags.

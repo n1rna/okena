@@ -533,6 +533,8 @@ flags. The brief is always sent.
 | `harness.agents.opencode.auto_approve` | bool | `false` | `--auto`: approve every permission OpenCode's own config does not deny |
 | `harness.agents.opencode.model` | string | — | Default model as `provider/model` (what `opencode models` lists), used when the brief's template and the launch pick none. Handed over in `OPENCODE_CONFIG_CONTENT`: OpenCode's TUI has no model flag |
 | `harness.agents.opencode.extra_args` | string[] | `[]` | Passed as given |
+| `harness.agents.cursor.force` | bool | `false` | `--force`: run commands without asking, unless Cursor's own config denies them |
+| `harness.agents.cursor.extra_args` | string[] | `[]` | Passed as given |
 | `harness.agents.agy.mode` | string | — | `--mode`: `default`, `accept-edits`, `auto` or `plan`. Not set, agy picks `auto` where it can sandbox commands, else `default` |
 | `harness.agents.agy.skip_permissions` | bool | `false` | `--dangerously-skip-permissions` |
 | `harness.agents.agy.extra_args` | string[] | `[]` | Passed as given |

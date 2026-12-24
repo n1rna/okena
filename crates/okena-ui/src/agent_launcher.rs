@@ -68,6 +68,12 @@ pub const KNOWN_AGENTS: &[KnownAgent] = &[
         icon: "icons/agent-agy.svg",
         accent: 0x5B8DEF,
     },
+    KnownAgent {
+        command: "cursor-agent",
+        label: "Cursor",
+        icon: "icons/agent-cursor.svg",
+        accent: 0x9CA3AF,
+    },
 ];
 
 /// Brand styling for `command` (by basename / alias), or `None` for an unknown
