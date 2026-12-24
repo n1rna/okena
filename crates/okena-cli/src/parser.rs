@@ -760,6 +760,66 @@ pub enum AiCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Add an account from a long-lived token, read from stdin, here and on
+    /// every connected machine
+    ///
+    /// Settings → AI Proxy → Add Account does this with one click. For a
+    /// shell: get a token with `claude setup-token`. Example:
+    /// `okena ai add Work`, paste, Enter.
+    Add {
+        name: String,
+        /// Add it on this machine only
+        #[arg(long)]
+        local: bool,
+    },
+    /// Move `claude` to an account now, in running sessions too
+    ///
+    /// Agents that stopped at the usage limit are told to continue.
+    Use {
+        /// Its name or id
+        account: String,
+        /// On this connected machine instead
+        #[arg(long, conflicts_with = "everywhere")]
+        machine: Option<String>,
+        /// Here and on every connected machine
+        #[arg(long)]
+        everywhere: bool,
+    },
+    /// Copy every long-lived account to every connected machine, e.g. after
+    /// connecting one
+    Share,
+    /// Remove an account
+    Rm {
+        /// Its name or id
+        account: String,
+        /// On this connected machine instead
+        #[arg(long, conflicts_with = "everywhere")]
+        machine: Option<String>,
+        /// Here and on every connected machine
+        #[arg(long)]
+        everywhere: bool,
+    },
+    /// The accounts here and on every connected machine
+    ///
+    /// One tab-separated line per account: machine, `*` for the one used
+    /// first, name, state (`ok`, `expiring`, `rejected`), id.
+    Machines {
+        /// Output the daemon's reply as JSON instead
+        #[arg(long)]
+        json: bool,
+    },
+    /// Turn the AI proxy on or off for new terminals
+    Route {
+        /// `on` or `off`
+        #[arg(
+            action = clap::ArgAction::Set,
+            value_parser = clap::builder::BoolishValueParser::new()
+        )]
+        on: bool,
+        /// On this connected machine instead
+        #[arg(long)]
+        machine: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

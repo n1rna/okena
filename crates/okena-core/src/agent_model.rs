@@ -126,8 +126,8 @@ pub fn choices(command: &str) -> &'static [&'static str] {
 /// it gets its model through its config ([`crate::opencode::model_arg`]).
 pub fn flag(command: &str) -> Option<&'static str> {
     match command_name(command).as_str() {
-        // `agy --help` (1.5.32): `--model`.
-        "claude" | "codex" | "copilot" | "agy" => Some("--model"),
+        // `agy --help` (1.5.32), `cursor-agent --help` (2026.12.23): `--model`.
+        "claude" | "codex" | "copilot" | "agy" | "cursor-agent" => Some("--model"),
         _ => None,
     }
 }

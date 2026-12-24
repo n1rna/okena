@@ -44,7 +44,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(3);
 const LS_REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The agents whose options take `extra_args`.
-const AGENTS_WITH_OPTIONS: [&str; 4] = ["claude", "codex", "copilot", "agy"];
+const AGENTS_WITH_OPTIONS: [&str; 5] = ["claude", "codex", "copilot", "agy", "cursor-agent"];
 
 /// A project of the machine, as far as a setup file is concerned.
 #[derive(Clone, Debug, Default)]
@@ -532,6 +532,7 @@ fn extra_args<'a>(settings: &'a AppSettings, agent: &str) -> &'a [String] {
         "copilot" => &agents.copilot.extra_args,
         "opencode" => &agents.opencode.extra_args,
         "agy" => &agents.agy.extra_args,
+        "cursor-agent" => &agents.cursor.extra_args,
         _ => &[],
     }
 }

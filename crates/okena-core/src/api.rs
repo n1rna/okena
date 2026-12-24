@@ -3573,6 +3573,14 @@ pub enum ActionRequest {
         request: crate::ai_proxy::AiProxyCommand,
     },
 
+    // ── Claude accounts (handled by the daemon's `claude_accounts`) ─────
+    /// Sign in to a Claude account, and share the AI proxy's accounts with the
+    /// connected machines. Replies with
+    /// [`crate::claude_accounts::ClaudeAccountsState`].
+    ClaudeAccounts {
+        request: crate::claude_accounts::ClaudeAccountsCommand,
+    },
+
     // ── Machines over SSH (handled by the daemon's `machines` module) ───
     /// Join a Linux box over SSH: probe it, install `okena-daemon` there (or
     /// keep an install of the same commit), run it, tunnel to it and pair.

@@ -3280,6 +3280,20 @@ pub async fn daemon_command_loop(
                 });
                 continue;
             }
+            // Talks to the AI proxy, here and through other machines' daemons,
+            // so it runs off the loop.
+            RemoteCommand::Action(ActionRequest::ClaudeAccounts { request }) => {
+                runtime.spawn(async move {
+                    let result = crate::claude_accounts::handle(request).await;
+                    if let Some(reply) = reply {
+                        let _ = reply.send(match result {
+                            Ok(state) => CommandResult::Ok(serde_json::to_value(state).ok()),
+                            Err(e) => CommandResult::Err(e),
+                        });
+                    }
+                });
+                continue;
+            }
             // Talks to the AI proxy over its management socket (and may start
             // it), so it runs off the loop.
             RemoteCommand::Action(ActionRequest::AiProxy { request }) => {
@@ -9538,6 +9552,13 @@ mod tests {
             h.backend.transport(),
             "/tmp".to_string(),
         ));
+        // A known session: without one the read looks for `claude` in the pane.
+        terminal.report_agent_session(
+            okena_core::agent_session::AgentSession::claude_from_transcript(
+                "/x/11111111-2222-3333-4444-555555555555.jsonl",
+            )
+            .expect("session"),
+        );
         h.terminals
             .lock()
             .insert("claude-pane".to_string(), terminal);

@@ -349,6 +349,27 @@ impl SettingsPanel {
                         cx,
                     )),
             )
+            .child(section_header("Cursor", &t, cx))
+            .child(
+                section_container(&t)
+                    .child(self.render_toggle(
+                        "harness-cursor-force",
+                        "Run commands without asking, unless denied (--force)",
+                        agents.cursor.force,
+                        false,
+                        |state, val, cx| state.set_cursor_force(val, cx),
+                        cx,
+                    ))
+                    .child(hook_input_row(
+                        "harness-cursor-extra-args",
+                        "Extra arguments",
+                        EXTRA_ARGS_DESC,
+                        &self.harness_cursor_extra_args_input,
+                        &t,
+                        true,
+                        cx,
+                    )),
+            )
             .child(section_header("okena MCP", &t, cx))
             .child(
                 section_container(&t)

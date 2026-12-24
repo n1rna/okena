@@ -16,7 +16,14 @@ use crate::shell::ShellType;
 /// Matched against the session's custom-shell command and its terminal title.
 /// Deliberately a short, explicit list: a broad pattern would sweep in ordinary
 /// shells and make the view untrustworthy.
-pub const AGENT_COMMANDS: &[&str] = &["claude", "copilot", "codex", "opencode", "agy"];
+pub const AGENT_COMMANDS: &[&str] = &[
+    "claude",
+    "copilot",
+    "codex",
+    "opencode",
+    "agy",
+    "cursor-agent",
+];
 
 /// Other names an agent's process goes by, and the command it is known as.
 /// Antigravity's `agy` is a launcher that execs the `antigravity` binary, so
@@ -186,6 +193,7 @@ pub fn display_name(command: &str) -> String {
         "copilot" => "Copilot".to_string(),
         "opencode" => "OpenCode".to_string(),
         "agy" => "Antigravity".to_string(),
+        "cursor-agent" => "Cursor".to_string(),
         other => {
             let mut chars = other.chars();
             chars
@@ -198,7 +206,10 @@ pub fn display_name(command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AGENT_COMMANDS, command_name, detect_agent, detect_session_agent, display_name};
+    use super::{
+        AGENT_COMMANDS, command_name, detect_agent, detect_session_agent, display_name,
+        known_agent, normalize_reported_agent,
+    };
     use crate::shell::ShellType;
 
     fn custom(path: &str) -> ShellType {
@@ -352,6 +363,23 @@ mod tests {
     }
 
     #[test]
+    fn cursor_is_known_by_the_name_only_it_uses() {
+        // Its installer also links the CLI as `agent`, a name too general to
+        // recognize, and the one a reported placeholder uses.
+        let shell = ShellType::Custom {
+            path: "/home/me/.local/bin/cursor-agent".into(),
+            args: vec![],
+        };
+        assert_eq!(detect_agent(&shell, None).as_deref(), Some("cursor-agent"));
+        assert_eq!(known_agent("agent"), None);
+        assert_eq!(display_name("cursor-agent"), "Cursor");
+        assert_eq!(
+            normalize_reported_agent("cursor-agent").as_deref(),
+            Some("cursor-agent")
+        );
+    }
+
+    #[test]
     fn antigravity_is_known_by_its_launcher_and_its_process() {
         use super::{PaneSignals, detect_pane_agent, known_agent};
         assert_eq!(known_agent("agy"), Some("agy"));
@@ -373,10 +401,22 @@ mod tests {
     #[test]
     fn normalize_reported_agent_maps_harnesses_and_rejects_generic() {
         use super::normalize_reported_agent;
-        assert_eq!(normalize_reported_agent("claude-code").as_deref(), Some("claude"));
-        assert_eq!(normalize_reported_agent("opencode").as_deref(), Some("opencode"));
-        assert_eq!(normalize_reported_agent("antigravity").as_deref(), Some("agy"));
-        assert_eq!(normalize_reported_agent("/opt/bin/codex").as_deref(), Some("codex"));
+        assert_eq!(
+            normalize_reported_agent("claude-code").as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            normalize_reported_agent("opencode").as_deref(),
+            Some("opencode")
+        );
+        assert_eq!(
+            normalize_reported_agent("antigravity").as_deref(),
+            Some("agy")
+        );
+        assert_eq!(
+            normalize_reported_agent("/opt/bin/codex").as_deref(),
+            Some("codex")
+        );
         assert_eq!(normalize_reported_agent("agent"), None);
         assert_eq!(normalize_reported_agent("  "), None);
     }
@@ -388,6 +428,9 @@ mod tests {
             args: vec![],
         };
         assert_eq!(detect_agent(&shell, None).as_deref(), Some("opencode"));
-        assert_eq!(detect_session_agent(&shell, None, true).as_deref(), Some("opencode"));
+        assert_eq!(
+            detect_session_agent(&shell, None, true).as_deref(),
+            Some("opencode")
+        );
     }
 }

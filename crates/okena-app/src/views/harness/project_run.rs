@@ -516,7 +516,7 @@ mod tests {
         let choices = agent_choices(Some("/opt/bin/codex"));
         assert_eq!(
             choices,
-            ["/opt/bin/codex", "claude", "copilot", "opencode", "agy"]
+            ["/opt/bin/codex", "claude", "copilot", "opencode", "agy", "cursor-agent"]
         );
         let choices = agent_choices(None);
         assert_eq!(choices.first().map(String::as_str), Some("claude"));

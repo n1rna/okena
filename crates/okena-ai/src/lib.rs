@@ -9,6 +9,7 @@ mod accounts;
 mod activity;
 pub mod client;
 mod diagnostics;
+mod keychain;
 mod management;
 mod oauth;
 mod proxy;

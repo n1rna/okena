@@ -211,6 +211,48 @@ impl AgentHarness for AgyHarness {
     }
 }
 
+/// Cursor CLI (`cursor-agent`). Agent id `"cursor-agent"`.
+///
+/// Its hooks, from the plugin okena hands each launch, report the chat through
+/// `okena agent-event cursor-hook` as a `SessionStart`-shaped event. Chat ids
+/// are UUIDs.
+pub struct CursorHarness;
+
+impl AgentHarness for CursorHarness {
+    fn id(&self) -> &str {
+        "cursor-agent"
+    }
+
+    fn can_rewrite_resume_args(&self, args: &[String]) -> bool {
+        match args {
+            [] => true,
+            [flag] => matches!(flag.as_str(), "--continue" | "--resume"),
+            [flag, id] => flag == "--resume" && okena_core::agent_session::is_uuid_like(id),
+            _ => false,
+        }
+    }
+
+    fn resume_command(&self, session_id: &str, _cwd: &Path) -> Option<Vec<String>> {
+        // `cursor-agent --help` (2026.12.23): `--resume [chatId]`.
+        if !okena_core::agent_session::is_uuid_like(session_id) {
+            return None;
+        }
+        Some(vec![
+            "cursor-agent".into(),
+            "--resume".into(),
+            session_id.into(),
+        ])
+    }
+
+    fn session_from_hook(
+        &self,
+        event: &serde_json::Value,
+    ) -> Option<okena_core::agent_session::AgentSession> {
+        session_start(self.id(), event)
+            .filter(|s| okena_core::agent_session::is_uuid_like(&s.session_id))
+    }
+}
+
 /// Every agent reports a root SessionStart when starting/resuming a conversation
 /// or after /new or /clear. Only this event can switch the attachment: a late
 /// SessionEnd from the previous conversation must not switch it back. Claude
@@ -244,6 +286,7 @@ pub fn build_registry() -> AgentHarnessRegistry {
     registry.register(Arc::new(CodexHarness));
     registry.register(Arc::new(OpenCodeHarness));
     registry.register(Arc::new(AgyHarness));
+    registry.register(Arc::new(CursorHarness));
     registry
 }
 
@@ -389,6 +432,22 @@ mod tests {
         assert!(registry.get("codex").is_some());
         assert!(registry.get("opencode").is_some());
         assert!(registry.get("nope").is_none());
+    }
+
+    #[test]
+    fn cursor_resumes_the_chat_it_reported() {
+        use super::{AgentHarness, CursorHarness};
+        let id = "a081bae0-e1e8-496f-b305-6c9cf40827ac";
+        let event = serde_json::json!({"hook_event_name": "SessionStart", "session_id": id});
+        let session = CursorHarness.session_from_hook(&event).expect("a session");
+        assert_eq!(session.agent, "cursor-agent");
+        assert_eq!(
+            CursorHarness.resume_command(id, std::path::Path::new("/")),
+            Some(vec!["cursor-agent".into(), "--resume".into(), id.into()])
+        );
+        assert!(CursorHarness.resume_command("latest", std::path::Path::new("/")).is_none());
+        assert!(!CursorHarness.can_rewrite_resume_args(&["--force".into()]));
+        assert!(super::build_registry().get("cursor-agent").is_some());
     }
 
     #[test]

@@ -13,6 +13,7 @@ GPUI-free. Runs as `okena --ai-proxy <profile-root>` / `okena-daemon --ai-proxy 
 | `activity.rs` | In-memory last hour of `/v1/messages` outcomes per account and the recent failover/error events, sent with every status. |
 | `accounts.rs` | Pool state: `accounts.json` (credentials), `routing.json` (per-project policies), policy-aware selection, runtime quota/cooldown, conversation affinity, serialized token refresh, OAuth login bookkeeping. |
 | `oauth.rs` | Claude OAuth (PKCE manual-code flow, refresh, profile plan, usage endpoint) — constants mirror the `claude` CLI. |
+| `keychain.rs` | Long-lived tokens (`claude setup-token`) in the macOS Keychain; elsewhere they are in `accounts.json`. Read when first needed, so a locked Keychain does not stop the proxy. |
 | `client.rs` | Daemon side: `ensure_running` (start detached / replace an idle older version, wait for the new one) and management calls. |
 
 The wire contract (endpoint file, `AiProxyCommand`, `AiProxyStatus`, `AiProxyState`)
@@ -33,6 +34,11 @@ is in `okena-core::ai_proxy`; the daemon glue is `okena-daemon-core/src/ai_proxy
 - `accounts.json` holds the only copy of refresh tokens: a corrupt file is an
   error, never an empty pool. Refresh tokens are single-use — refreshes go through
   the per-account lock in `Accounts::fresh_token`.
+- A long-lived token has no refresh token: a 401 or its end marks the account as
+  needing a login. Tokens leave the proxy only through `/_okena/tokens`, for the
+  daemon to copy to another machine; never add them to a status or a command
+  reply, which go to clients.
+- `OKENA_AI_TEST_UPSTREAM` (debug builds only) points the proxy at a fake API.
 - Never retry a request after its response started streaming.
 - A policy that forbids an account never falls back to the caller's own
   credentials (`Selection::NoPermittedAccount`). A corrupt `routing.json` is an

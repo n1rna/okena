@@ -45,6 +45,8 @@ okena-ai = { path = "../okena-ai" }
 # Tokio reactor backing the gpui-free trait impls.
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal", "test-util", "process", "io-util"] }
 parking_lot = "0.12"
+portable-pty = "0.9"
+tempfile = "3"
 serde = { version = "1.0", features = ["derive"] }
 # Detected test environments are kept, and written into okena.yaml, as YAML.
 serde_yaml_ng = "0.10"
@@ -52,6 +54,8 @@ serde_json = "1.0"
 log = "0.4"
 # PTY event channel type (`PtyEvent` receiver) shared with `okena-terminal`.
 async-channel = "2.3"
+# Asking every connected machine at once.
+futures = "0.3"
 # Window-id parsing (the gpui-free `parse_window_id` copy).
 uuid = { version = "1.10", features = ["v4"] }
 base64 = "0.22"

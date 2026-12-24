@@ -9,6 +9,7 @@ mod controls;
 mod footer;
 mod header;
 mod render_ai_proxy;
+mod render_ai_sharing;
 mod render_automations;
 mod render_extensions;
 mod render_font;
@@ -127,6 +128,7 @@ pub struct SettingsPanel {
     pub(super) harness_codex_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_opencode_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_agy_extra_args_input: Entity<SimpleInputState>,
+    pub(super) harness_cursor_extra_args_input: Entity<SimpleInputState>,
     pub(super) harness_opencode_model_input: Entity<SimpleInputState>,
     pub(super) harness_agent_mcp_args_input: Entity<SimpleInputState>,
     // File opener input
@@ -158,6 +160,7 @@ pub struct SettingsPanel {
     pub(super) tasks_rename_input: Entity<SimpleInputState>,
     pub(super) paired_devices: PairedDevices,
     ai_proxy: render_ai_proxy::AiProxyPanel,
+    ai_sharing: render_ai_sharing::AiSharingPanel,
     /// Cached extension settings views (lazily created on first access).
     extension_views: HashMap<String, AnyView>,
     /// Extensions installed from git, made when the Extensions page first shows.
@@ -1028,6 +1031,12 @@ impl SettingsPanel {
             extra_args_input("opencode", &agents.opencode.extra_args, "--continue", cx);
         let harness_agy_extra_args_input =
             extra_args_input("agy", &agents.agy.extra_args, "--effort\nhigh", cx);
+        let harness_cursor_extra_args_input = extra_args_input(
+            "cursor-agent",
+            &agents.cursor.extra_args,
+            "--approve-mcps",
+            cx,
+        );
         let harness_opencode_model_input = cx.new(|cx| {
             SimpleInputState::new(cx)
                 .placeholder("provider/model, e.g. anthropic/claude-sonnet-4-5")
@@ -1190,6 +1199,7 @@ impl SettingsPanel {
             harness_codex_extra_args_input,
             harness_opencode_extra_args_input,
             harness_agy_extra_args_input,
+            harness_cursor_extra_args_input,
             harness_opencode_model_input,
             harness_agent_mcp_args_input,
             file_opener_input,
@@ -1197,6 +1207,7 @@ impl SettingsPanel {
             board_column_inputs: Vec::new(),
             paired_devices: PairedDevices::Loading,
             ai_proxy: render_ai_proxy::AiProxyPanel::new(cx),
+            ai_sharing: render_ai_sharing::AiSharingPanel::new(cx),
             daemon_endpoint,
             action_client: None,
             tasks_api_key_input,

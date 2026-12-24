@@ -1,3 +1,4 @@
+mod ai_accounts;
 pub mod agent;
 pub mod agent_event;
 pub mod claude;
@@ -286,6 +287,7 @@ fn dispatch(cli: Cli) -> i32 {
         Command::Usage { json } => commands::cli_usage(json),
         Command::Ai { cmd } => match cmd {
             AiCmd::Accounts { json } => commands::cli_ai_accounts(json),
+            cmd => ai_accounts::run(cmd),
         },
         Command::Whoami { json } => commands::cli_whoami(json),
         Command::Ls { json } => commands::cli_ls(json),

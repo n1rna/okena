@@ -369,6 +369,61 @@ fn agy_injection(exe: &Path) -> Vec<String> {
     }
 }
 
+/// okena's Cursor plugin, under the profile. Handed over with `--plugin-dir`,
+/// so it loads only in the sessions okena launches and nothing is written to
+/// `~/.cursor`.
+const CURSOR_PLUGIN_DIR: &str = "agent-cursor-plugin";
+
+/// The files of okena's Cursor plugin: its manifest, okena's MCP server, and
+/// the hooks that report the chat and what the agent is doing. Each hook hands
+/// its input to `okena agent-event cursor-hook`, which reads the event from it.
+fn cursor_plugin_files(exe: &str) -> [(&'static str, serde_json::Value); 3] {
+    let command = format!("{} agent-event cursor-hook", shell_quote(exe));
+    let hooks: serde_json::Map<String, serde_json::Value> = [
+        "sessionStart",
+        "beforeSubmitPrompt",
+        "preToolUse",
+        "postToolUse",
+        "stop",
+    ]
+    .into_iter()
+    .map(|event| (event.to_string(), json!([{ "command": command, "timeout": 10 }])))
+    .collect();
+    [
+        (
+            ".cursor-plugin/plugin.json",
+            json!({
+                "name": "okena",
+                "description": "Okena's tools and status for the agents it runs.",
+                "version": "1.0.0",
+            }),
+        ),
+        (
+            ".mcp.json",
+            json!({ "mcpServers": { "okena": { "command": exe, "args": ["mcp"] } } }),
+        ),
+        ("hooks/hooks.json", json!({ "version": 1, "hooks": hooks })),
+    ]
+}
+
+/// Cursor's injection: okena's plugin for this launch. Cursor asks once to
+/// approve the MCP server; okena does not pass `--approve-mcps`, which would
+/// approve every server the user or the repository configures too.
+fn cursor_injection(exe: &Path) -> Vec<String> {
+    for (name, body) in cursor_plugin_files(&exe.to_string_lossy()) {
+        if write_profile_file(&format!("{CURSOR_PLUGIN_DIR}/{name}"), &body).is_none() {
+            return Vec::new();
+        }
+    }
+    match okena_core::profiles::try_current() {
+        Some(p) => vec![
+            "--plugin-dir".into(),
+            p.root.join(CURSOR_PLUGIN_DIR).to_string_lossy().into_owned(),
+        ],
+        None => Vec::new(),
+    }
+}
+
 /// The per-launch settings file okena hands Antigravity, under the profile.
 const AGY_SETTINGS_FILE: &str = "agent-agy-settings.json";
 
@@ -396,6 +451,9 @@ pub(super) fn injection_args(agent: &str, settings: &AppSettings) -> Vec<String>
     if agent == "agy" {
         return agy_injection(&exe);
     }
+    if agent == "cursor-agent" {
+        return cursor_injection(&exe);
+    }
     let mut args = mcp_args(&agent, &exe, settings);
     args.extend(status_args(&agent, &exe));
     args
@@ -422,6 +480,7 @@ pub fn args_have_mcp(args: &[String]) -> bool {
         a.ends_with("agent-mcp.json")
             // Antigravity's server is in okena's plugin, installed with these.
             || a.ends_with(AGY_SETTINGS_FILE)
+            || a.ends_with(CURSOR_PLUGIN_DIR)
             || a.starts_with("mcp_servers.okena.")
             || okena_core::env_arg::parse(a).is_some_and(|(name, value)| {
                 name == okena_core::opencode::CONFIG_FILE_VAR
@@ -474,6 +533,35 @@ mod tests {
                 r#"mcp_servers.okena.args=["mcp"]"#
             ]
         );
+    }
+
+    #[test]
+    fn cursor_gets_okenas_server_and_hooks_from_a_plugin() {
+        let files = super::cursor_plugin_files("/opt/my apps/okena");
+        let body = |name: &str| {
+            files
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, body)| body.clone())
+                .expect("written")
+        };
+        assert_eq!(body(".cursor-plugin/plugin.json")["name"], "okena");
+        assert_eq!(
+            body(".mcp.json")["mcpServers"]["okena"]["command"],
+            "/opt/my apps/okena"
+        );
+        let hooks = body("hooks/hooks.json");
+        // Cursor rejects a hooks file without a numeric version.
+        assert_eq!(hooks["version"], 1);
+        for event in ["sessionStart", "beforeSubmitPrompt", "stop"] {
+            let command = hooks["hooks"][event][0]["command"].as_str().expect("a command");
+            assert!(command.ends_with("agent-event cursor-hook"), "{command}");
+            assert!(!command.starts_with("/opt/my apps"), "unquoted: {command}");
+        }
+        assert!(args_have_mcp(&[
+            "--plugin-dir".into(),
+            "/home/me/.config/okena/profiles/default/agent-cursor-plugin".into()
+        ]));
     }
 
     #[test]

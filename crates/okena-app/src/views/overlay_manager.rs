@@ -768,8 +768,7 @@ impl OverlayManager {
             panel
         });
         self.subscribe_settings_panel(&entity, cx);
-        self.active_modal = Some(entity.into());
-        cx.notify();
+        self.open_modal(entity, cx);
     }
 
     /// Toggle the new-agent dialog.
@@ -3240,6 +3239,34 @@ mod stale_close_tests {
             .expect("palette is open");
 
         palette.update(cx, |_, cx| cx.emit(PaletteEvent::Close));
+        cx.run_until_parked();
+
+        assert!(overlays.read_with(cx, |om, _| om.render_modal().is_none()));
+    }
+
+    /// Library's settings buttons open the panel this way.
+    #[gpui::test]
+    fn settings_opened_on_a_page_can_be_closed(cx: &mut TestAppContext) {
+        use crate::views::overlays::settings_panel::{SettingsPanel, SettingsPanelEvent};
+
+        init_appearance_globals(cx);
+        let (overlays, workspace) = cx.update(|cx| {
+            let workspace = cx.new(|_| Workspace::new(WorkspaceData::empty()));
+            let focus = cx.new(|_| FocusManager::new());
+            let broker = cx.new(|_| RequestBroker::new());
+            let ws = workspace.clone();
+            let overlays = cx.new(|_| OverlayManager::new(WindowId::Main, ws, focus, broker));
+            (overlays, workspace)
+        });
+        overlays.update(cx, |om, cx| {
+            om.open_settings_panel_at(workspace, Some("library".into()), None, None, None, cx);
+        });
+        let panel = overlays
+            .read_with(cx, |om, _| om.render_modal())
+            .and_then(|view| view.downcast::<SettingsPanel>().ok())
+            .expect("settings are open");
+
+        panel.update(cx, |_, cx| cx.emit(SettingsPanelEvent::Close));
         cx.run_until_parked();
 
         assert!(overlays.read_with(cx, |om, _| om.render_modal().is_none()));

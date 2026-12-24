@@ -881,6 +881,12 @@ impl DaemonCore {
             ));
             // Moving agent sessions between machines, run through the same bridge.
             crate::handover::init(reactor.workspace.clone(), self_bridge.clone());
+            crate::claude_accounts::init(
+                settings.clone(),
+                agent_activity.clone(),
+                self_bridge.clone(),
+                claude_pane_env.ai_proxy().clone(),
+            );
             // Machines joined over SSH: joins, and the tunnels to them.
             crate::machines::init(
                 reactor.workspace.clone(),
