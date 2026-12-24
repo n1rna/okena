@@ -12,7 +12,16 @@
 //!
 //! Shortcuts skip the second step: Cmd/Ctrl+Enter on a place opens the dialog,
 //! Alt+Enter lists its tasks.
+//!
+//! Opened for a resident (`docs/reference/residents.md`), it asks the same
+//! where and which agent, then who it is: name, face and instructions
+//! (`resident_identity`).
 
+use super::resident_dialog::{ProjectChoice, project_value};
+use super::resident_identity::{
+    ResidentIdentity, ResidentIdentityEvent, TOO_OLD, forget_resident, is_unknown_action,
+    labelled_field, read_residents, write_residents,
+};
 use crate::keybindings::{
     Cancel, SwitchToSpace1, SwitchToSpace2, SwitchToSpace3, SwitchToSpace4, SwitchToSpace5,
     SwitchToSpace6, SwitchToSpace7, SwitchToSpace8, SwitchToSpace9,
@@ -30,11 +39,13 @@ use crate::workspace::state::{WindowId, Workspace};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
+use okena_automations::residents::{ResidentConfig, save_resident};
 use okena_core::api::ActionRequest;
 use okena_core::tasks::{Task, TaskState};
 use okena_transport::remote_action::RemoteActionClient;
 use okena_ui::empty_state::empty_state;
 use okena_ui::selectable_list::selectable_list_item;
+use okena_ui::simple_input::SimpleInputState;
 use okena_workspace::requests::NewAgentPrefill;
 
 /// How many places the launcher remembers to list first.
@@ -138,6 +149,49 @@ enum Step {
     Places,
     Kinds { target: Target },
     Tasks { target: Target, loading: bool },
+    /// Who the resident being added is.
+    Identity { target: Target, command: String },
+}
+
+/// A resident being added. Kept across the steps, so going back to change
+/// the project loses nothing typed.
+struct ResidentDraft {
+    identity: Entity<ResidentIdentity>,
+    model: Entity<SimpleInputState>,
+}
+
+/// How adding a resident ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Added {
+    /// It runs: its session's id on its machine.
+    Started(String),
+    /// It is on the list, but its session did not start, and why.
+    Asleep(String),
+}
+
+/// Put `resident` on its machine's list and start it.
+fn add_and_open(client: &RemoteActionClient, resident: ResidentConfig) -> Result<Added, String> {
+    let mut list = read_residents(client)?;
+    save_resident(&mut list, resident, None)?;
+    write_residents(client, &list)?;
+    let id = list.last().map(|r| r.id.clone()).unwrap_or_default();
+    let opened = client.post_action(ActionRequest::ResidentOpen {
+        resident: id.clone(),
+    });
+    match opened {
+        Ok(reply) => Ok(match reply.as_ref().and_then(|v| v["project_id"].as_str()) {
+            Some(session) => Added::Started(session.to_string()),
+            None => Added::Asleep("the machine sent no session".into()),
+        }),
+        Err(e) if is_unknown_action(&e) => {
+            // Nothing there could ever start it.
+            forget_resident(client, &id)?;
+            Err(TOO_OLD.to_string())
+        }
+        // Its session may have started all the same (a slow reply), and only
+        // its face leads there: it is kept.
+        Err(e) => Ok(Added::Asleep(e)),
+    }
 }
 
 /// Every term of `query` is in some field, in any order.
@@ -227,9 +281,32 @@ pub struct AgentLauncher {
     /// A task refused for its claim (`okena_core::claims`): choosing it again
     /// starts it anyway.
     claimed: Option<String>,
+    /// Set when what is being started is a new resident.
+    resident: Option<ResidentDraft>,
 }
 
 impl AgentLauncher {
+    /// The launcher that adds a resident, starting on this machine.
+    pub fn for_resident(
+        client: RemoteActionClient,
+        workspace: Entity<Workspace>,
+        focus_manager: Entity<FocusManager>,
+        window_id: WindowId,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(client, workspace, focus_manager, window_id, cx);
+        let identity = cx.new(|cx| ResidentIdentity::new(None, cx));
+        cx.subscribe(&identity, |this, _, event, cx| match event {
+            ResidentIdentityEvent::Submit => this.add_resident(cx),
+        })
+        .detach();
+        let model = cx.new(|cx| SimpleInputState::new(cx).placeholder("The agent's default"));
+        this.resident = Some(ResidentDraft { identity, model });
+        this.host = 0;
+        this.refresh(cx);
+        this
+    }
+
     pub fn new(
         client: RemoteActionClient,
         workspace: Entity<Workspace>,
@@ -264,6 +341,7 @@ impl AgentLauncher {
             error: None,
             pending_task: None,
             claimed: None,
+            resident: None,
         };
         this.refresh(cx);
         this
@@ -322,10 +400,15 @@ impl AgentLauncher {
             .filter(|t| t.host == host.id)
             .cloned()
             .collect();
+        let (name, path) = if self.resident.is_some() {
+            ("Any project", "The first git project on this machine")
+        } else {
+            ("No project", "The projects root")
+        };
         places.push(Target {
             project_id: None,
-            name: "No project".to_string(),
-            path: "The projects root".to_string(),
+            name: name.to_string(),
+            path: path.to_string(),
             host: host.id.clone(),
             host_name: host.name.clone(),
         });
@@ -395,8 +478,14 @@ impl AgentLauncher {
                 memory(cx).command.as_deref(),
             )
             .into_iter()
+            // A resident is an agent, and has no other work.
+            .filter(|kind| {
+                self.resident.is_none()
+                    || matches!(kind, Kind::Start { command, .. } if !command.is_empty())
+            })
             .map(Row::Kind)
             .collect(),
+            Step::Identity { .. } => Vec::new(),
             // Tasks arrive from the daemon; filtering keeps what came.
             Step::Tasks { .. } => std::mem::take(&mut self.state.items),
         };
@@ -419,10 +508,14 @@ impl AgentLauncher {
     fn go(&mut self, step: Step, cx: &mut Context<Self>) {
         self.step = step;
         self.error = None;
+        if let (Step::Identity { .. }, Some(draft)) = (&self.step, &self.resident) {
+            draft.identity.update(cx, |i, cx| i.focus_name(cx));
+        }
         let placeholder = match &self.step {
             Step::Places => SEARCH_PLACES,
             Step::Kinds { .. } => "Start…",
             Step::Tasks { .. } => "Search tasks",
+            Step::Identity { .. } => "",
         };
         if let Some(input) = self.state.search_input.clone() {
             input.update(cx, |input, cx| {
@@ -466,7 +559,9 @@ impl AgentLauncher {
                 self.go(Step::Places, cx);
                 self.select_place(&target);
             }
-            Step::Tasks { target, .. } => self.go(Step::Kinds { target }, cx),
+            Step::Tasks { target, .. } | Step::Identity { target, .. } => {
+                self.go(Step::Kinds { target }, cx)
+            }
         }
     }
 
@@ -541,6 +636,95 @@ impl AgentLauncher {
             launch: None,
         };
         self.post(client, request, true, cx);
+    }
+
+    /// Add the resident the draft describes to the machine picked, start it
+    /// and land in its session.
+    fn add_resident(&mut self, cx: &mut Context<Self>) {
+        let (Step::Identity { target, command }, Some(draft)) = (&self.step, &self.resident) else {
+            return;
+        };
+        if self.starting {
+            return;
+        }
+        let model = draft.model.read(cx).value().trim().to_string();
+        let resident = draft.identity.read(cx).resident(cx).map(|r| {
+            ResidentConfig {
+                project: self.resident_project(target),
+                model: (!model.is_empty()).then_some(model),
+                agent_command: Some(command.clone()),
+                ..r
+            }
+        });
+        let target = target.clone();
+        let command = command.clone();
+        let (resident, client) = match resident
+            .and_then(|resident| Ok((resident, self.route(&target, cx)?.0)))
+        {
+            Ok(ready) => ready,
+            Err(e) => return self.fail(e, cx),
+        };
+        Self::remember(&target, Some(&command), cx);
+        self.starting = true;
+        self.error = None;
+        cx.notify();
+        let workspace = self.workspace.clone();
+        let focus_manager = self.focus_manager.clone();
+        let window_id = self.window_id;
+        let connection_id = client.connection_id().to_string();
+        let name = resident.name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = crate::blocking::unblock(move || add_and_open(&client, resident))
+                .await;
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| match result {
+                    Ok(added) => {
+                        match added {
+                            Added::Started(id) => {
+                                crate::views::components::project_nav::focus_started(
+                                    &workspace,
+                                    &focus_manager,
+                                    window_id,
+                                    &connection_id,
+                                    &id,
+                                    cx,
+                                );
+                            }
+                            Added::Asleep(e) => crate::workspace::toast::ToastManager::error(
+                                format!(
+                                    "{name} was added but did not start: {e}. \
+                                     Click its face to try again."
+                                ),
+                                cx,
+                            ),
+                        }
+                        this.starting = false;
+                        this.close(cx);
+                    }
+                    Err(e) => this.fail(e, cx),
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// How a resident's entry names the project `target` is: its name, its
+    /// path when another project there has the same name, nothing for none.
+    fn resident_project(&self, target: &Target) -> String {
+        if target.project_id.is_none() {
+            return String::new();
+        }
+        let choice = |t: &Target| ProjectChoice {
+            name: t.name.clone(),
+            path: t.path.clone(),
+        };
+        let there: Vec<ProjectChoice> = self
+            .targets
+            .iter()
+            .filter(|t| t.host == target.host)
+            .map(choice)
+            .collect();
+        project_value(&there, &choice(target))
     }
 
     /// List the space's open tasks, to start work on one in `target`.
@@ -743,7 +927,9 @@ impl AgentLauncher {
     fn confirm(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
         match self.state.selected_item().cloned() {
             Some(Row::Place(target)) => {
-                if modifiers.platform || modifiers.control {
+                if self.resident.is_some() {
+                    self.go(Step::Kinds { target }, cx);
+                } else if modifiers.platform || modifiers.control {
                     self.configure(target, cx);
                 } else if modifiers.alt {
                     self.pick_task(target, cx);
@@ -756,6 +942,9 @@ impl AgentLauncher {
                     return;
                 };
                 match kind {
+                    Kind::Start { command, .. } if self.resident.is_some() => {
+                        self.go(Step::Identity { target, command }, cx)
+                    }
                     Kind::Start { command, .. } => self.start(target, command, cx),
                     Kind::Task => self.pick_task(target, cx),
                     Kind::Configure => self.configure(target, cx),
@@ -857,6 +1046,11 @@ impl AgentLauncher {
 
     fn render_kind(&self, kind: &Kind, cx: &App) -> Div {
         let t = theme(cx);
+        let description = if self.resident.is_some() {
+            "Runs the resident, each time it starts"
+        } else {
+            kind.description()
+        };
         let (icon, color) = match kind {
             Kind::Start { icon, accent, .. } => (icon.clone(), *accent),
             Kind::Task => ("icons/kanban.svg".to_string(), t.text_secondary),
@@ -892,7 +1086,7 @@ impl AgentLauncher {
                         div()
                             .text_size(ui_text_ms(cx))
                             .text_color(rgb(t.text_muted))
-                            .child(kind.description()),
+                            .child(description),
                     ),
             )
     }
@@ -943,6 +1137,7 @@ impl AgentLauncher {
             selected,
             &t,
         )
+        .debug_selector(move || format!("agent-launcher-{filtered_index}"))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
@@ -956,8 +1151,20 @@ impl AgentLauncher {
 
     /// The line above the list once a place is picked.
     fn heading(&self) -> Option<String> {
+        if self.resident.is_some() {
+            return Some(match &self.step {
+                Step::Places => "New resident: where it runs".to_string(),
+                Step::Kinds { target } | Step::Tasks { target, .. } => {
+                    format!("New resident: its agent · {} · {}", target.name, target.host_name)
+                }
+                Step::Identity { target, command } => format!(
+                    "New resident: who it is · {command} · {} · {}",
+                    target.name, target.host_name
+                ),
+            });
+        }
         match &self.step {
-            Step::Places => None,
+            Step::Places | Step::Identity { .. } => None,
             Step::Kinds { target } => Some(format!("{} · {}", target.name, target.host_name)),
             Step::Tasks { target, .. } => Some(format!(
                 "Work on a task in {} · {}",
@@ -972,6 +1179,18 @@ impl AgentLauncher {
             return vec![("", "Starting…")];
         }
         match &self.step {
+            Step::Places if self.resident.is_some() => {
+                let mut hints = vec![("↵", "choose")];
+                if self.hosts.len() > 1 {
+                    hints.push(("Tab", "machine"));
+                }
+                hints.push(("Esc", "close"));
+                hints
+            }
+            Step::Kinds { .. } if self.resident.is_some() => {
+                vec![("↵", "choose"), ("Esc", "back")]
+            }
+            Step::Identity { .. } => vec![("↵", "add and start"), ("Esc", "back")],
             Step::Places => {
                 let mut hints = vec![("↵", "choose"), (MORE_KEY, "goal & options")];
                 if !matches!(
@@ -989,6 +1208,65 @@ impl AgentLauncher {
             Step::Kinds { .. } => vec![("↵", "start"), ("Esc", "back")],
             Step::Tasks { .. } => vec![("↵", "start work"), ("Esc", "back")],
         }
+    }
+}
+
+impl AgentLauncher {
+    /// The last step of adding a resident: who it is, and the button that
+    /// adds it.
+    fn render_identity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let draft = self.resident.as_ref()?;
+        let t = theme(cx);
+        Some(
+            v_flex()
+                .id("agent-launcher-identity")
+                .debug_selector(|| "agent-launcher-identity".to_string())
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(14.0))
+                .px(px(16.0))
+                .py(px(12.0))
+                .child(draft.identity.clone())
+                .child(
+                    h_flex()
+                        .gap(px(12.0))
+                        .items_end()
+                        .child(
+                            labelled_field("Model (optional)", &draft.model, cx).on_key_down(
+                                cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                                    if event.keystroke.key == "enter" {
+                                        cx.stop_propagation();
+                                        this.add_resident(cx);
+                                    }
+                                }),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .id("agent-launcher-add-resident")
+                                .debug_selector(|| "agent-launcher-add-resident".to_string())
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(4.0))
+                                .bg(rgb(t.button_primary_bg))
+                                .when(self.starting, |d| d.opacity(0.5))
+                                .text_size(ui_text(13.0, cx))
+                                .text_color(rgb(t.button_primary_fg))
+                                .child(if self.starting { "Starting…" } else { "Add and start" })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _window, cx| {
+                                        cx.stop_propagation();
+                                        this.add_resident(cx);
+                                    }),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -1018,14 +1296,19 @@ impl Render for AgentLauncher {
         let t = theme(cx);
         let focus_handle = self.focus_handle.clone();
         let width = self.state.config.width;
-        let max_height = self.state.config.max_height;
-        self.state.focus_search(window, cx);
+        let identity = matches!(self.step, Step::Identity { .. });
+        // The form is taller than a list, and its own fields take the typing.
+        let max_height = self.state.config.max_height + if identity { 80.0 } else { 0.0 };
+        if !identity {
+            self.state.focus_search(window, cx);
+        }
+        let form = identity.then(|| self.render_identity(cx)).flatten();
 
         let empty = match &self.step {
             Step::Tasks { loading: true, .. } => "Loading tasks…",
             Step::Tasks { .. } => "No open task matches",
             Step::Kinds { .. } => "Nothing matches",
-            Step::Places => "No project on this machine matches",
+            Step::Places | Step::Identity { .. } => "No project on this machine matches",
         };
         let hints = self.hints();
         let heading = self.heading();
@@ -1061,6 +1344,9 @@ impl Render for AgentLauncher {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                if matches!(this.step, Step::Identity { .. }) {
+                    return;
+                }
                 match event.keystroke.key.as_str() {
                     "up" => {
                         if this.state.select_prev() {
@@ -1097,8 +1383,9 @@ impl Render for AgentLauncher {
                             .text_color(rgb(t.text_secondary))
                             .child(heading)
                     }))
-                    .children(self.state.search_row(&t, cx))
-                    .child(
+                    .children(form)
+                    .when(!identity, |d| {
+                        d.children(self.state.search_row(&t, cx)).child(
                         div()
                             .id("agent-launcher-list")
                             .flex_1()
@@ -1117,7 +1404,8 @@ impl Render for AgentLauncher {
                             .when(self.state.is_empty(), |d| {
                                 d.child(empty_state(empty, &t, cx))
                             }),
-                    )
+                        )
+                    })
                     .children(self.error.clone().map(|e| {
                         div()
                             .mx(px(12.0))
@@ -1212,5 +1500,210 @@ mod tests {
             no_project,
             [agent("claude"), agent("codex"), agent(""), Kind::Configure]
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod resident_tests {
+    use super::{Added, AgentLauncher, Step, TOO_OLD, add_and_open};
+    use crate::theme::{AppTheme, GlobalTheme, ThemeMode};
+    use crate::settings::{GlobalSettings, SettingsState};
+    use crate::workspace::focus::FocusManager;
+    use crate::workspace::state::{WindowId, Workspace, WorkspaceData};
+    use gpui::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use okena_automations::residents::ResidentConfig;
+    use okena_transport::remote_action::RemoteActionClient;
+    use serde_json::{Value, json};
+    use std::io::{BufRead as _, Read as _, Write as _};
+
+    fn client(port: u16) -> RemoteActionClient {
+        let config = serde_json::from_value(json!({
+            "id": okena_transport::client::LOCAL_DAEMON_CONNECTION_ID,
+            "name": "test", "host": "127.0.0.1", "port": port,
+        }))
+        .unwrap();
+        RemoteActionClient::new(config, "t".into())
+    }
+
+    /// A daemon with one resident that answers `requests` actions, opening
+    /// one with `open`; joined, the actions it was sent.
+    fn daemon(
+        requests: usize,
+        open: (u16, Value),
+    ) -> (RemoteActionClient, std::thread::JoinHandle<Vec<Value>>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            let mut residents = json!([{ "id": "sara", "name": "Sara" }]);
+            let mut seen = Vec::new();
+            for _ in 0..requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let action: Value = serde_json::from_slice(&body).unwrap();
+                let (status, reply) = match action["action"].as_str().unwrap() {
+                    "get_settings" => (200, json!({ "automations": { "residents": residents } })),
+                    "set_settings" => {
+                        residents = action["patch"]["automations"]["residents"].clone();
+                        (200, json!({}))
+                    }
+                    _ => open.clone(),
+                };
+                seen.push(action);
+                let reply = reply.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        (client(port), served)
+    }
+
+    fn jeff() -> ResidentConfig {
+        ResidentConfig {
+            name: "Jeff".into(),
+            ..Default::default()
+        }
+    }
+
+    fn ids(set: &Value) -> Vec<&str> {
+        let list = set["patch"]["automations"]["residents"].as_array().unwrap();
+        list.iter().map(|r| r["id"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_new_resident_joins_the_list_and_is_started() {
+        let (client, served) = daemon(3, (200, json!({ "project_id": "s1" })));
+        assert_eq!(add_and_open(&client, jeff()), Ok(Added::Started("s1".into())));
+        let seen = served.join().unwrap();
+        assert_eq!(ids(&seen[1]), ["sara", "jeff"]);
+        assert_eq!(seen[2], json!({ "action": "resident_open", "resident": "jeff" }));
+    }
+
+    #[test]
+    fn a_machine_too_old_for_residents_is_left_as_it_was() {
+        let refusal = json!({ "error": "action: unknown variant `resident_open`, expected …" });
+        let (client, served) = daemon(5, (422, refusal));
+        assert_eq!(add_and_open(&client, jeff()), Err(TOO_OLD.to_string()));
+        assert_eq!(ids(&served.join().unwrap()[4]), ["sara"]);
+    }
+
+    #[test]
+    fn a_resident_that_did_not_start_stays_on_the_list() {
+        let (client, served) = daemon(3, (400, json!({ "error": "no project" })));
+        assert!(matches!(add_and_open(&client, jeff()), Ok(Added::Asleep(_))));
+        assert_eq!(served.join().unwrap().len(), 3);
+    }
+
+    /// The launcher for a resident, in a window, over two projects of the
+    /// same name. Its daemon does not answer.
+    fn launcher(cx: &mut TestAppContext) -> (Entity<AgentLauncher>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let theme = cx.new(|_| AppTheme::new(ThemeMode::Dark, true));
+            cx.set_global(GlobalTheme(theme));
+            cx.set_global(okena_ui::theme::GlobalThemeProvider(crate::theme::theme));
+            let settings = cx.new(|_| SettingsState::new(Default::default()));
+            cx.set_global(GlobalSettings(settings));
+        });
+        let mut data = WorkspaceData::empty();
+        data.projects = vec![
+            serde_json::from_value(json!({ "id": "a", "name": "api", "path": "/a/api" })).unwrap(),
+            serde_json::from_value(json!({ "id": "b", "name": "api", "path": "/b/api" })).unwrap(),
+        ];
+        let (launcher, vcx) = cx.add_window_view(|_, cx| {
+            let workspace = cx.new(|_| Workspace::new(data));
+            let focus = cx.new(|_| FocusManager::new());
+            AgentLauncher::for_resident(client(1), workspace, focus, WindowId::Main, cx)
+        });
+        vcx.run_until_parked();
+        (launcher, vcx)
+    }
+
+    fn click(vcx: &mut VisualTestContext, selector: &'static str) {
+        let at = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} was painted"))
+            .center();
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn adding_a_resident_asks_where_then_which_agent_then_who(cx: &mut TestAppContext) {
+        let (launcher, vcx) = launcher(cx);
+        vcx.simulate_keystrokes("down enter");
+        vcx.run_until_parked();
+        launcher.read_with(vcx, |l, _| {
+            assert!(matches!(&l.step, Step::Kinds { target } if target.path == "/b/api"));
+            // Agents only: no plain terminal, no task, no dialog.
+            assert!(!l.state.items.is_empty());
+            for row in &l.state.items {
+                assert!(matches!(
+                    row,
+                    super::Row::Kind(super::Kind::Start { command, .. }) if !command.is_empty()
+                ));
+            }
+        });
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("agent-launcher-identity").is_some());
+
+        // The cursor is in the name; Tab goes to the role.
+        vcx.simulate_input("Jeff");
+        vcx.simulate_keystrokes("tab");
+        vcx.simulate_input("Butler");
+        click(vcx, "resident-shape-cat");
+        click(vcx, "resident-color-#98c379");
+        let made = launcher.read_with(vcx, |l, cx| {
+            let Step::Identity { target, .. } = &l.step else {
+                panic!("on the last step");
+            };
+            assert_eq!(l.resident_project(target), "/b/api", "its name is not enough");
+            l.resident.as_ref().unwrap().identity.read(cx).resident(cx).unwrap()
+        });
+        assert_eq!((made.name.as_str(), made.role.as_str()), ("Jeff", "Butler"));
+        assert_eq!(made.shape, okena_core::residents::Shape::Cat);
+        assert_eq!(made.color.as_deref(), Some("#98c379"));
+
+        // Refused, it stays open, saying why, with what was typed.
+        click(vcx, "agent-launcher-add-resident");
+        launcher.read_with(vcx, |l, _| {
+            assert!(l.error.is_some() && !l.starting);
+            assert!(matches!(l.step, Step::Identity { .. }));
+        });
+    }
+
+    #[gpui::test]
+    fn a_resident_without_a_name_is_not_added(cx: &mut TestAppContext) {
+        let (launcher, vcx) = launcher(cx);
+        vcx.simulate_keystrokes("enter");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        // Enter in the empty name field.
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        launcher.read_with(vcx, |l, _| {
+            assert_eq!(l.error.as_deref(), Some("A resident needs a name."));
+        });
     }
 }

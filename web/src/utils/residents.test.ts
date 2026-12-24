@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { ApiProject, StateResponse } from "../api/types";
 import { buildAgentsModel } from "./agents";
-import { blobSvg, dockResidents, moodOf, residentId, residentsOf } from "./residents";
+import { dockResidents, faceSvg, moodOf, residentId, residentsOf } from "./residents";
 
 function project(id: string, extra: Partial<ApiProject> = {}): ApiProject {
   return {
@@ -76,13 +76,23 @@ describe("residents", () => {
   test("the face is the one the desktop draws (crates/okena-core/fixtures/resident_faces.txt)", () => {
     const fixture = readFileSync(new URL("../../../crates/okena-core/fixtures/resident_faces.txt", import.meta.url), "utf8");
     const moods = ["idle", "working", "attention", "stopped"] as const;
-    expect(fixture.trimEnd().split("\n")).toEqual(moods.map((m) => blobSvg("#56b6c2", m)));
+    expect(fixture.trimEnd().split("\n")).toEqual([
+      ...moods.map((m) => faceSvg("blob", "#56b6c2", m)),
+      ...["square", "hexagon", "drop", "cat", "ghost"].map((s) => faceSvg(s, "#56b6c2", "idle")),
+    ]);
+  });
+
+  test("a shape not known here, or none, is a blob", () => {
+    const blob = faceSvg("blob", "#56b6c2", "idle");
+    for (const shape of [undefined, "dragon", "toString"]) {
+      expect(faceSvg(shape, "#56b6c2", "idle")).toBe(blob);
+    }
   });
 
   test("the face is drawn in the resident's colour", () => {
-    expect(blobSvg("#56b6c2", "idle")).toContain('fill="#56b6c2"');
-    expect(blobSvg("#56b6c2", "stopped")).not.toContain("#56b6c2");
-    expect(blobSvg("#56b6c2", "stopped")).not.toContain("<circle");
-    expect(blobSvg('"/><script>', "idle")).not.toContain("script");
+    expect(faceSvg("blob", "#56b6c2", "idle")).toContain('fill="#56b6c2"');
+    expect(faceSvg("blob", "#56b6c2", "stopped")).not.toContain("#56b6c2");
+    expect(faceSvg("blob", "#56b6c2", "stopped")).not.toContain("<circle");
+    expect(faceSvg("blob", '"/><script>', "idle")).not.toContain("script");
   });
 });

@@ -122,6 +122,37 @@ pub struct AgentDrag {
     pub pinned: bool,
 }
 
+/// Drag payload for a resident's face, moved within the residents' row.
+#[derive(Clone)]
+pub struct ResidentDrag {
+    /// What `WindowState::residents_order` lists it by.
+    pub key: String,
+    pub name: String,
+    pub face: std::sync::Arc<Image>,
+}
+
+/// Drag preview view for residents: the face itself.
+pub struct ResidentDragView {
+    pub drag: ResidentDrag,
+}
+
+impl Render for ResidentDragView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = okena_ui::theme::theme(cx);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(img(self.drag.face.clone()).size(px(30.0)))
+            .child(
+                div()
+                    .text_size(ui_text_md(cx))
+                    .text_color(rgb(t.text_primary))
+                    .child(self.drag.name.clone()),
+            )
+    }
+}
+
 /// Drag preview view for agents
 pub struct AgentDragView {
     pub name: String,

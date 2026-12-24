@@ -102,6 +102,17 @@ fn start_page_shortcut_action<'a>(
     }))
 }
 
+/// What opens the resident `id` on its machine. The orchestrator goes by its
+/// own action: a daemon from before residents still has one, drawn as a face
+/// (`okena_core::residents::of_state`), and knows no other.
+fn open_resident_action(id: String) -> ActionRequest {
+    if id == okena_core::residents::ORCHESTRATOR_ID {
+        ActionRequest::OrchestratorOpen
+    } else {
+        ActionRequest::ResidentOpen { resident: id }
+    }
+}
+
 impl WindowView {
     /// Open one of the space forms, resolving the space from the shared list
     /// the selector reads. A request naming a space that is gone is dropped:
@@ -403,7 +414,7 @@ impl WindowView {
     /// Open the resident `resident` of the daemon behind `connection_id` and
     /// focus its session. The daemon starts or resumes it when it is not
     /// running, so the session may reach this window's mirror a moment after
-    /// the reply: focusing waits for it, briefly.
+    /// the reply: focusing waits for it.
     pub(super) fn open_resident(
         &mut self,
         connection_id: String,
@@ -421,47 +432,30 @@ impl WindowView {
         cx.spawn(async move |_this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { client.post_action(ActionRequest::ResidentOpen { resident }) })
+                .spawn(async move { client.post_action(open_resident_action(resident)) })
                 .await;
-            let id = match result {
-                Ok(Some(reply)) => reply["project_id"].as_str().map(str::to_string),
-                Ok(None) => None,
-                Err(e) => {
-                    cx.update(|cx| {
-                        ToastManager::error(format!("Could not open the resident: {e}"), cx)
-                    });
-                    return;
+            cx.update(|cx| match result {
+                Ok(reply) => {
+                    let Some(id) = reply.as_ref().and_then(|v| v["project_id"].as_str()) else {
+                        return;
+                    };
+                    crate::views::components::project_nav::focus_started(
+                        &workspace,
+                        &focus_manager,
+                        window_id,
+                        &connection_id,
+                        id,
+                        cx,
+                    );
                 }
-            };
-            let Some(id) = id else { return };
-            let id = okena_transport::client::make_prefixed_id(&connection_id, &id);
-            for _ in 0..30 {
-                let shown = cx.update(|cx| {
-                    let known = workspace.read(cx).project(&id).is_some();
-                    if known {
-                        crate::views::components::project_nav::focus_project(
-                            &workspace,
-                            &focus_manager,
-                            window_id,
-                            &id,
-                            cx,
-                        );
-                    }
-                    known
-                });
-                if shown {
-                    return;
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(100))
-                    .await;
-            }
+                Err(e) => ToastManager::error(format!("Could not open the resident: {e}"), cx),
+            });
         })
         .detach();
     }
 
-    /// Open the form that adds, edits or removes a resident of the daemon
-    /// behind `connection_id`.
+    /// Open what adds (the launcher), edits or removes a resident of the
+    /// daemon behind `connection_id`.
     pub(super) fn show_resident_form(
         &mut self,
         connection_id: String,
@@ -492,7 +486,11 @@ impl WindowView {
                 .collect()
         };
         let mode = match form {
-            ResidentForm::Add => ResidentDialogMode::Add,
+            ResidentForm::Add => {
+                self.overlay_manager
+                    .update(cx, |overlays, cx| overlays.show_resident_launcher(client, cx));
+                return;
+            }
             ResidentForm::Edit { resident } => ResidentDialogMode::Edit { id: resident },
             ResidentForm::Remove { resident, name } => ResidentDialogMode::Remove {
                 sessions: sessions_of(&resident),
@@ -2546,5 +2544,23 @@ mod start_page_shortcut_tests {
         let pane = start_page_shortcut_pane(&layout, Some("page"), Some(&[0]));
         assert_eq!(pane.and_then(LayoutNode::pane_id), Some("page"));
         assert!(start_page_shortcut_pane(&layout, Some("gone"), Some(&[0])).is_none());
+    }
+}
+
+#[cfg(test)]
+mod open_resident_tests {
+    use super::open_resident_action;
+    use okena_core::api::ActionRequest;
+
+    #[test]
+    fn the_orchestrator_opens_with_the_action_older_daemons_know() {
+        assert!(matches!(
+            open_resident_action("orchestrator".into()),
+            ActionRequest::OrchestratorOpen
+        ));
+        assert!(matches!(
+            open_resident_action("jeff".into()),
+            ActionRequest::ResidentOpen { resident } if resident == "jeff"
+        ));
     }
 }

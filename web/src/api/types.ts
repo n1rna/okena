@@ -257,6 +257,8 @@ export interface ApiResident {
   role?: string;
   /** `#rrggbb`. */
   color: string;
+  /** Its face's outline; a blob when absent or not known. */
+  shape?: string;
 }
 
 export interface TaskId {

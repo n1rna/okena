@@ -674,6 +674,7 @@ fn resident(id: &str, name: &str) -> okena_core::residents::ApiResident {
         name: name.into(),
         role: String::new(),
         color: "#56b6c2".into(),
+        shape: Default::default(),
     }
 }
 
@@ -685,29 +686,118 @@ fn draw_with_residents(
     list: SidebarList,
     residents: Vec<okena_core::residents::ApiResident>,
 ) -> (Entity<RequestBroker>, &mut VisualTestContext) {
+    let (broker, _sidebar, vcx) = draw_with_a_devbox(cx, data, list, residents, Vec::new());
+    (broker, vcx)
+}
+
+/// As [`draw_with_residents`], with a connected `devbox` listing its own.
+fn draw_with_a_devbox(
+    cx: &mut TestAppContext,
+    data: WorkspaceData,
+    list: SidebarList,
+    residents: Vec<okena_core::residents::ApiResident>,
+    on_devbox: Vec<okena_core::residents::ApiResident>,
+) -> (Entity<RequestBroker>, Entity<Sidebar>, &mut VisualTestContext) {
     let (sidebar, _actions, vcx) = draw(cx, data, list);
     let broker = vcx.update(|_, cx| sidebar.read(cx).request_broker.clone());
     sidebar.update_in(vcx, |sidebar, _window, cx| {
         sidebar.set_remote_connections(Box::new(move |_| {
-            let config = serde_json::from_value(serde_json::json!({
-                "id": okena_transport::client::LOCAL_DAEMON_CONNECTION_ID,
-                "name": "This machine",
-                "host": "127.0.0.1",
-                "port": 1,
-            }))
-            .expect("config");
-            vec![crate::RemoteConnectionSnapshot {
-                config,
+            [
+                (
+                    okena_transport::client::LOCAL_DAEMON_CONNECTION_ID,
+                    &residents,
+                ),
+                ("devbox", &on_devbox),
+            ]
+            .into_iter()
+            .map(|(id, residents)| crate::RemoteConnectionSnapshot {
+                config: serde_json::from_value(serde_json::json!({
+                    "id": id, "name": id, "host": "127.0.0.1", "port": 1,
+                }))
+                .expect("config"),
                 status: okena_transport::client::ConnectionStatus::Connected,
                 system_stats: None,
                 orchestrator_enabled: true,
                 residents: residents.clone(),
-            }]
+            })
+            .collect()
         }));
         cx.notify();
     });
     vcx.run_until_parked();
-    (broker, vcx)
+    (broker, sidebar, vcx)
+}
+
+#[gpui::test]
+fn dragging_a_face_onto_another_puts_it_there_across_machines(cx: &mut TestAppContext) {
+    let (broker, sidebar, vcx) = draw_with_a_devbox(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto"), resident("jeff", "Jeff")],
+        vec![resident("orchestrator", "Devo")],
+    );
+    let faces = [
+        "resident-local-daemon-orchestrator",
+        "resident-local-daemon-jeff",
+        "resident-devbox-orchestrator",
+    ];
+    let painted = |vcx: &mut VisualTestContext| {
+        let mut faces = faces;
+        faces.sort_by_key(|f| f32::from(center(vcx, f).x) as i32);
+        faces
+    };
+    assert_eq!(painted(vcx), faces);
+    drag(vcx, faces[2], faces[0]);
+    assert_eq!(painted(vcx), [faces[2], faces[0], faces[1]]);
+    drag(vcx, faces[2], faces[1]);
+    assert_eq!(painted(vcx), [faces[0], faces[1], faces[2]]);
+    // A drag is not a click: nothing was opened.
+    let sent = vcx.update(|_, cx| broker.update(cx, |b, _| b.drain_workbench_requests()));
+    assert!(sent.is_empty(), "{sent:?}");
+    let order = sidebar.read_with(vcx, |s, cx| {
+        s.workspace.read(cx).data().main_window.residents_order.clone()
+    });
+    assert_eq!(
+        order,
+        ["local-daemon:orchestrator", "local-daemon:jeff", "devbox:orchestrator"]
+    );
+}
+
+#[gpui::test]
+fn only_a_resident_on_another_machine_carries_the_machine_mark(cx: &mut TestAppContext) {
+    let (_broker, _sidebar, vcx) = draw_with_a_devbox(
+        cx,
+        agents_by_project_data(),
+        SidebarList::Agents,
+        vec![resident("orchestrator", "Otto")],
+        vec![resident("orchestrator", "Devo")],
+    );
+    assert!(vcx.debug_bounds("resident-machine-devbox-orchestrator").is_some());
+    assert!(vcx.debug_bounds("resident-machine-local-daemon-orchestrator").is_none());
+}
+
+#[gpui::test]
+fn the_heading_folds_the_faces_and_then_says_who_waits(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    let mut jeff = agent("jeff-s", false);
+    jeff.agent_purpose = Some(okena_core::harness::AgentPurpose::Resident { id: "jeff".into() });
+    data.projects.push(jeff);
+    data.project_order.push("jeff-s".into());
+    let (_broker, vcx) = draw_with_residents(
+        cx,
+        data,
+        SidebarList::Agents,
+        vec![resident("jeff", "Jeff")],
+    );
+    assert!(vcx.debug_bounds("resident-local-daemon-jeff").is_some());
+    press(vcx, "residents-header");
+    assert!(vcx.debug_bounds("resident-local-daemon-jeff").is_none());
+    assert!(vcx.debug_bounds("resident-add").is_some(), "adding stays in reach");
+    // Nobody waits, so nothing says so.
+    assert!(vcx.debug_bounds("residents-waiting").is_none());
+    press(vcx, "residents-header");
+    assert!(vcx.debug_bounds("resident-local-daemon-jeff").is_some());
 }
 
 #[gpui::test]
