@@ -1069,7 +1069,26 @@ impl OverlayManager {
         self.open_modal(dialog, cx);
     }
 
-    /// Add, edit or remove a resident of the daemon `client` talks to.
+    /// The agent launcher, for adding a resident.
+    pub fn show_resident_launcher(
+        &mut self,
+        client: okena_transport::remote_action::RemoteActionClient,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let focus_manager = self.focus_manager.clone();
+        let window_id = self.window_id;
+        let entity = cx.new(|cx| {
+            AgentLauncher::for_resident(client, workspace, focus_manager, window_id, cx)
+        });
+        cx.subscribe(&entity, |this, emitter, _: &AgentLauncherEvent, cx| {
+            this.close_modal_from(emitter.entity_id(), cx);
+        })
+        .detach();
+        self.open_modal(entity, cx);
+    }
+
+    /// Edit or remove a resident of the daemon `client` talks to.
     pub fn show_resident_dialog(
         &mut self,
         client: okena_transport::remote_action::RemoteActionClient,

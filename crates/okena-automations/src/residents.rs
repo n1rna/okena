@@ -3,12 +3,12 @@
 //!
 //! The orchestrator is the built-in resident: while
 //! `automations.orchestrator.enabled` it comes first, and an entry with the id
-//! `orchestrator` only gives it a name, role and colour; how it runs stays
+//! `orchestrator` only gives it a name, role, colour and shape; how it runs stays
 //! `automations.orchestrator`'s. See `docs/reference/residents.md`.
 
 use std::collections::HashSet;
 
-use okena_core::residents::{ApiResident, ORCHESTRATOR_ID, resident_color};
+use okena_core::residents::{ApiResident, ORCHESTRATOR_ID, Shape, resident_color};
 use serde::{Deserialize, Serialize};
 
 use crate::AutomationsConfig;
@@ -28,6 +28,10 @@ pub struct ResidentConfig {
     /// Its face's colour, `#rrggbb`. None: one picked by its id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Its face's outline: `blob` (the default), `square`, `hexagon`, `drop`,
+    /// `cat` or `ghost`.
+    #[serde(skip_serializing_if = "Shape::is_default")]
+    pub shape: Shape,
     /// Who it is and what it looks after: the first message its session is
     /// started with, after a line naming it.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -52,6 +56,7 @@ impl ResidentConfig {
             name: self.name.trim().to_string(),
             role: self.role.trim().to_string(),
             color: resident_color(&self.id, self.color.as_deref()),
+            shape: self.shape,
         }
     }
 
@@ -173,6 +178,7 @@ impl AutomationsConfig {
                     .filter(|r| !r.is_empty())
                     .unwrap_or_else(|| "Orchestrator".to_string()),
                 color: resident_color(ORCHESTRATOR_ID, entry.and_then(|r| r.color.as_deref())),
+                shape: entry.map(|r| r.shape).unwrap_or_default(),
             });
         }
         out.extend(self.residents().into_iter().map(ResidentConfig::to_api));
@@ -225,6 +231,7 @@ mod tests {
                 resident("jeff", "Jeff"),
                 ResidentConfig {
                     role: "Steers the others".into(),
+                    shape: Shape::Cat,
                     ..resident("orchestrator", "Otto")
                 },
             ],
@@ -235,6 +242,7 @@ mod tests {
         assert_eq!(names, ["Otto", "Jeff"]);
         assert_eq!(all[0].id, "orchestrator");
         assert_eq!(all[0].role, "Steers the others");
+        assert_eq!([all[0].shape, all[1].shape], [Shape::Cat, Shape::Blob]);
         // Its entry never makes it a second, configured resident.
         assert!(config.resident("orchestrator").is_none());
 
@@ -274,14 +282,14 @@ mod tests {
     #[test]
     fn residents_round_trip_in_settings() {
         let config: AutomationsConfig = serde_json::from_value(serde_json::json!({
-            "residents": [{"id": "jeff", "name": "Jeff", "color": "#56b6c2"}]
+            "residents": [{"id": "jeff", "name": "Jeff", "color": "#56b6c2", "shape": "ghost"}]
         }))
         .unwrap();
         assert_eq!(config.residents[0].color.as_deref(), Some("#56b6c2"));
         let back = serde_json::to_value(&config).unwrap();
         assert_eq!(
             back["residents"][0],
-            serde_json::json!({"id": "jeff", "name": "Jeff", "color": "#56b6c2"})
+            serde_json::json!({"id": "jeff", "name": "Jeff", "color": "#56b6c2", "shape": "ghost"})
         );
     }
 }

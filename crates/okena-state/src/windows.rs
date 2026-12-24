@@ -553,6 +553,56 @@ impl WorkspaceData {
         Some(w.projects_show_agents)
     }
 
+    /// Fold or unfold the residents in the targeted window's sidebar.
+    /// Unknown extra ids are a silent no-op (`None`).
+    pub fn set_residents_collapsed(&mut self, id: WindowId, on: bool) -> Option<bool> {
+        let w = self.window_mut(id)?;
+        w.residents_collapsed = on;
+        Some(w.residents_collapsed)
+    }
+
+    /// Put the resident `key` where `target` is in the targeted window's
+    /// sidebar. `shown` is the row as drawn, by key; keys arranged before but
+    /// not shown now (their machine is away) keep their place. Returns
+    /// whether anything changed.
+    pub fn move_resident(
+        &mut self,
+        id: WindowId,
+        shown: &[String],
+        key: &str,
+        target: &str,
+    ) -> bool {
+        let Some(window) = self.window_mut(id) else {
+            return false;
+        };
+        let mut row = shown.to_vec();
+        let (Some(from), Some(to)) = (
+            row.iter().position(|k| k == key),
+            row.iter().position(|k| k == target),
+        ) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let moved = row.remove(from);
+        row.insert(to, moved);
+        // The shown ones take the shown slots in their new order; the rest
+        // stay where they are.
+        let mut row = row.into_iter();
+        let mut order = Vec::new();
+        for listed in &window.residents_order {
+            if shown.contains(listed) {
+                order.extend(row.next());
+            } else {
+                order.push(listed.clone());
+            }
+        }
+        order.extend(row);
+        window.residents_order = order;
+        true
+    }
+
     /// Set the info switch of whichever grid the targeted window is showing.
     /// Unknown extra ids are a silent no-op (`None`).
     pub fn set_grid_show_info(&mut self, id: WindowId, on: bool) -> Option<bool> {
@@ -727,6 +777,22 @@ mod agents_overview_tests {
     use crate::workspace_data::WorkspaceData;
 
     #[test]
+    fn moving_a_resident_keeps_the_place_of_those_not_shown() {
+        let mut data = WorkspaceData::empty();
+        data.main_window.residents_order =
+            ["devbox:a", "local:x", "local:y"].map(String::from).to_vec();
+        // The devbox is away; `z` was never arranged.
+        let shown = ["local:x", "local:y", "local:z"].map(String::from);
+        assert!(data.move_resident(WindowId::Main, &shown, "local:z", "local:x"));
+        assert_eq!(
+            data.main_window.residents_order,
+            ["devbox:a", "local:z", "local:x", "local:y"]
+        );
+        assert!(!data.move_resident(WindowId::Main, &shown, "local:x", "local:x"));
+        assert!(!data.move_resident(WindowId::Main, &shown, "gone", "local:x"));
+    }
+
+    #[test]
     fn turning_the_agents_overview_on_clears_a_stale_folder_filter() {
         // The two select different things — a kind of project vs a folder of
         // repos. Left behind, the filter would silently narrow the projects
@@ -824,6 +890,7 @@ mod agents_overview_tests {
         assert!(data.set_agents_show_info(ghost, true).is_none());
         assert!(data.set_projects_show_info(ghost, true).is_none());
         assert!(data.set_projects_show_agents(ghost, false).is_none());
+        assert!(data.set_residents_collapsed(ghost, true).is_none());
         assert!(data.set_grid_show_info(ghost, true).is_none());
         assert!(
             data.set_agent_sort_mode(ghost, AgentSortMode::Name)

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useAction } from "../../hooks/useAction";
 import { useApp } from "../../state/store";
-import { MOOD_LABEL, blobDataUri, dockResidents, type DockResident } from "../../utils/residents";
+import { MOOD_LABEL, ORCHESTRATOR_ID, dockResidents, faceDataUri, type DockResident } from "../../utils/residents";
 import { ACTIVITY_COLOR } from "./agentStyles";
 
 /**
@@ -17,7 +17,10 @@ export function ResidentsDock({ isMobile }: { isMobile: boolean }) {
 
   const open = async (r: DockResident) => {
     const reply = (await run(
-      { action: "resident_open", resident: r.resident.id },
+      // A daemon from before residents knows only the orchestrator's own action.
+      r.resident.id === ORCHESTRATOR_ID
+        ? { action: "orchestrator_open" }
+        : { action: "resident_open", resident: r.resident.id },
       `Opening ${r.resident.name}`,
     )) as { project_id?: string } | undefined;
     const id = reply?.project_id ?? r.session?.id;
@@ -70,7 +73,7 @@ function Face({ r, selected, onOpen }: { r: DockResident; selected: boolean; onO
       <span className="relative block h-[38px] w-[38px]">
         <span className="absolute inset-0 rounded-full" style={{ border: ring }} />
         <img
-          src={blobDataUri(resident.color, mood)}
+          src={faceDataUri(resident.shape, resident.color, mood)}
           alt=""
           className="absolute left-1 top-1 h-[30px] w-[30px]"
           draggable={false}

@@ -9,7 +9,7 @@
 //! card in them. See `docs/reference/residents.md`.
 //!
 //! The face is drawn here, as SVG text, so the desktop and the web draw the
-//! same one: [`blob_svg`].
+//! same one: [`face_svg`].
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,7 @@ pub fn of_state(state: &crate::api::StateResponse) -> Vec<ApiResident> {
             name: "Orchestrator".to_string(),
             role: "Orchestrator".to_string(),
             color: ORCHESTRATOR_COLOR.to_string(),
+            shape: Shape::default(),
         }];
     }
     state.residents.clone()
@@ -56,6 +57,101 @@ pub struct ApiResident {
     pub role: String,
     /// Its face's colour, `#rrggbb`.
     pub color: String,
+    /// Its face's outline. Left out for a blob, as every daemon from before
+    /// shapes does.
+    #[serde(default, skip_serializing_if = "Shape::is_default")]
+    pub shape: Shape,
+}
+
+/// The outline of a resident's face. Written by its [`Shape::id`]; a name this
+/// build does not know is read as a blob, not as an error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum Shape {
+    #[default]
+    Blob,
+    Square,
+    Hexagon,
+    Drop,
+    Cat,
+    Ghost,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 6] = [
+        Shape::Blob,
+        Shape::Square,
+        Shape::Hexagon,
+        Shape::Drop,
+        Shape::Cat,
+        Shape::Ghost,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Shape::Blob => "blob",
+            Shape::Square => "square",
+            Shape::Hexagon => "hexagon",
+            Shape::Drop => "drop",
+            Shape::Cat => "cat",
+            Shape::Ghost => "ghost",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Shape::Blob => "Blob",
+            Shape::Square => "Square",
+            Shape::Hexagon => "Hexagon",
+            Shape::Drop => "Drop",
+            Shape::Cat => "Cat",
+            Shape::Ghost => "Ghost",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Shape::default()
+    }
+
+    /// The outline as SVG path data in the face's 40×40 units. Each leaves
+    /// room for the eyes (from y 14) and the cheeks (x 8 to 32).
+    const fn outline(self) -> &'static str {
+        match self {
+            Shape::Blob => {
+                "M20 3 C30.5 3 37 9.5 37 20.5 C37 31 30.5 37 20 37 C9 37 3 31.5 3 21 C3 10 9.5 3 20 3 Z"
+            }
+            Shape::Square => {
+                "M11 4 H29 Q36 4 36 11 V29 Q36 36 29 36 H11 Q4 36 4 29 V11 Q4 4 11 4 Z"
+            }
+            Shape::Hexagon => {
+                "M17.5 3.2 Q20 2 22.5 3.2 L34 9.8 Q36.5 11.3 36.5 14 V26 Q36.5 28.7 34 30.2 L22.5 36.8 Q20 38 17.5 36.8 L6 30.2 Q3.5 28.7 3.5 26 V14 Q3.5 11.3 6 9.8 Z"
+            }
+            Shape::Drop => {
+                "M20 1.5 C23 8 36.5 13 36.5 24 C36.5 32 29.5 37.5 20 37.5 C10.5 37.5 3.5 32 3.5 24 C3.5 13 17 8 20 1.5 Z"
+            }
+            Shape::Cat => {
+                "M6 3 L14 7.5 Q20 6 26 7.5 L34 3 Q37 12 37 21.5 C37 31.5 30.5 37 20 37 C9.5 37 3 31.5 3 21.5 Q3 12 6 3 Z"
+            }
+            Shape::Ghost => {
+                "M20 3 C30 3 36 10 36 20 V37 L30.7 33 L25.3 37 L20 33 L14.7 37 L9.3 33 L4 37 V20 C4 10 10 3 20 3 Z"
+            }
+        }
+    }
+}
+
+impl From<String> for Shape {
+    fn from(id: String) -> Self {
+        Shape::ALL
+            .into_iter()
+            .find(|s| s.id() == id)
+            .unwrap_or_default()
+    }
+}
+
+impl From<Shape> for String {
+    fn from(shape: Shape) -> Self {
+        shape.id().to_string()
+    }
 }
 
 /// The colour a resident is drawn in: `configured` when it is a `#rrggbb`
@@ -117,10 +213,10 @@ impl Mood {
     }
 }
 
-/// The resident's face as a standalone SVG document, 40×40 user units: a
-/// blob in `color` (a `#rrggbb`; anything else draws grey) with eyes and a
+/// The resident's face as a standalone SVG document, 40×40 user units:
+/// `shape` in `color` (a `#rrggbb`; anything else draws grey) with eyes and a
 /// mouth that show `mood`. A stopped one is drawn grey with its eyes shut.
-pub fn blob_svg(color: &str, mood: Mood) -> String {
+pub fn face_svg(shape: Shape, color: &str, mood: Mood) -> String {
     let body = if mood == Mood::Stopped {
         grey(color)
     } else if is_hex_color(color) {
@@ -136,7 +232,8 @@ pub fn blob_svg(color: &str, mood: Mood) -> String {
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">"#,
     );
     s.push_str(&format!(
-        r#"<path d="M20 3 C30.5 3 37 9.5 37 20.5 C37 31 30.5 37 20 37 C9 37 3 31.5 3 21 C3 10 9.5 3 20 3 Z" fill="{body}"/>"#
+        r#"<path d="{}" fill="{body}"/>"#,
+        shape.outline()
     ));
     if mood != Mood::Stopped {
         s.push_str(
@@ -235,22 +332,46 @@ mod tests {
     }
 
     /// The web client draws the same face (`web/src/utils/residents.ts`);
-    /// both are held to this file, one face per mood, in `Mood` order.
+    /// both are held to this file: a blob per mood, in `Mood` order, then
+    /// every other shape idle, in `Shape::ALL` order.
     #[test]
     fn the_face_is_the_one_the_web_client_draws() {
         let fixture = include_str!("../fixtures/resident_faces.txt");
         let moods = [Mood::Idle, Mood::Working, Mood::Attention, Mood::Stopped];
+        let faces: Vec<(Shape, Mood)> = moods
+            .map(|mood| (Shape::Blob, mood))
+            .into_iter()
+            .chain(Shape::ALL[1..].iter().map(|shape| (*shape, Mood::Idle)))
+            .collect();
         let lines: Vec<&str> = fixture.lines().collect();
-        assert_eq!(lines.len(), moods.len());
-        for (mood, line) in moods.into_iter().zip(lines) {
-            assert_eq!(blob_svg("#56b6c2", mood), line, "{mood:?}");
+        assert_eq!(lines.len(), faces.len());
+        for ((shape, mood), line) in faces.into_iter().zip(lines) {
+            assert_eq!(face_svg(shape, "#56b6c2", mood), line, "{shape:?} {mood:?}");
         }
+    }
+
+    #[test]
+    fn a_shape_is_written_by_name_and_an_unknown_one_reads_as_a_blob() {
+        for shape in Shape::ALL {
+            let json = serde_json::to_value(shape).unwrap();
+            assert_eq!(json, shape.id());
+            assert_eq!(serde_json::from_value::<Shape>(json).unwrap(), shape);
+        }
+        assert_eq!(
+            serde_json::from_value::<Shape>("dragon".into()).unwrap(),
+            Shape::Blob
+        );
+        // From a daemon that predates shapes, and to a client that does.
+        let old = serde_json::json!({ "id": "jeff", "name": "Jeff", "color": "#56b6c2" });
+        let jeff: ApiResident = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(jeff.shape, Shape::Blob);
+        assert_eq!(serde_json::to_value(jeff).unwrap(), old);
     }
 
     #[test]
     fn every_face_is_one_svg_in_its_colour() {
         for mood in [Mood::Idle, Mood::Working, Mood::Attention, Mood::Stopped] {
-            let svg = blob_svg("#56b6c2", mood);
+            let svg = face_svg(Shape::Blob, "#56b6c2", mood);
             assert!(
                 svg.starts_with("<svg") && svg.ends_with("</svg>"),
                 "{mood:?}"
@@ -258,8 +379,8 @@ mod tests {
             assert_eq!(svg.contains("#56b6c2"), mood != Mood::Stopped, "{mood:?}");
         }
         // Shut eyes have no pupils.
-        assert!(!blob_svg("#56b6c2", Mood::Stopped).contains("<circle"));
+        assert!(!face_svg(Shape::Blob, "#56b6c2", Mood::Stopped).contains("<circle"));
         // Something that is not a colour never reaches the document.
-        assert!(!blob_svg("\"/><script>", Mood::Idle).contains("script"));
+        assert!(!face_svg(Shape::Blob, "\"/><script>", Mood::Idle).contains("script"));
     }
 }

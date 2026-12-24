@@ -415,6 +415,15 @@ pub struct WindowState {
     /// project ids. Presentation only: hiding one removes nothing.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub studio_hidden_worktrees: HashMap<String, Vec<String>>,
+    /// Whether the sidebar's residents are folded to their heading here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub residents_collapsed: bool,
+    /// The residents' faces as arranged here by dragging, each as
+    /// `<connection id>:<resident id>`. One not listed goes after the listed
+    /// ones, in its daemon's order. Entries are kept while their machine is
+    /// away, so its residents come back where they were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub residents_order: Vec<String>,
 }
 
 fn is_default_agent_list_view(view: &AgentListView) -> bool {
@@ -498,6 +507,8 @@ impl Default for WindowState {
             agent_list_view: AgentListView::default(),
             projects_view: ProjectsView::default(),
             studio_hidden_worktrees: HashMap::new(),
+            residents_collapsed: false,
+            residents_order: Vec::new(),
         }
     }
 }
@@ -677,6 +688,8 @@ mod tests {
             agent_list_view: AgentListView::Active,
             projects_view: ProjectsView::Tree,
             studio_hidden_worktrees: HashMap::from([("s1".into(), vec!["w1".into()])]),
+            residents_collapsed: true,
+            residents_order: vec!["local-daemon:jeff".to_string()],
         };
 
         let json = serde_json::to_string(&original).unwrap();
@@ -696,6 +709,8 @@ mod tests {
         assert_eq!(reloaded.projects_show_agents, original.projects_show_agents);
         assert_eq!(reloaded.agent_list_view, AgentListView::Active);
         assert_eq!(reloaded.projects_view, ProjectsView::Tree);
+        assert!(reloaded.residents_collapsed);
+        assert_eq!(reloaded.residents_order, original.residents_order);
         assert_eq!(reloaded.sidebar_tree, original.sidebar_tree);
         assert_eq!(
             reloaded.show_attention_section,

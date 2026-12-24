@@ -48,6 +48,7 @@ pub mod session_manager;
 pub mod settings_panel;
 pub mod shell_selector_overlay;
 pub mod resident_dialog;
+pub mod resident_identity;
 pub mod space_dialog;
 pub mod tab_context_menu;
 pub mod terminal_menu;

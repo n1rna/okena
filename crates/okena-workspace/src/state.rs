@@ -1870,6 +1870,33 @@ impl Workspace {
         }
     }
 
+    /// Fold or unfold the sidebar's residents. Persisted via `notify_data`.
+    pub fn set_residents_collapsed(
+        &mut self,
+        window_id: WindowId,
+        on: bool,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.data.set_residents_collapsed(window_id, on).is_some() {
+            self.notify_data(cx);
+        }
+    }
+
+    /// Put the resident `key` where `target` is in the sidebar's row, which
+    /// shows `shown`. Persisted via `notify_data`.
+    pub fn move_resident(
+        &mut self,
+        window_id: WindowId,
+        shown: &[String],
+        key: &str,
+        target: &str,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.data.move_resident(window_id, shown, key, target) {
+            self.notify_data(cx);
+        }
+    }
+
     /// Whether the grid the window is showing opens its columns on their info.
     ///
     /// Each overview keeps its own switch; this reads whichever is on screen,

@@ -1,5 +1,5 @@
-//! Adding, editing and removing a resident, and making a running agent one or
-//! turning it back (`docs/reference/residents.md`).
+//! Editing and removing a resident, and making a running agent one or turning
+//! it back (`docs/reference/residents.md`). The agent launcher adds new ones.
 //!
 //! Residents live in their machine's settings (`automations.residents`), which
 //! its daemon owns. The dialog reads them, changes the list and writes it
@@ -7,16 +7,18 @@
 //! kept. The sidebar's row follows on the next snapshot.
 
 use crate::keybindings::Cancel;
+use super::resident_identity::{
+    ResidentIdentity, ResidentIdentityEvent, forget_resident, labelled_field, read_residents,
+    write_residents,
+};
 use crate::theme::{theme, with_alpha};
-use crate::ui::tokens::{ui_text, ui_text_md, ui_text_ms};
-use crate::views::components::SimpleInput;
-use crate::views::components::source_editor::BriefInput;
+use crate::ui::tokens::{ui_text_md, ui_text_ms};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
 use okena_automations::residents::{ResidentConfig, save_resident};
 use okena_core::api::ActionRequest;
-use okena_core::residents::{Mood, ORCHESTRATOR_COLOR, ORCHESTRATOR_ID, PALETTE, resident_color};
+use okena_core::residents::ORCHESTRATOR_ID;
 use okena_transport::remote_action::RemoteActionClient;
 use okena_ui::modal::{modal_backdrop, modal_content, modal_header};
 use okena_ui::simple_input::SimpleInputState;
@@ -27,7 +29,6 @@ const SUGGESTIONS: usize = 5;
 /// Which job the dialog is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResidentDialogMode {
-    Add,
     Edit {
         id: String,
     },
@@ -62,30 +63,6 @@ pub enum ResidentDialogEvent {
     Close,
 }
 
-/// The residents in a machine's `GetSettings` reply. An error rather than an
-/// empty list when they cannot be read: the list is written back whole.
-fn residents_in(settings: &serde_json::Value) -> Result<Vec<ResidentConfig>, String> {
-    match &settings["automations"]["residents"] {
-        serde_json::Value::Null => Ok(Vec::new()),
-        list => serde_json::from_value(list.clone())
-            .map_err(|e| format!("Could not read this machine's residents: {e}")),
-    }
-}
-
-fn read_residents(client: &RemoteActionClient) -> Result<Vec<ResidentConfig>, String> {
-    let settings = client
-        .post_action(ActionRequest::GetSettings)?
-        .ok_or("The machine sent no settings.")?;
-    residents_in(&settings)
-}
-
-fn write_residents(client: &RemoteActionClient, list: &[ResidentConfig]) -> Result<(), String> {
-    client.post_action(ActionRequest::SetSettings {
-        patch: serde_json::json!({ "automations": { "residents": list } }),
-    })?;
-    Ok(())
-}
-
 /// The projects whose name or path has `query` in it, nothing once it names
 /// one exactly.
 fn suggestions<'a>(projects: &'a [ProjectChoice], query: &str) -> Vec<&'a ProjectChoice> {
@@ -110,7 +87,7 @@ fn project_known(projects: &[ProjectChoice], value: &str) -> bool {
 
 /// What the project field is filled with for `choice`: its name, or its path
 /// when another project has the same name.
-fn project_value(projects: &[ProjectChoice], choice: &ProjectChoice) -> String {
+pub(super) fn project_value(projects: &[ProjectChoice], choice: &ProjectChoice) -> String {
     let same = projects.iter().filter(|p| p.name == choice.name).count();
     if same > 1 {
         choice.path.clone()
@@ -129,20 +106,15 @@ pub struct ResidentDialog {
     client: RemoteActionClient,
     mode: ResidentDialogMode,
     projects: Vec<ProjectChoice>,
-    name: Entity<SimpleInputState>,
-    role: Entity<SimpleInputState>,
-    prompt: BriefInput,
+    identity: Entity<ResidentIdentity>,
     project: Entity<SimpleInputState>,
     model: Entity<SimpleInputState>,
     agent_command: Entity<SimpleInputState>,
-    /// `None`: one picked by its id.
-    color: Option<String>,
     /// The project it was configured with, kept valid while untouched: it may
     /// be an id, which the field does not offer.
     configured_project: String,
     /// The resident being edited is read before its form shows.
     loading: bool,
-    focused_once: bool,
     busy: bool,
     error: Option<String>,
 }
@@ -158,43 +130,41 @@ impl ResidentDialog {
     ) -> Self {
         let input = |placeholder: &str, cx: &mut Context<Self>| {
             let input = cx.new(|cx| SimpleInputState::new(cx).placeholder(placeholder));
-            // The face and the project suggestions follow what is typed.
+            // The project suggestions follow what is typed.
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             input
         };
+        let id = match &mode {
+            ResidentDialogMode::Edit { id } => Some(id.clone()),
+            _ => None,
+        };
+        let identity = cx.new(|cx| ResidentIdentity::new(id, cx));
+        cx.subscribe(&identity, |this, _, event, cx| match event {
+            ResidentIdentityEvent::Submit => this.submit(cx),
+        })
+        .detach();
         let mut dialog = Self {
             focus_handle: cx.focus_handle(),
             client,
             projects,
-            name: input("Jeff", cx),
-            role: input("Butler", cx),
-            prompt: BriefInput::new(
-                "Keep my worktrees tidy, close what is merged, tell me what is stale.",
-            ),
+            identity,
             project: input("The first project on this machine", cx),
             model: input("The agent's default", cx),
             agent_command: input("The default agent", cx),
-            color: None,
             configured_project: String::new(),
             loading: matches!(mode, ResidentDialogMode::Edit { .. }),
             mode,
-            focused_once: false,
             busy: false,
             error: None,
         };
         match dialog.mode.clone() {
             ResidentDialogMode::Edit { id } => dialog.load(id, cx),
             ResidentDialogMode::Adopt { name, .. } => {
-                dialog.name.update(cx, |i, cx| i.set_value(name, cx));
+                dialog.identity.update(cx, |i, cx| i.set_name(name, cx));
             }
             _ => {}
         }
         dialog
-    }
-
-    /// Whether this edits the orchestrator, which is only named here.
-    fn is_orchestrator(&self) -> bool {
-        matches!(&self.mode, ResidentDialogMode::Edit { id } if id == ORCHESTRATOR_ID)
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -226,9 +196,8 @@ impl ResidentDialog {
     }
 
     fn fill(&mut self, r: ResidentConfig, cx: &mut Context<Self>) {
+        self.identity.update(cx, |i, cx| i.fill(&r, cx));
         for (input, value) in [
-            (&self.name, r.name),
-            (&self.role, r.role),
             (&self.project, r.project.clone()),
             (&self.model, r.model.unwrap_or_default()),
             (&self.agent_command, r.agent_command.unwrap_or_default()),
@@ -236,10 +205,6 @@ impl ResidentDialog {
             input.update(cx, |i, cx| i.set_value(value, cx));
         }
         self.configured_project = r.project;
-        self.color = r.color;
-        // Not shown while loading, so its editor is not built yet and opens
-        // with this.
-        self.prompt = BriefInput::new("What it looks after").with_value(r.prompt);
     }
 
     /// What the form holds. Its id is left for `save_resident`.
@@ -252,19 +217,11 @@ impl ResidentDialog {
         {
             return Err(format!("There is no project `{project}` on this machine."));
         }
-        let name = text(&self.name);
-        if name.is_empty() && !self.is_orchestrator() {
-            return Err("A resident needs a name.".into());
-        }
         Ok(ResidentConfig {
-            id: String::new(),
-            name,
-            role: text(&self.role),
-            color: self.color.clone(),
-            prompt: self.prompt.value(cx).trim().to_string(),
             project,
             model: opt(text(&self.model)),
             agent_command: opt(text(&self.agent_command)),
+            ..self.identity.read(cx).resident(cx)?
         })
     }
 
@@ -280,18 +237,14 @@ impl ResidentDialog {
                 for project_id in sessions {
                     client.post_action(ActionRequest::AgentClose { project_id })?;
                 }
-                let mut list = read_residents(&client)?;
-                list.retain(|r| r.id != id);
-                write_residents(&client, &list)
+                forget_resident(&client, &id)
             }),
             ResidentDialogMode::Release { id, sessions, .. } => Box::new(move |client| {
                 // As above: back in the lists before its face goes.
                 for project_id in sessions {
                     client.post_action(ActionRequest::ResidentRelease { project_id })?;
                 }
-                let mut list = read_residents(&client)?;
-                list.retain(|r| r.id != id);
-                write_residents(&client, &list)
+                forget_resident(&client, &id)
             }),
             mode => {
                 let resident = match self.resident(cx) {
@@ -325,9 +278,7 @@ impl ResidentDialog {
                         name,
                     });
                     if let Err(e) = adopted {
-                        let mut list = read_residents(&client)?;
-                        list.retain(|r| r.id != id);
-                        write_residents(&client, &list)?;
+                        forget_resident(&client, &id)?;
                         return Err(e);
                     }
                     Ok(())
@@ -354,91 +305,21 @@ impl ResidentDialog {
         .detach();
     }
 
-    /// A labelled text field. Enter saves from any of them.
+    /// A text field Enter saves from.
     fn field(
         &self,
         label: &'static str,
         input: &Entity<SimpleInputState>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let t = theme(cx);
-        v_flex()
-            .gap(px(4.0))
-            .child(self.label(label, cx))
-            .child(
-                okena_ui::input::input_container(&t, None)
-                    .w_full()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                        if event.keystroke.key == "enter" {
-                            cx.stop_propagation();
-                            this.submit(cx);
-                        }
-                    }))
-                    .child(SimpleInput::new(input).text_size(ui_text(13.0, cx))),
-            )
-    }
-
-    fn label(&self, label: &'static str, cx: &App) -> Div {
-        div()
-            .text_size(ui_text_ms(cx))
-            .text_color(rgb(theme(cx).text_secondary))
-            .child(label)
-    }
-
-    /// The face as it will look, and the colours it can have.
-    fn render_colors(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let id = match &self.mode {
-            ResidentDialogMode::Edit { id } => id.clone(),
-            // The id it would get, so the preview is the colour it would get.
-            _ => okena_automations::residents::new_id(self.name.read(cx).value(), &[]),
-        };
-        let shown = resident_color(&id, self.color.as_deref());
-        let swatches = PALETTE
-            .into_iter()
-            .chain([ORCHESTRATOR_COLOR])
-            .map(|color| {
-                let selected = shown == color;
-                div()
-                    .id(SharedString::from(format!("resident-color-{color}")))
-                    .cursor_pointer()
-                    .size(px(22.0))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(if selected {
-                        rgb(t.text_primary)
-                    } else {
-                        with_alpha(t.border, 0.0).into()
-                    })
-                    .p(px(2.0))
-                    .child(
-                        div()
-                            .size_full()
-                            .rounded_full()
-                            .bg(rgb(u32::from_str_radix(&color[1..], 16).unwrap_or(0))),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _window, cx| {
-                            this.color = Some(color.to_string());
-                            cx.notify();
-                        }),
-                    )
-            })
-            .collect::<Vec<_>>();
-        h_flex()
-            .gap(px(12.0))
-            .items_center()
-            .child(img(okena_views_sidebar::resident_face(&shown, Mood::Idle)).size(px(44.0)))
-            .child(
-                v_flex()
-                    .gap(px(4.0))
-                    .child(self.label("Colour", cx))
-                    .child(h_flex().gap(px(4.0)).children(swatches)),
-            )
-            .into_any_element()
+        labelled_field(label, input, cx).on_key_down(cx.listener(
+            |this, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "enter" {
+                    cx.stop_propagation();
+                    this.submit(cx);
+                }
+            },
+        ))
     }
 
     fn render_project(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -502,9 +383,6 @@ impl ResidentDialog {
             )
         });
         let start_hint = match self.mode {
-            ResidentDialogMode::Add => {
-                Some(hint("It is added asleep. Click its face to start it."))
-            }
             ResidentDialogMode::Adopt { .. } => Some(hint(
                 "The agent runs on and keeps its conversation. It is not told: the \
                  instructions, project, model and agent are for its next session, if this \
@@ -512,32 +390,13 @@ impl ResidentDialog {
             )),
             _ => None,
         };
-        let form = v_flex()
-            .gap(px(14.0))
-            .child(
-                h_flex()
-                    .gap(px(12.0))
-                    .items_start()
-                    .child(self.field("Name", &self.name, cx).flex_1().min_w_0())
-                    .child(
-                        self.field("Role (optional)", &self.role, cx)
-                            .flex_1()
-                            .min_w_0(),
-                    ),
-            )
-            .child(self.render_colors(cx));
-        if self.is_orchestrator() {
+        let form = v_flex().gap(px(14.0)).child(self.identity.clone());
+        if self.identity.read(cx).is_orchestrator() {
             return form.child(hint(
                 "How the orchestrator runs is set in Settings → Automations.",
             ));
         }
-        form.child(
-            v_flex()
-                .gap(px(4.0))
-                .child(self.label("Instructions (optional)", cx))
-                .child(self.prompt.render(120.0, cx)),
-        )
-        .child(self.render_project(cx))
+        form.child(self.render_project(cx))
         .child(
             h_flex()
                 .gap(px(12.0))
@@ -570,22 +429,12 @@ impl Render for ResidentDialog {
         let removing = matches!(self.mode, ResidentDialogMode::Remove { .. });
         let confirming = removing || matches!(self.mode, ResidentDialogMode::Release { .. });
         let form = !confirming && !self.loading;
-        if form {
-            self.prompt.ensure(window, cx);
-        }
-        if form && !self.focused_once {
-            self.focused_once = true;
-            self.name.update(cx, |i, cx| i.focus(window, cx));
-        } else if !self.focus_handle.contains_focused(window, cx) {
+        // The form's first frame puts the cursor in the name.
+        if !form && !self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.focus_handle, cx);
         }
 
         let (title, subtitle, confirm) = match &self.mode {
-            ResidentDialogMode::Add => (
-                "New resident".to_string(),
-                "A long-lived agent you know by name, above the sidebar's lists.",
-                "Add resident",
-            ),
             ResidentDialogMode::Edit { .. } => (
                 "Edit resident".to_string(),
                 "Its face changes at once.",
@@ -736,22 +585,13 @@ impl Render for ResidentDialog {
 #[allow(clippy::unwrap_used)]
 mod tests {
     // By name: `super::*` would bring gpui's `test` attribute with it.
-    use super::{ProjectChoice, project_value, residents_in, suggestions};
-    use serde_json::json;
+    use super::{ProjectChoice, project_value, suggestions};
 
     fn project(name: &str, path: &str) -> ProjectChoice {
         ProjectChoice {
             name: name.into(),
             path: path.into(),
         }
-    }
-
-    #[test]
-    fn residents_that_cannot_be_read_are_an_error_not_an_empty_list() {
-        assert!(residents_in(&json!({})).unwrap().is_empty());
-        let one = json!({ "automations": { "residents": [{ "id": "jeff", "name": "Jeff" }] } });
-        assert_eq!(residents_in(&one).unwrap()[0].id, "jeff");
-        assert!(residents_in(&json!({ "automations": { "residents": "jeff" } })).is_err());
     }
 
     #[test]
