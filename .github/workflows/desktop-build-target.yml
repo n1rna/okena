@@ -1,0 +1,293 @@
+name: Desktop build target
+
+# One platform of the desktop build: called per target by desktop-build.yml.
+#
+# `okena` and `okena-daemon` compile in parallel jobs. They need separate cargo
+# invocations anyway and share few build artifacts, so one job only added their
+# times up. `bundle` then signs and packages both. It waits for its own
+# platform's binaries only, never for a slower platform.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: Runner label
+        type: string
+        required: true
+      target:
+        description: Rust target triple
+        type: string
+        required: true
+      artifact:
+        description: Name of the packaged artifact
+        type: string
+        required: true
+      nightly_manifest:
+        description: Contents of the nightly.json release asset
+        type: string
+        default: ''
+
+# A called workflow does not inherit the caller's env.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  compile:
+    name: ${{ matrix.package }}
+    strategy:
+      matrix:
+        # Two invocations on purpose. Cargo unifies features across every package
+        # selected in ONE invocation, so `-p okena -p okena-daemon` together would
+        # turn on `okena-workspace/gpui` (which `okena` needs) for the daemon's
+        # copy too — linking gpui and its X11/Wayland/Vulkan chain into the very
+        # binary the GPUI-free gate exists to keep clean. The gate runs
+        # `cargo tree -p okena-daemon` alone, so it would not see it.
+        package: [okena, okena-daemon]
+    runs-on: ${{ inputs.os }}
+    env:
+      OKENA_NIGHTLY_MANIFEST: ${{ inputs.nightly_manifest }}
+    # The cap stops a hung runner from holding the job for GitHub's 6-hour
+    # default.
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Record source commit
+        shell: bash
+        run: echo "OKENA_BUILD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+          targets: ${{ inputs.target }}
+
+      # Only the app builds for Windows and macOS, the slowest ones: about 1 GB
+      # each, which fits GitHub's 10 GB limit next to the caches PRs restore. All
+      # eight builds would not. The daemon and Linux builds run cold in parallel
+      # and take about as long as a warm Windows app build.
+      #
+      # Saved from main only, which is where nightlies run: every later nightly
+      # and tag release can restore it. A cache saved from a tag is scoped to
+      # that tag, so no other run could, and it would evict main's caches.
+      # Nothing is saved until the repository variable RELEASE_RUST_CACHE is
+      # `true`.
+      - name: Setup Rust cache
+        if: matrix.package == 'okena' && runner.os != 'Linux'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ inputs.target }}-${{ inputs.os }}-${{ matrix.package }}
+          save-if: ${{ github.ref == 'refs/heads/main' && vars.RELEASE_RUST_CACHE == 'true' }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux' && matrix.package == 'okena'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libegl1-mesa-dev \
+            libssl-dev \
+            libfontconfig-dev \
+            pkg-config \
+            cmake
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      # Both binaries embed web/dist (RustEmbed in okena-remote-server).
+      - name: Build web client
+        run: cd web && bun install --frozen-lockfile && bun run build
+
+      - name: Build ${{ matrix.package }}
+        run: cargo build --release --target ${{ inputs.target }} -p ${{ matrix.package }}
+
+      # `bin-`, not `okena-`: desktop-build.yml packages every `okena-*` artifact.
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.package }}-${{ inputs.target }}
+          path: target/${{ inputs.target }}/release/${{ matrix.package }}${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 1
+
+  bundle:
+    name: bundle
+    needs: [compile]
+    runs-on: ${{ inputs.os }}
+    env:
+      OKENA_NIGHTLY_MANIFEST: ${{ inputs.nightly_manifest }}
+    # Notarization waits on Apple.
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bin-*-${{ inputs.target }}
+          merge-multiple: true
+          path: target/${{ inputs.target }}/release
+
+      # upload-artifact drops permission bits.
+      - name: Restore executable bits
+        if: runner.os != 'Windows'
+        run: chmod +x target/${{ inputs.target }}/release/okena target/${{ inputs.target }}/release/okena-daemon
+
+      - uses: actions/setup-python@v7
+        if: inputs.nightly_manifest != ''
+        with:
+          python-version: '3.12'
+
+      # On the arm64 runner the x86_64 binaries run under Rosetta 2.
+      - name: Verify nightly versions before packaging
+        if: inputs.nightly_manifest != ''
+        shell: python
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          manifest = json.loads(os.environ["OKENA_NIGHTLY_MANIFEST"])
+          short_sha = manifest["sha"][:7]
+          assert manifest["tag"] == f"nightly-{manifest['date'].replace('-', '')}-{short_sha}"
+          version = f"{manifest['base_version']} Nightly · {short_sha}"
+          for name in ("okena", "okena-daemon"):
+              path = pathlib.Path("target", os.environ["TARGET"], "release", name)
+              if os.name == "nt":
+                  path = path.with_suffix(".exe")
+              command = [path, "--version"]
+              try:
+                  actual = subprocess.check_output(command, encoding="utf-8", timeout=15)
+              except subprocess.TimeoutExpired:
+                  if os.environ["TARGET"] != "x86_64-apple-darwin":
+                      raise
+                  print(f"::warning::{name} --version timed out after 15s on macOS x64. Retrying once with a 60s timeout.", flush=True)
+                  actual = subprocess.check_output(command, encoding="utf-8", timeout=60)
+              assert actual.strip() == f"{name} {version}", repr(actual)
+
+      - name: Prepare artifact (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/icons
+          cp target/${{ inputs.target }}/release/okena dist/
+          chmod +x dist/okena
+          # Ship the GPUI-free daemon sibling so the app runs the real daemon
+          # binary instead of falling back to `okena --headless`.
+          cp target/${{ inputs.target }}/release/okena-daemon dist/
+          chmod +x dist/okena-daemon
+          # Bundle icons for Linux installation
+          cp assets/app-icon-16.png assets/app-icon-32.png assets/app-icon-48.png \
+             assets/app-icon-64.png assets/app-icon-128.png assets/app-icon-256.png \
+             assets/app-icon-512.png dist/icons/
+          cp okena.desktop dist/
+
+      # Developer ID signing and notarization. Without these secrets (a fork, a
+      # PR) the bundle falls back to ad-hoc signing with a warning. Secrets:
+      #   MACOS_CERTIFICATE_P12            base64 of the Developer ID Application .p12
+      #   MACOS_CERTIFICATE_PASSWORD       its export password
+      #   APP_STORE_CONNECT_API_KEY_P8     App Store Connect API key (.p8, raw PEM or base64;
+      #                                    shared with ios.yml; falls back to APPLE_API_KEY_P8)
+      #   APP_STORE_CONNECT_API_KEY_ID     (falls back to APPLE_API_KEY_ID)
+      #   APP_STORE_CONNECT_API_ISSUER_ID  (falls back to APPLE_API_ISSUER_ID)
+      # Optional repository variable:
+      #   MACOS_BUNDLE_ID                  CFBundleIdentifier override (default com.contember.okena)
+      - name: Import macOS signing credentials
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 || secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID || secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID || secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          if [[ -z "$MACOS_CERTIFICATE_P12" ]]; then
+            echo "::warning::MACOS_CERTIFICATE_P12 is not set: the macOS build is ad-hoc signed and Gatekeeper will block it."
+            exit 0
+          fi
+
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+
+          printf '%s' "$MACOS_CERTIFICATE_P12" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          # Keep the existing search list (unquoted on purpose: one path per word).
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | sed -nE 's/.*"(Developer ID Application: .*)"/\1/p' | head -n1)"
+          if [[ -z "$identity" ]]; then
+            security find-identity -v -p codesigning "$keychain"
+            echo "::error::No 'Developer ID Application' identity in MACOS_CERTIFICATE_P12"
+            exit 1
+          fi
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+          if [[ -n "$APPLE_API_KEY_P8" && -n "$APPLE_API_KEY_ID" && -n "$APPLE_API_ISSUER_ID" ]]; then
+            key_path="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
+            if [[ "$APPLE_API_KEY_P8" == *"-----BEGIN"* ]]; then
+              printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$key_path"
+            fi
+            {
+              echo "APPLE_API_KEY_PATH=$key_path"
+              echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
+              echo "APPLE_API_ISSUER_ID=$APPLE_API_ISSUER_ID"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::APP_STORE_CONNECT_API_KEY_P8 / _ID / _ISSUER_ID (or APPLE_API_KEY_*) not all set: the macOS build is signed but not notarized."
+          fi
+
+      - name: Create macOS app bundle
+        if: runner.os == 'macOS'
+        env:
+          MACOS_BUNDLE_ID: ${{ vars.MACOS_BUNDLE_ID }}
+        run: |
+          chmod +x scripts/bundle-macos.sh
+          ./scripts/bundle-macos.sh --target ${{ inputs.target }} --skip-build --dmg
+
+      - name: Remove macOS signing credentials
+        if: always() && runner.os == 'macOS'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP"/AuthKey_*.p8
+
+      - name: Prepare artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          mkdir dist
+          copy target\${{ inputs.target }}\release\okena.exe dist\
+          # Ship the GPUI-free daemon sibling (see Linux step).
+          copy target\${{ inputs.target }}\release\okena-daemon.exe dist\
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist/
+          retention-days: 7

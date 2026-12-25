@@ -34,10 +34,8 @@ jobs:
         with:
           toolchain: "1.98.1"
 
-      - name: Setup Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: daemon-release-linux-x64
+      # No Rust cache: one saved from a tag is scoped to that tag, so no later
+      # release can restore it, and it evicts main's caches.
 
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config cmake
