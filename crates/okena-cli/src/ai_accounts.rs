@@ -47,6 +47,10 @@ fn execute(cmd: AiCmd) -> Result<(), String> {
             everywhere,
         },
         AiCmd::Share => ClaudeAccountsCommand::ShareAll,
+        AiCmd::Rename { account, name } => ClaudeAccountsCommand::Rename {
+            account_id: account,
+            label: name,
+        },
         AiCmd::Rm {
             account,
             machine,

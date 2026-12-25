@@ -28,6 +28,8 @@ const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 
 pub(crate) type OpenAccount = Rc<dyn Fn(&AccountKey, &mut Window, &mut App)>;
+/// Move `claude` to an account; the flag means on every machine.
+pub(crate) type UseAccount = Rc<dyn Fn(&AccountKey, bool, &mut Window, &mut App)>;
 pub(crate) type GoBack = Rc<dyn Fn(&mut Window, &mut App)>;
 
 struct AccountShare<'a> {
@@ -228,12 +230,7 @@ pub(crate) fn render_trigger(
     Some(items)
 }
 
-pub(crate) fn render_body(
-    summary: &HostSummary,
-    open_account: OpenAccount,
-    t: &ThemeColors,
-    cx: &App,
-) -> Div {
+pub(crate) fn render_body(summary: &HostSummary, t: &ThemeColors, cx: &App) -> Div {
     let now_ms = jiff::Timestamp::now().as_millisecond();
     let today = &summary.pool.today;
     let pace = summary.pool.pace;
@@ -352,15 +349,91 @@ pub(crate) fn render_body(
                         nonstop.value,
                         severity_color(t, nonstop.severity),
                     ))
-                    .child(usage_divider(t))
-            })
-            .children(
-                summary
-                    .accounts
-                    .iter()
-                    .map(|share| render_share(share, summary.working, open_account.clone(), t, cx)),
-            ),
+            }),
     )
+}
+
+/// How a host is called in the popover.
+pub(crate) fn host_label(host: &okena_usage::HostUsage) -> String {
+    if host.connection_id != LOCAL_DAEMON_CONNECTION_ID {
+        host.host_name.clone()
+    } else if cfg!(target_os = "macos") {
+        "This Mac".into()
+    } else {
+        "This machine".into()
+    }
+}
+
+/// Every account of the host with its usage, and which one `claude` uses. A
+/// click on "Use" moves `claude` to another one; a click on the rest of a row
+/// opens it. `everywhere` is the account to offer for all machines.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_accounts(
+    summary: &HostSummary,
+    everywhere: Option<&ApiPoolAccount>,
+    switching: Option<&AccountKey>,
+    switched: Option<&Result<Vec<String>, String>>,
+    open_account: OpenAccount,
+    use_account: UseAccount,
+    t: &ThemeColors,
+    cx: &App,
+) -> Div {
+    let line = |text: String, color: u32| {
+        div()
+            .text_size(ui_text_xs(cx))
+            .text_color(rgb(color))
+            .child(text)
+    };
+    let (messages, color) = match switched {
+        None => (Vec::new(), t.text_muted),
+        Some(Ok(messages)) => (messages.clone(), t.text_secondary),
+        Some(Err(error)) => (vec![error.clone()], t.term_red),
+    };
+    let everywhere = everywhere.and_then(|account| {
+        let share = summary
+            .accounts
+            .iter()
+            .find(|s| s.key.account_id == account.id)?;
+        Some((share.key.clone(), account.label.clone()))
+    });
+    usage_body_container().child(
+        v_flex()
+            .gap(px(7.0))
+            .children(summary.accounts.iter().map(|share| {
+                render_share(
+                    share,
+                    summary.working,
+                    switching,
+                    open_account.clone(),
+                    use_account.clone(),
+                    t,
+                    cx,
+                )
+            }))
+            .children(messages.into_iter().map(|text| line(text, color)))
+            .when_some(everywhere, |el, (key, label)| {
+                el.child(
+                    div().flex().child(
+                        okena_ui::button::button(
+                            "claude-pool-use-everywhere",
+                            format!("Use \u{201c}{label}\u{201d} on Every Machine"),
+                            t,
+                        )
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .text_size(ui_text_xs(cx))
+                        .on_click(move |_, window, cx| use_account(&key, true, window, cx)),
+                    ),
+                )
+            }),
+    )
+}
+
+/// Whether `claude` can be moved to the account now: one without a login or
+/// at its limit would not serve. A paused one is turned on by it.
+fn can_use(account: &ApiPoolAccount) -> bool {
+    let blocked = account.blocked.as_deref();
+    !account.in_use && blocked.is_none_or(|reason| reason == "Disabled")
 }
 
 /// A label/value row whose explanation sits in a tooltip behind an (i).
@@ -420,7 +493,9 @@ fn info_kv_row(
 fn render_share(
     share: &AccountShare,
     working: WorkingDays,
+    switching: Option<&AccountKey>,
     open: OpenAccount,
+    use_account: UseAccount,
     t: &ThemeColors,
     cx: &App,
 ) -> AnyElement {
@@ -431,7 +506,35 @@ fn render_share(
             .child(text)
     };
     let key = share.key.clone();
+    let use_key = share.key.clone();
+    let no_usage = share.five_hour.is_none() && share.seven_day.is_none();
+    let action = if share.account.in_use {
+        div()
+            .text_size(ui_text_xs(cx))
+            .text_color(rgb(t.success))
+            .child("In use")
+            .into_any_element()
+    } else if switching == Some(&share.key) {
+        cell("Switching\u{2026}".into()).into_any_element()
+    } else if can_use(share.account) {
+        okena_ui::button::button(
+            SharedString::from(format!("{}-use", share.key.element_id())),
+            "Use",
+            t,
+        )
+        .px(px(8.0))
+        .py(px(2.0))
+        .text_size(ui_text_xs(cx))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            use_account(&use_key, false, window, cx);
+        })
+        .into_any_element()
+    } else {
+        div().into_any_element()
+    };
     h_flex()
+        .gap(px(10.0))
         .id(SharedString::from(format!(
             "{}-share",
             share.key.element_id()
@@ -450,7 +553,7 @@ fn render_share(
                 .child(
                     h_flex()
                         .gap(px(6.0))
-                        .items_baseline()
+                        .items_center()
                         .child(
                             div()
                                 .text_size(ui_text_ms(cx))
@@ -470,9 +573,15 @@ fn render_share(
                                 div()
                                     .text_size(ui_text_xs(cx))
                                     .text_color(rgb(t.warning))
-                                    .child(blocked),
+                                    // As Settings calls it.
+                                    .child(match blocked.as_str() {
+                                        "Disabled" => "Paused".to_owned(),
+                                        _ => blocked,
+                                    }),
                             )
-                        }),
+                        })
+                        .child(div().flex_1())
+                        .child(action),
                 )
                 .children(crate::pool_usage::window_bars(
                     share.five_hour,
@@ -482,18 +591,21 @@ fn render_share(
                     t,
                     cx,
                 ))
-                .child(
-                    h_flex()
-                        .gap(px(10.0))
-                        .child(cell(format!(
-                            "today +{:.0}%",
-                            share.account.used_today_percent
-                        )))
-                        .when_some(
-                            share.seven_day.and_then(|window| window.reset_at),
-                            |row, at| row.child(cell(format!("resets {}", moment(at)))),
-                        ),
-                ),
+                .when(no_usage, |el| el.child(cell("Usage not known yet".into())))
+                .when(!no_usage, |el| {
+                    el.child(
+                        h_flex()
+                            .gap(px(10.0))
+                            .child(cell(format!(
+                                "today +{:.0}%",
+                                share.account.used_today_percent
+                            )))
+                            .when_some(
+                                share.seven_day.and_then(|window| window.reset_at),
+                                |row, at| row.child(cell(format!("resets {}", moment(at)))),
+                            ),
+                    )
+                }),
         )
         .child(
             div()
@@ -582,6 +694,7 @@ mod tests {
                 tier: Some("Max 5x".into()),
                 blocked: None,
                 blocked_until: None,
+                in_use: false,
                 used_today_percent: 3.0,
                 windows: vec![
                     window("seven_day", ApiUsageWindowKind::Weekly, 2000.0),

@@ -200,6 +200,9 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         }
         // Reads the map of every repository okena has open.
         ActionRequest::ProjectLinks => ActionClientKind::Search,
+        // Asks the Claude accounts of the connected machines, 25 s for one
+        // that is down.
+        ActionRequest::ClaudeAccounts { .. } => ActionClientKind::Search,
         // A listing runs `git status` in every origin's checkout, a tree reads
         // the head of every entry and a search reads every file of every
         // origin: more than the fast bucket allows on a large one.

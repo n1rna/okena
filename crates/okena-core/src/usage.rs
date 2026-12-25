@@ -410,6 +410,10 @@ pub struct ApiPoolAccount {
     /// the end of the 429 cooldown. `None` when unknown or not timed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_until: Option<f64>,
+    /// The one new requests go to: what a client shows when it has room for one
+    /// account. At most one per pool; none from an older daemon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_use: bool,
     /// Weekly percent of this account used since the daemon's local midnight.
     pub used_today_percent: f64,
     /// The `five_hour` and `seven_day` windows, shaped like provider windows

@@ -10,10 +10,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::future::join_all;
-use okena_core::ai_proxy::{AiAccountRule, AiProxyCommand, AiProxyStatus, Secret};
+use okena_core::ai_proxy::{
+    AiAccount, AiAccountRule, AiProxyCommand, AiProxyState, AiProxyStatus, AiRoutingPolicy, Secret,
+};
 use okena_core::api::{ActionRequest, CommandResult};
 use okena_core::claude_accounts::{
-    ClaudeAccountsCommand, ClaudeAccountsPeer, ClaudeAccountsState, ClaudeSignIn, stopped_at_limit,
+    ClaudeAccountAccess, ClaudeAccountsCommand, ClaudeAccountsPeer, ClaudeAccountsState,
+    ClaudeSignIn, stopped_at_limit,
 };
 use okena_core::keys::SpecialKey;
 use okena_remote_server::bridge::{BridgeMessage, BridgeSender, RemoteCommand};
@@ -81,6 +84,10 @@ async fn proxy(ctx: &Context, command: AiProxyCommand) -> Result<AiProxyStatus, 
     if changes {
         ctx.ai_proxy_poll.refresh();
     }
+    answered(state)
+}
+
+fn answered(state: AiProxyState) -> Result<AiProxyStatus, String> {
     match (state.failure, state.status) {
         (Some(failure), _) => Err(failure),
         (None, Some(status)) => Ok(status),
@@ -88,10 +95,37 @@ async fn proxy(ctx: &Context, command: AiProxyCommand) -> Result<AiProxyStatus, 
     }
 }
 
+/// [`proxy`], on a connected machine when there is a `conn`. Any okena with an
+/// AI proxy understands it, also one older than this module.
+async fn proxy_at(
+    ctx: &Context,
+    conn: Option<&RemoteConnectionConfig>,
+    command: AiProxyCommand,
+) -> Result<AiProxyStatus, String> {
+    let Some(conn) = conn else {
+        return proxy(ctx, command).await;
+    };
+    answered(post(conn, ActionRequest::AiProxy { request: command }).await?)
+}
+
 pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsState, String> {
     let ctx = CONTEXT.get().ok_or("the daemon is still starting")?;
     let mut messages = Vec::new();
-    let mut with_peers = false;
+    // The machines to list in the reply: those the command was about.
+    let mut listed = Vec::new();
+    let command = match command {
+        // The same as `Use`, which also tells stopped agents to continue.
+        ClaudeAccountsCommand::SetAccess {
+            account_id: Some(account_id),
+            access: ClaudeAccountAccess::First,
+            machine,
+        } => ClaudeAccountsCommand::Use {
+            account_id,
+            machine,
+            everywhere: false,
+        },
+        command => command,
+    };
     // On another machine: that one's daemon does it.
     if let Some((machine, there)) = for_machine(&command) {
         let conn = find_peer(&machine).await?;
@@ -99,20 +133,25 @@ pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsStat
             .await
             .map_err(|e| format!("{}: {e}", conn.name))?;
         messages.extend(reply.messages.iter().map(|m| format!("{}: {m}", conn.name)));
-        return state(ctx, true, messages).await;
+        return state(ctx, vec![conn], messages).await;
     }
     match command {
-        ClaudeAccountsCommand::Status { peers } => with_peers = peers,
+        ClaudeAccountsCommand::Status { peers: true } => listed = peers().await,
+        ClaudeAccountsCommand::Status { peers: false } => {}
         ClaudeAccountsCommand::SignIn { label, account_id } => {
-            let status = proxy(ctx, AiProxyCommand::Status).await?;
             let label = match &account_id {
-                Some(id) => status
-                    .accounts
-                    .iter()
-                    .find(|a| a.id == *id && a.token_ends_ms.is_some())
-                    .map(|a| a.label.clone())
-                    .ok_or("that account cannot get a new token")?,
-                None => free_label(&status, &label.unwrap_or_default())?,
+                Some(id) => {
+                    let (pools, _) = pools(ctx, peers().await).await?;
+                    let account = find_in(&pools, id)?;
+                    if account.token_ends_ms.is_none() {
+                        return Err("that account cannot get a new token".into());
+                    }
+                    account.label.clone()
+                }
+                None => {
+                    let status = proxy(ctx, AiProxyCommand::Status).await?;
+                    free_label(&status, &label.unwrap_or_default())?
+                }
             };
             start_sign_in(ctx, account_id, label);
         }
@@ -129,7 +168,9 @@ pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsStat
             share,
         } => {
             messages = save_token(ctx, id, label, token, made_ms, share).await?;
-            with_peers = share;
+            if share {
+                listed = peers().await;
+            }
         }
         ClaudeAccountsCommand::ShareAll => {
             let tokens = crate::ai_proxy::long_lived_tokens().await?;
@@ -144,29 +185,72 @@ pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsStat
                 };
                 messages.extend(tell_peers(&peers, &add).await);
             }
-            with_peers = true;
+            listed = peers;
+        }
+        ClaudeAccountsCommand::Share {
+            account_id,
+            machine,
+        } => {
+            let conn = find_peer(&machine).await?;
+            let token = crate::ai_proxy::long_lived_tokens()
+                .await?
+                .into_iter()
+                .find(|t| t.id == account_id)
+                .ok_or("only accounts added with Add Account can be copied")?;
+            let add = ClaudeAccountsCommand::AddToken {
+                id: Some(token.id),
+                label: token.label,
+                token: token.token,
+                made_ms: Some(token.made_ms),
+                share: false,
+            };
+            listed = vec![conn];
+            messages.extend(tell_peers(&listed, &add).await);
+        }
+        ClaudeAccountsCommand::SetAccess {
+            account_id,
+            access,
+            machine,
+        } => {
+            let conn = match &machine {
+                Some(machine) => Some(find_peer(machine).await?),
+                None => None,
+            };
+            let at = |e: String| match &conn {
+                Some(conn) => format!("{}: {e}", conn.name),
+                None => e,
+            };
+            let status = proxy_at(ctx, conn.as_ref(), AiProxyCommand::Status)
+                .await
+                .map_err(at)?;
+            for change in access_changes(&status, account_id.as_deref(), access)? {
+                proxy_at(ctx, conn.as_ref(), change).await.map_err(at)?;
+            }
+            if conn.is_none() && access == ClaudeAccountAccess::Allow {
+                messages.extend(continue_stopped(ctx).await);
+            }
+            listed = conn.into_iter().collect();
+        }
+        ClaudeAccountsCommand::Rename { account_id, label } => {
+            listed = peers().await;
+            messages = rename(ctx, listed.clone(), &account_id, &label).await?;
         }
         ClaudeAccountsCommand::Remove {
             account_id,
             everywhere,
             ..
         } => {
-            let status = proxy(ctx, AiProxyCommand::Status).await?;
-            let id = resolve(&status, &account_id)?;
-            let remove = AiProxyCommand::RemoveAccount {
-                account_id: id.clone(),
-            };
-            proxy(ctx, remove).await?;
-            messages.push("Removed.".into());
-            with_peers = everywhere;
             if everywhere {
-                let remove = ClaudeAccountsCommand::Remove {
-                    account_id: id,
-                    machine: None,
-                    everywhere: false,
-                };
-                messages.extend(tell_peers(&peers().await, &remove).await);
+                listed = peers().await;
             }
+            let (pools, unreachable) = pools(ctx, listed.clone()).await?;
+            let account = find_in(&pools, &account_id)?;
+            let remove = AiProxyCommand::RemoveAccount {
+                account_id: account.id.clone(),
+            };
+            messages.push(format!("Removed “{}”.", account.label));
+            messages.extend(tell_holders(ctx, &pools, &account.id, &remove).await);
+            messages.extend(unreachable);
         }
         ClaudeAccountsCommand::Use {
             account_id,
@@ -181,19 +265,19 @@ pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsStat
             let status = proxy(ctx, use_it).await?;
             let name = status.accounts.iter().find(|a| a.id == id);
             let name = name.map_or(account_id.as_str(), |a| a.label.as_str());
-            messages.push(format!("Now using `{name}`."));
+            messages.push(format!("Now using “{name}”."));
             if !ctx.settings.lock().ai_proxy_enabled {
                 messages.push("The AI proxy is off here, so terminals do not use it yet.".into());
             }
             messages.extend(continue_stopped(ctx).await);
-            with_peers = everywhere;
             if everywhere {
+                listed = peers().await;
                 let use_it = ClaudeAccountsCommand::Use {
                     account_id: id,
                     machine: None,
                     everywhere: false,
                 };
-                messages.extend(tell_peers(&peers().await, &use_it).await);
+                messages.extend(tell_peers(&listed, &use_it).await);
             }
         }
         ClaudeAccountsCommand::Route { enabled, .. } => {
@@ -211,7 +295,57 @@ pub async fn handle(command: ClaudeAccountsCommand) -> Result<ClaudeAccountsStat
             });
         }
     }
-    state(ctx, with_peers, messages).await
+    state(ctx, listed, messages).await
+}
+
+/// What to tell a proxy so that `account_id`, or with `None` every account
+/// added later, gets `access`.
+fn access_changes(
+    status: &AiProxyStatus,
+    account_id: Option<&str>,
+    access: ClaudeAccountAccess,
+) -> Result<Vec<AiProxyCommand>, String> {
+    let rule = match access {
+        ClaudeAccountAccess::First => AiAccountRule::Prefer,
+        ClaudeAccountAccess::Allow => AiAccountRule::Allow,
+        ClaudeAccountAccess::Never => AiAccountRule::Forbid,
+        ClaudeAccountAccess::Paused => {
+            let account = find(&status.accounts, account_id.unwrap_or_default())?;
+            return Ok(vec![AiProxyCommand::SetAccountEnabled {
+                account_id: account.id.clone(),
+                enabled: false,
+            }]);
+        }
+    };
+    let before = &status.routing.default;
+    let mut policy = before.clone();
+    let mut changes = Vec::new();
+    match account_id {
+        Some(id) => {
+            let account = find(&status.accounts, id)?;
+            policy.accounts.insert(account.id.clone(), rule);
+            if !account.enabled {
+                changes.push(AiProxyCommand::SetAccountEnabled {
+                    account_id: account.id.clone(),
+                    enabled: true,
+                });
+            }
+        }
+        None => {
+            // The accounts there keep the rule they had.
+            policy = AiRoutingPolicy {
+                others: rule,
+                accounts: status
+                    .accounts
+                    .iter()
+                    .map(|a| (a.id.clone(), before.rule(&a.id)))
+                    .collect(),
+            };
+        }
+    }
+    // The rule first: an account paused until now is not used in between.
+    changes.insert(0, AiProxyCommand::SetDefaultPolicy { policy });
+    Ok(changes)
 }
 
 /// The machine a command names, and the command as that machine gets it.
@@ -228,16 +362,10 @@ fn for_machine(command: &ClaudeAccountsCommand) -> Option<(String, ClaudeAccount
 
 async fn state(
     ctx: &Context,
-    with_peers: bool,
+    listed: Vec<RemoteConnectionConfig>,
     messages: Vec<String>,
 ) -> Result<ClaudeAccountsState, String> {
-    let read_peers = async {
-        if with_peers {
-            join_all(peers().await.into_iter().map(peer_accounts)).await
-        } else {
-            Vec::new()
-        }
-    };
+    let read_peers = join_all(listed.into_iter().map(peer_accounts));
     let (status, peers) = tokio::join!(proxy(ctx, AiProxyCommand::Status), read_peers);
     let status = status?;
     Ok(ClaudeAccountsState {
@@ -283,7 +411,7 @@ async fn save_token(
         made_ms,
     };
     proxy(ctx, add).await?;
-    let mut messages = vec![format!("Saved `{}`.", label.trim())];
+    let mut messages = vec![format!("Saved “{}”.", label.trim())];
     messages.extend(continue_stopped(ctx).await);
     if share {
         let add = ClaudeAccountsCommand::AddToken {
@@ -310,7 +438,7 @@ fn free_label(status: &AiProxyStatus, label: &str) -> Result<String, String> {
     let label = label.trim();
     if !label.is_empty() {
         return if taken(label) {
-            Err(format!("there is already an account named `{label}`"))
+            Err(format!("there is already an account named “{label}”"))
         } else {
             Ok(label.to_string())
         };
@@ -324,14 +452,16 @@ fn free_label(status: &AiProxyStatus, label: &str) -> Result<String, String> {
 
 /// The id of the account `spec` names by id or label.
 fn resolve(status: &AiProxyStatus, spec: &str) -> Result<String, String> {
+    find(&status.accounts, spec).map(|a| a.id.clone())
+}
+
+fn find<'a>(accounts: &'a [AiAccount], spec: &str) -> Result<&'a AiAccount, String> {
     let spec = spec.trim();
-    let accounts = &status.accounts;
     accounts
         .iter()
         .find(|a| a.id == spec)
         .or_else(|| accounts.iter().find(|a| a.label.eq_ignore_ascii_case(spec)))
-        .map(|a| a.id.clone())
-        .ok_or_else(|| format!("no Claude account `{spec}`"))
+        .ok_or_else(|| format!("no Claude account “{spec}”"))
 }
 
 /// Let `claude` make a token for the account the person signs in to, and save
@@ -388,15 +518,204 @@ async fn save_signed_in(
     label: String,
     token: Secret,
 ) -> Result<Vec<String>, String> {
-    let label = if account_id.is_some() {
-        label
-    } else {
+    let Some(id) = account_id else {
         // The name can be taken since the sign-in began; that must not cost
         // the person the sign-in.
         let status = proxy(ctx, AiProxyCommand::Status).await?;
-        free_label(&status, &label).or_else(|_| free_label(&status, ""))?
+        let label = free_label(&status, &label).or_else(|_| free_label(&status, ""))?;
+        return save_token(ctx, None, label, token, None, true).await;
     };
-    save_token(ctx, account_id, label, token, None, true).await
+    // Only where the account is: it may have been removed elsewhere on purpose.
+    let (pools, mut messages) = pools(ctx, peers().await).await?;
+    let holders = holders(&pools, &id);
+    // It may have another name by now, or be gone.
+    let label = find_in(&pools, &id).map_or(label, |account| account.label.clone());
+    let made_ms = None;
+    if holders.is_empty() || holders.iter().any(|pool| pool.conn.is_none()) {
+        let saved = save_token(
+            ctx,
+            Some(id.clone()),
+            label.clone(),
+            token.clone(),
+            made_ms,
+            false,
+        );
+        messages.splice(0..0, saved.await?);
+    }
+    let there: Vec<_> = holders
+        .iter()
+        .filter_map(|pool| pool.conn.clone())
+        .collect();
+    let add = ClaudeAccountsCommand::AddToken {
+        id: Some(id),
+        label,
+        token,
+        made_ms,
+        share: false,
+    };
+    messages.extend(tell_peers(&there, &add).await);
+    Ok(messages)
+}
+
+/// The accounts of one machine's proxy.
+struct Pool {
+    /// `None` for this machine.
+    conn: Option<RemoteConnectionConfig>,
+    status: AiProxyStatus,
+}
+
+/// This machine's pool and those of `conns`, and a line for each of these that
+/// could not be read.
+async fn pools(
+    ctx: &Context,
+    conns: Vec<RemoteConnectionConfig>,
+) -> Result<(Vec<Pool>, Vec<String>), String> {
+    let read = join_all(
+        conns
+            .iter()
+            .map(|conn| proxy_at(ctx, Some(conn), AiProxyCommand::Status)),
+    );
+    let (here, there) = tokio::join!(proxy(ctx, AiProxyCommand::Status), read);
+    let mut pools = vec![Pool {
+        conn: None,
+        status: here?,
+    }];
+    let mut unreachable = Vec::new();
+    for (conn, status) in conns.into_iter().zip(there) {
+        match status {
+            Ok(status) => pools.push(Pool {
+                conn: Some(conn),
+                status,
+            }),
+            Err(e) => unreachable.push(format!("{}: {e}", conn.name)),
+        }
+    }
+    Ok((pools, unreachable))
+}
+
+/// The account `spec` names, on the first machine that has it.
+fn find_in<'a>(pools: &'a [Pool], spec: &str) -> Result<&'a AiAccount, String> {
+    pools
+        .iter()
+        .find_map(|pool| find(&pool.status.accounts, spec).ok())
+        .ok_or_else(|| format!("no Claude account “{}”", spec.trim()))
+}
+
+fn holders<'a>(pools: &'a [Pool], id: &str) -> Vec<&'a Pool> {
+    pools
+        .iter()
+        .filter(|pool| pool.status.accounts.iter().any(|a| a.id == id))
+        .collect()
+}
+
+/// Send `command` to every proxy that has the account; a line for each failure.
+async fn tell_holders(
+    ctx: &Context,
+    pools: &[Pool],
+    id: &str,
+    command: &AiProxyCommand,
+) -> Vec<String> {
+    let holders = holders(pools, id);
+    let told = holders
+        .iter()
+        .map(|pool| proxy_at(ctx, pool.conn.as_ref(), command.clone()));
+    let told = join_all(told).await;
+    let failed = holders.iter().zip(told);
+    failed
+        .filter_map(|(pool, reply)| Some(at(pool, &reply.err()?)))
+        .collect()
+}
+
+fn at(pool: &Pool, error: &str) -> String {
+    match &pool.conn {
+        Some(conn) => format!("{}: {error}", conn.name),
+        None => error.to_owned(),
+    }
+}
+
+async fn rename(
+    ctx: &Context,
+    conns: Vec<RemoteConnectionConfig>,
+    spec: &str,
+    label: &str,
+) -> Result<Vec<String>, String> {
+    let label = label.trim();
+    let (pools, unreachable) = pools(ctx, conns).await?;
+    let id = find_in(&pools, spec)?.id.clone();
+    let holders = holders(&pools, &id);
+    check_new_label(&holders, &id, label)?;
+    let command = AiProxyCommand::RenameAccount {
+        account_id: id.clone(),
+        label: label.to_owned(),
+    };
+    let mut messages = vec![format!("Renamed to “{label}”.")];
+    for pool in holders {
+        let conn = pool.conn.as_ref();
+        let renamed = match proxy_at(ctx, conn, command.clone()).await {
+            // An okena 0.30 cannot rename, but takes the name along with a token.
+            Err(e) if is_too_old(&e) => rename_with_token(ctx, conn, &id, label).await,
+            reply => reply.map(|_| ()),
+        };
+        if let Err(e) = renamed {
+            messages.push(at(pool, &e));
+        }
+    }
+    messages.extend(unreachable);
+    Ok(messages)
+}
+
+/// Before any machine is told, so the account has one name everywhere.
+fn check_new_label(holders: &[&Pool], id: &str, label: &str) -> Result<(), String> {
+    if label.is_empty() {
+        return Err("give the account a name".into());
+    }
+    let mut accounts = holders.iter().flat_map(|pool| &pool.status.accounts);
+    if accounts.any(|a| a.id != id && a.label.eq_ignore_ascii_case(label)) {
+        return Err(format!("there is already an account named “{label}”"));
+    }
+    Ok(())
+}
+
+async fn rename_with_token(
+    ctx: &Context,
+    conn: Option<&RemoteConnectionConfig>,
+    id: &str,
+    label: &str,
+) -> Result<(), String> {
+    let token = crate::ai_proxy::long_lived_tokens()
+        .await?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or(TOO_OLD)?;
+    let (id, label) = (Some(token.id), label.to_owned());
+    match conn {
+        Some(conn) => {
+            let add = ClaudeAccountsCommand::AddToken {
+                id,
+                label,
+                token: token.token,
+                made_ms: Some(token.made_ms),
+                share: false,
+            };
+            ask(conn, add).await.map(|_| ())
+        }
+        None => {
+            let add = AiProxyCommand::AddToken {
+                id,
+                label,
+                token: token.token,
+                made_ms: Some(token.made_ms),
+            };
+            proxy(ctx, add).await.map(|_| ())
+        }
+    }
+}
+
+/// What [`post`] says when the other okena does not know the command.
+const TOO_OLD: &str = "its okena is too old for this; update it";
+
+fn is_too_old(error: &str) -> bool {
+    error == TOO_OLD || error.contains("unknown variant")
 }
 
 /// Tell the agents that stopped at the usage limit to continue, if an account
@@ -515,7 +834,17 @@ async fn find_peer(machine: &str) -> Result<RemoteConnectionConfig, String> {
 }
 
 async fn peer_accounts(conn: RemoteConnectionConfig) -> ClaudeAccountsPeer {
-    let reply = ask(&conn, ClaudeAccountsCommand::Status { peers: false }).await;
+    // Its proxy knows the policy; `Status` of an okena 0.30 does not tell it.
+    let (reply, proxy) = tokio::join!(
+        ask(&conn, ClaudeAccountsCommand::Status { peers: false }),
+        post::<AiProxyState>(
+            &conn,
+            ActionRequest::AiProxy {
+                request: AiProxyCommand::Status,
+            },
+        ),
+    );
+    let policy = proxy.and_then(answered).map(|s| s.routing.default);
     let (state, error) = match reply {
         Ok(state) => (state, None),
         Err(e) => (ClaudeAccountsState::default(), Some(e)),
@@ -526,7 +855,8 @@ async fn peer_accounts(conn: RemoteConnectionConfig) -> ClaudeAccountsPeer {
         accounts: state.accounts,
         preferred: state.preferred,
         routed: state.routed,
-        error,
+        error: error.or_else(|| policy.as_ref().err().cloned()),
+        policy: policy.unwrap_or_default(),
     }
 }
 
@@ -554,24 +884,33 @@ async fn ask(
     conn: &RemoteConnectionConfig,
     command: ClaudeAccountsCommand,
 ) -> Result<ClaudeAccountsState, String> {
-    let conn = conn.clone();
-    blocking(move || {
-        if matches!(command, ClaudeAccountsCommand::AddToken { .. }) && !private_route(&conn) {
-            return Err(
+    if matches!(command, ClaudeAccountsCommand::AddToken { .. }) {
+        let route = conn.clone();
+        blocking(move || {
+            private_route(&route).then_some(()).ok_or_else(|| {
                 "not sent: the connection is not encrypted. Turn on TLS for it, or reach the \
                  machine over SSH or Tailscale."
-                    .into(),
-            );
-        }
+                    .into()
+            })
+        })
+        .await?;
+    }
+    post(conn, ActionRequest::ClaudeAccounts { request: command }).await
+}
+
+/// One action to a connected machine's daemon.
+async fn post<T: serde::de::DeserializeOwned + Send + 'static>(
+    conn: &RemoteConnectionConfig,
+    action: ActionRequest,
+) -> Result<T, String> {
+    let conn = conn.clone();
+    blocking(move || {
         let client = crate::handover::remote_client_from_config(conn)?;
         let reply = client
-            .post_action_with_timeout(
-                ActionRequest::ClaudeAccounts { request: command },
-                PEER_TIMEOUT,
-            )
+            .post_action_with_timeout(action, PEER_TIMEOUT)
             .map_err(|e| {
                 if e.contains("unknown variant") {
-                    "its okena is too old to share Claude accounts; update it".to_string()
+                    TOO_OLD.to_string()
                 } else {
                     e
                 }
@@ -640,6 +979,67 @@ mod tests {
         assert_eq!(free_label(&status, " Work ").unwrap(), "Work");
         assert!(free_label(&status, "account 2").is_err());
         assert_eq!(resolve(&status, "account 2").unwrap(), "id-Account 2");
+    }
+
+    #[test]
+    fn access_is_a_rule_of_the_default_policy_or_a_pause() {
+        use ClaudeAccountAccess::*;
+        let mut status = status(&["a", "b"]);
+        status.accounts[0].enabled = false;
+        let mut apply = |id: Option<&str>, access| {
+            for change in access_changes(&status, id, access).unwrap() {
+                match change {
+                    AiProxyCommand::SetDefaultPolicy { policy } => status.routing.default = policy,
+                    AiProxyCommand::SetAccountEnabled {
+                        account_id,
+                        enabled,
+                    } => {
+                        let accounts = &mut status.accounts;
+                        let account = accounts.iter_mut().find(|a| a.id == account_id);
+                        account.unwrap().enabled = enabled;
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            let policy = &status.routing.default;
+            let of = |a: &AiAccount| ClaudeAccountAccess::of(a, policy);
+            (
+                of(&status.accounts[0]),
+                of(&status.accounts[1]),
+                policy.others,
+            )
+        };
+        let allow = AiAccountRule::Allow;
+        // A rule wakes a paused account.
+        assert_eq!(apply(Some("id-a"), Never), (Never, Allow, allow));
+        assert_eq!(apply(Some("id-b"), Paused), (Never, Paused, allow));
+        assert_eq!(apply(Some("id-b"), Allow), (Never, Allow, allow));
+        // Later accounts only: the ones there keep theirs.
+        assert_eq!(apply(None, Never), (Never, Allow, AiAccountRule::Forbid));
+        assert!(access_changes(&status, Some("gone"), Allow).is_err());
+        assert!(access_changes(&status, None, Paused).is_err());
+    }
+
+    #[test]
+    fn a_new_name_must_be_free_where_the_account_is() {
+        let pool = |labels: &[&str], conn| Pool {
+            conn,
+            status: status(labels),
+        };
+        let pools = [
+            pool(&["a"], None),
+            pool(&["a", "b"], Some(conn("127.0.0.1", false))),
+            pool(&["c"], Some(conn("127.0.0.1", false))),
+        ];
+        // Found by name, also when only a connected machine has it.
+        assert_eq!(find_in(&pools, "B").unwrap().id, "id-b");
+        assert!(find_in(&pools, "gone").is_err());
+        let holders = holders(&pools, "id-a");
+        assert_eq!(holders.len(), 2);
+        assert!(check_new_label(&holders, "id-a", "B").is_err());
+        assert!(check_new_label(&holders, "id-a", "").is_err());
+        assert!(check_new_label(&holders, "id-a", "A").is_ok());
+        assert!(check_new_label(&holders, "id-a", "c").is_ok());
     }
 
     #[test]

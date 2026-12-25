@@ -191,12 +191,14 @@ pub(crate) fn changes_accounts(command: &AiProxyCommand) -> bool {
         | AiProxyCommand::AddToken { .. }
         | AiProxyCommand::UseAccount { .. }
         | AiProxyCommand::RemoveAccount { .. }
-        | AiProxyCommand::SetAccountEnabled { .. } => true,
+        | AiProxyCommand::RenameAccount { .. }
+        | AiProxyCommand::SetAccountEnabled { .. }
+        | AiProxyCommand::SetDefaultPolicy { .. } => true,
         AiProxyCommand::Status
+        | AiProxyCommand::CheckUsage
         | AiProxyCommand::UsageHistory { .. }
         | AiProxyCommand::StartLogin { .. }
         | AiProxyCommand::CancelLogin { .. }
-        | AiProxyCommand::SetDefaultPolicy { .. }
         | AiProxyCommand::SetProjectPolicy { .. } => false,
     }
 }
@@ -287,18 +289,20 @@ pub(crate) async fn run_accounts_poll(
     loop {
         let enabled = settings.lock().ai_proxy_enabled;
         let read = if enabled {
-            read_or_restart(&mut restart)
+            read_or_restart(&mut restart, pass == Pass::Pool)
                 .await
                 .inspect_err(|error| log::warn!("[ai-proxy] proxy unreachable: {error:#}"))
                 .ok()
         } else {
             None
         };
-        let Some((client, current)) = read else {
+        let Some((client, status)) = read else {
             usage.set_pool(None);
             pass = wait_for_next_poll(&poll, &mut clients, pass, &mut pool_due).await;
             continue;
         };
+        let current = status.accounts;
+        let policy = status.routing.default;
         let has_accounts = current.iter().any(pool::in_service);
         poll.has_accounts.store(has_accounts, Ordering::Relaxed);
         if pass == Pass::ProxyCheck {
@@ -321,7 +325,10 @@ pub(crate) async fn run_accounts_poll(
         // Off the LocalSet, which also drives the PTY loop.
         let summary = tokio::task::spawn_blocking(move || {
             (
-                pool_summary::summarize_now(&current, &pool_histories, working),
+                pool_summary::summarize_now(&current, &pool_histories, working).map(|mut pool| {
+                    pool_summary::mark_in_use(&mut pool, &current, &policy);
+                    pool
+                }),
                 pool_summary::account_histories_now(&current, &pool_histories),
             )
         })
@@ -365,8 +372,9 @@ async fn wait_for_next_poll(
 /// most as often as `restart` allows.
 async fn read_or_restart(
     restart: &mut RestartBackoff,
-) -> anyhow::Result<(ProxyClient, Vec<AiAccount>)> {
-    match read_accounts().await {
+    check_usage: bool,
+) -> anyhow::Result<(ProxyClient, AiProxyStatus)> {
+    match read_accounts(check_usage).await {
         Ok(read) => {
             restart.reset();
             return Ok(read);
@@ -376,15 +384,23 @@ async fn read_or_restart(
     }
     restart.back_off();
     connect().await?;
-    read_accounts().await
+    read_accounts(check_usage).await
 }
 
-/// Ask a running proxy for its accounts without starting one.
-async fn read_accounts() -> anyhow::Result<(ProxyClient, Vec<AiAccount>)> {
+/// Ask a running proxy for its accounts without starting one. `check_usage`
+/// lets it ask the provider for usage it does not know.
+async fn read_accounts(check_usage: bool) -> anyhow::Result<(ProxyClient, AiProxyStatus)> {
     let root = profile_root().ok_or_else(|| anyhow::anyhow!("No active profile"))?;
     let client = ProxyClient::open(&root)?;
-    let accounts = client.command(&AiProxyCommand::Status).await?.accounts;
-    Ok((client, accounts))
+    if check_usage {
+        match client.command(&AiProxyCommand::CheckUsage).await {
+            Ok(status) => return Ok((client, status)),
+            // An older proxy that is still busy does not know the command.
+            Err(error) => log::debug!("[ai-proxy] usage check: {error:#}"),
+        }
+    }
+    let status = client.command(&AiProxyCommand::Status).await?;
+    Ok((client, status))
 }
 
 /// Usage history of the in-service pool accounts, read from the proxy at most

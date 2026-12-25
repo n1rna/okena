@@ -36,6 +36,11 @@ pub type UsageRefreshFn = Rc<dyn Fn(ApiUsageProvider, &mut App) -> bool>;
 pub type PoolHistoryFn =
     Rc<dyn Fn(&str, &str, &mut App) -> Task<Result<ApiPoolAccountHistory, String>>>;
 
+/// Moves `claude` to a pool account on the host with this connection id, and
+/// with the flag on every connected machine that has the account. The result
+/// says what happened, for a person. Installed by the app layer.
+pub type UseAccountFn = Rc<dyn Fn(&str, &str, bool, &mut App) -> Task<Result<Vec<String>, String>>>;
+
 /// One connection's latest usage snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostUsage {
@@ -59,6 +64,7 @@ pub struct DaemonUsage {
     source_label: Option<SharedString>,
     refresh: Option<UsageRefreshFn>,
     pool_history: Option<PoolHistoryFn>,
+    use_account: Option<UseAccountFn>,
     last_refresh_request: HashMap<ApiUsageProvider, Instant>,
 }
 
@@ -141,6 +147,10 @@ impl DaemonUsage {
     pub fn set_pool_history(&mut self, pool_history: PoolHistoryFn) {
         self.pool_history = Some(pool_history);
     }
+
+    pub fn set_use_account(&mut self, use_account: UseAccountFn) {
+        self.use_account = Some(use_account);
+    }
 }
 
 /// Global handle to the shared [`DaemonUsage`] entity.
@@ -195,6 +205,21 @@ impl GlobalDaemonUsage {
         let pool_history = Self::entity(cx).read(cx).pool_history.clone();
         match pool_history {
             Some(pool_history) => pool_history(connection_id, account_id, cx),
+            None => Task::ready(Err("Daemon connection is unavailable".into())),
+        }
+    }
+
+    /// Move `claude` to a pool account; an error until the app layer installed
+    /// a [`UseAccountFn`].
+    pub fn use_pool_account(
+        connection_id: &str,
+        account_id: &str,
+        everywhere: bool,
+        cx: &mut App,
+    ) -> Task<Result<Vec<String>, String>> {
+        let use_account = Self::entity(cx).read(cx).use_account.clone();
+        match use_account {
+            Some(use_account) => use_account(connection_id, account_id, everywhere, cx),
             None => Task::ready(Err("Daemon connection is unavailable".into())),
         }
     }

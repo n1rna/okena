@@ -22,6 +22,9 @@ const LOGIN_TTL_MS: i64 = 30 * 60 * 1000;
 /// How long a `claude setup-token` token works.
 const LONG_LIVED_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 const LONG_LIVED_PREFIX: &str = "sk-ant-oat01-";
+/// How old the usage of a long-lived account gets before it is asked for.
+const USAGE_CHECK_MS: i64 = 15 * 60 * 1000;
+const USAGE_CHECK_RETRY_MS: i64 = 60 * 1000;
 const DEFAULT_COOLDOWN_MS: i64 = 60 * 1000;
 /// 5-hour utilization below which an account still has room in that window.
 const SESSION_ROOM_PERCENT: f64 = 90.0;
@@ -71,6 +74,8 @@ struct Runtime {
     seven_day: Option<AiUsage>,
     requests: u64,
     last_used_ms: Option<i64>,
+    /// When an answer last told the usage, or was last asked to.
+    usage_checked_ms: Option<i64>,
     /// The plan was looked up in this process.
     plan_checked: bool,
 }
@@ -99,6 +104,20 @@ impl Runtime {
             .any(|usage| usage.is_exhausted(now));
         if !exhausted && self.cooldowns_set == cooldowns_at_read {
             self.cooldown_until_ms = None;
+        }
+    }
+
+    /// What an answer's headers say about the quota, and the cooldown of a 429.
+    fn record_quota(&mut self, status: u16, headers: &HeaderMap, now: i64) {
+        for (window, name) in [(&mut self.five_hour, "5h"), (&mut self.seven_day, "7d")] {
+            if let Some(usage) = header_usage(headers, name) {
+                *window = Some(usage);
+                self.usage_checked_ms = Some(now);
+            }
+        }
+        if status == 429 {
+            self.cooldown_until_ms = Some(cooldown_until(headers, now));
+            self.cooldowns_set += 1;
         }
     }
 
@@ -133,6 +152,17 @@ struct Account {
 impl Account {
     fn available(&self, now: i64) -> bool {
         self.stored.enabled && !self.stored.needs_login && self.runtime.blocked_until(now).is_none()
+    }
+
+    /// Whether to ask for the usage of this account. A normal login has the
+    /// usage endpoint for that; a blocked account is known to be full.
+    fn usage_check_due(&self, now: i64) -> bool {
+        self.stored.long_lived
+            && self.available(now)
+            && self
+                .runtime
+                .usage_checked_ms
+                .is_none_or(|checked| now - checked >= USAGE_CHECK_MS)
     }
 }
 
@@ -521,6 +551,7 @@ impl Accounts {
             account.stored.logged_in_ms = Some(made);
             account.stored.needs_login = false;
             account.runtime.cooldown_until_ms = None;
+            account.runtime.usage_checked_ms = None;
         } else {
             log::info!("[ai-proxy] token account={id:?} (new account)");
             state.accounts.push(Account {
@@ -651,6 +682,20 @@ impl Accounts {
         }
         self.persist_routing(&state)?;
         Ok(long_lived)
+    }
+
+    pub fn rename(&self, account_id: &str, label: &str) -> anyhow::Result<()> {
+        let label = label.trim();
+        anyhow::ensure!(!label.is_empty(), "Account label is required");
+        let mut state = self.state.lock();
+        anyhow::ensure!(
+            !state.accounts.iter().any(|account| {
+                account.stored.id != account_id && account.stored.label.eq_ignore_ascii_case(label)
+            }),
+            "There is already an account named \u{201c}{label}\u{201d}"
+        );
+        state.account(account_id)?.stored.label = label.to_owned();
+        self.persist(&state)
     }
 
     pub fn set_enabled(&self, account_id: &str, enabled: bool) -> anyhow::Result<()> {
@@ -986,15 +1031,59 @@ impl Accounts {
         };
         account.runtime.requests += 1;
         account.runtime.last_used_ms = Some(now);
-        if let Some(usage) = header_usage(headers, "5h") {
-            account.runtime.five_hour = Some(usage);
-        }
-        if let Some(usage) = header_usage(headers, "7d") {
-            account.runtime.seven_day = Some(usage);
-        }
-        if status == 429 {
-            account.runtime.cooldown_until_ms = Some(cooldown_until(headers, now));
-            account.runtime.cooldowns_set += 1;
+        account.runtime.record_quota(status, headers, now);
+    }
+
+    /// Ask the provider for the usage of the long-lived accounts whose usage is
+    /// unknown or old: it is otherwise only learnt from requests, so an account
+    /// waiting for its turn would never show any.
+    pub async fn check_usage(self: &Arc<Self>) {
+        let due: Vec<String> = {
+            let mut state = self.state.lock();
+            let now = now_ms();
+            let accounts = state.accounts.iter_mut();
+            accounts
+                .filter(|account| account.usage_check_due(now))
+                .map(|account| {
+                    // Also when it fails: not again at the next look.
+                    account.runtime.usage_checked_ms = Some(now);
+                    account.stored.id.clone()
+                })
+                .collect()
+        };
+        futures::future::join_all(due.iter().map(|id| self.check_account_usage(id))).await;
+    }
+
+    async fn check_account_usage(self: &Arc<Self>, id: &str) {
+        let token = match self.fresh_token(id, None).await {
+            Ok(selected) => selected.access_token,
+            Err(error) => {
+                log::warn!("[ai-proxy] usage check skipped for {id}: {error}");
+                return;
+            }
+        };
+        match oauth::probe_quota(&self.http, &self.upstream, &token).await {
+            Ok((401, _)) => {
+                // Marks the account as needing a login, unless it has a new
+                // token since.
+                let _ = self.fresh_token(id, Some(&token)).await;
+            }
+            Ok((status, headers)) => {
+                if status != 200 && status != 429 {
+                    log::warn!("[ai-proxy] usage check for {id} answered {status}");
+                }
+                if let Ok(account) = self.state.lock().account(id) {
+                    account.runtime.record_quota(status, &headers, now_ms());
+                }
+            }
+            Err(error) => {
+                log::warn!("[ai-proxy] usage check failed for {id}: {error}");
+                // It never got an answer: try again soon.
+                if let Ok(account) = self.state.lock().account(id) {
+                    let retry = now_ms() - USAGE_CHECK_MS + USAGE_CHECK_RETRY_MS;
+                    account.runtime.usage_checked_ms = Some(retry);
+                }
+            }
         }
     }
 

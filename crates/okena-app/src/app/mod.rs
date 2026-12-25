@@ -398,7 +398,9 @@ impl Okena {
         let remote_manager = cx.new(|cx| RemoteConnectionManager::new(terminals.clone(), cx));
         let extension_manager = remote_manager.downgrade();
         // Agent starts go to the daemon that owns the projects picked.
-        cx.set_global(crate::views::host_route::HostRoutes(remote_manager.downgrade()));
+        cx.set_global(crate::views::host_route::HostRoutes(
+            remote_manager.downgrade(),
+        ));
         cx.set_global(okena_extensions::ExtensionActions::new(
             move |connection_id, action, cx| {
                 let Some(manager) = extension_manager.upgrade() else {
@@ -555,6 +557,7 @@ impl Okena {
             let store = okena_usage::GlobalDaemonUsage::entity(cx);
             let weak_manager = remote_manager.downgrade();
             let history_manager = remote_manager.downgrade();
+            let accounts_manager = remote_manager.downgrade();
             store.update(cx, |store, _| {
                 store.set_refresh(std::rc::Rc::new(move |provider, cx: &mut App| {
                     weak_manager.upgrade().is_some_and(|manager| {
@@ -573,6 +576,40 @@ impl Okena {
                         };
                         manager.update(cx, |manager, cx| {
                             manager.pool_account_history(connection_id, account_id, cx)
+                        })
+                    },
+                ));
+                store.set_use_account(std::rc::Rc::new(
+                    move |connection_id, account_id, everywhere, cx: &mut App| {
+                        let Some(manager) = accounts_manager.upgrade() else {
+                            return gpui::Task::ready(Err(
+                                "Daemon connection is unavailable".into()
+                            ));
+                        };
+                        // The local daemon tells the other machines.
+                        let connection_id = if everywhere {
+                            okena_transport::client::LOCAL_DAEMON_CONNECTION_ID
+                        } else {
+                            connection_id
+                        };
+                        let request = okena_core::claude_accounts::ClaudeAccountsCommand::Use {
+                            account_id: account_id.to_owned(),
+                            machine: None,
+                            everywhere,
+                        };
+                        let reply = manager.update(cx, |manager, cx| {
+                            manager.post_action(
+                                connection_id,
+                                okena_core::api::ActionRequest::ClaudeAccounts { request },
+                                cx,
+                            )
+                        });
+                        cx.background_executor().spawn(async move {
+                            serde_json::from_value::<
+                                okena_core::claude_accounts::ClaudeAccountsState,
+                            >(reply.await?)
+                            .map(|state| state.messages)
+                            .map_err(|error| format!("Invalid answer: {error}"))
                         })
                     },
                 ));

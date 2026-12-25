@@ -2,29 +2,45 @@
 //! signing in to an account in the browser, and the accounts of the connected
 //! machines. The local daemon does the work, also for the other machines.
 
-use crate::theme::theme;
+use crate::theme::{ThemeColors, theme};
 use crate::ui::tokens::ui_text_ms;
 use crate::views::components::simple_input::{SimpleInput, SimpleInputState};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use okena_core::ai_proxy::{AiAccount, AiProxyCommand, Secret};
+use okena_core::ai_proxy::{AiProxyCommand, Secret};
 use okena_core::api::ActionRequest;
 use okena_core::claude_accounts::{
     ClaudeAccountsCommand, ClaudeAccountsPeer, ClaudeAccountsState, ClaudeSignIn,
 };
 use okena_ui::button::{button, button_primary};
-use okena_ui::empty_state::empty_state;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use super::SettingsPanel;
 use super::components::*;
+use super::render_ai_accounts::CellKey;
 
 const SIGN_IN_POLL: Duration = Duration::from_millis(700);
 
 pub(super) struct AiSharingPanel {
-    state: Option<ClaudeAccountsState>,
+    pub(super) state: Option<ClaudeAccountsState>,
     failure: Option<String>,
-    busy: bool,
+    /// Commands under way.
+    running: usize,
+    /// One of them changes something; the next change waits for it.
+    changing: bool,
+    /// Counts the starts and ends of changes, to tell a look that was taken
+    /// before one of them.
+    changes: u64,
+    /// The table cell whose dropdown is open.
+    pub(super) open_cell: Option<CellKey>,
+    pub(super) cell_bounds: HashMap<CellKey, Bounds<Pixels>>,
+    /// The account row being renamed or deleted.
+    pub(super) row_edit: Option<RowEdit>,
+    pub(super) rename_input: Entity<SimpleInputState>,
+    /// The account the sign-in is for, which then shows in its row; `None` for
+    /// a new one.
+    signing_in: Option<String>,
     /// A loop asks how the sign-in goes.
     watching: bool,
     /// Counts the starts and cancels, to tell an older answer.
@@ -42,7 +58,14 @@ impl AiSharingPanel {
         Self {
             state: None,
             failure: None,
-            busy: false,
+            running: 0,
+            changing: false,
+            changes: 0,
+            open_cell: None,
+            cell_bounds: HashMap::new(),
+            row_edit: None,
+            rename_input: cx.new(|cx| SimpleInputState::new(cx).placeholder("Name")),
+            signing_in: None,
             watching: false,
             sign_in_commands: 0,
             open_page: false,
@@ -50,6 +73,47 @@ impl AiSharingPanel {
             label_input: cx
                 .new(|cx| SimpleInputState::new(cx).placeholder("Name, e.g. Work (optional)")),
             token_input: cx.new(|cx| SimpleInputState::new(cx).placeholder("sk-ant-oat01-…")),
+        }
+    }
+
+    pub(super) fn changing(&self) -> bool {
+        self.changing
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.running > 0
+    }
+}
+
+/// What a table row shows instead of its buttons.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RowEdit {
+    Rename(String),
+    Delete(String),
+}
+
+/// How a sign-in ended, and the color of that.
+fn sign_in_result(step: &ClaudeSignIn, t: &ThemeColors) -> (Option<String>, u32) {
+    match step {
+        // One sentence per machine: they read as one line.
+        ClaudeSignIn::Saved { messages } => (Some(messages.join(" ")), t.success),
+        ClaudeSignIn::Failed { error } => (Some(format!("Sign-in failed: {error}")), t.term_red),
+        _ => (None, t.text_secondary),
+    }
+}
+
+/// Take in what a reply says about connected machines. It lists only those the
+/// command was about; `newer` tells whether it replaces what was seen before.
+fn merge_peers(panel: &mut AiSharingPanel, peers: Vec<ClaudeAccountsPeer>, newer: bool) {
+    let Some(state) = panel.state.as_mut() else {
+        return;
+    };
+    for peer in peers {
+        let mut known = state.peers.iter_mut();
+        match known.find(|known| known.connection_id == peer.connection_id) {
+            Some(known) if newer => *known = peer,
+            Some(_) => {}
+            None => state.peers.push(peer),
         }
     }
 }
@@ -62,10 +126,15 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) {
         let signs_in = matches!(request, ClaudeAccountsCommand::SignIn { .. });
-        // Asking machines that are down takes a while; the sign-in does not
-        // wait for that.
         let sign_in_command = signs_in || matches!(request, ClaudeAccountsCommand::CancelSignIn);
-        if self.ai_sharing.busy && !sign_in_command {
+        if let ClaudeAccountsCommand::SignIn { account_id, .. } = &request {
+            self.ai_sharing.signing_in = account_id.clone();
+        }
+        let asks_all = matches!(request, ClaudeAccountsCommand::Status { peers: true });
+        let changes = !sign_in_command && !matches!(request, ClaudeAccountsCommand::Status { .. });
+        // Asking machines that are down takes a while: neither a change nor a
+        // sign-in waits for that, only a change for the one before it.
+        if self.ai_sharing.changing && changes {
             return;
         }
         let Some(endpoint) = self.daemon_endpoint.clone() else {
@@ -73,9 +142,11 @@ impl SettingsPanel {
             cx.notify();
             return;
         };
-        let changes = !sign_in_command && !matches!(request, ClaudeAccountsCommand::Status { .. });
         let adds = matches!(request, ClaudeAccountsCommand::AddToken { .. });
-        self.ai_sharing.busy = true;
+        self.ai_sharing.running += 1;
+        self.ai_sharing.changing |= changes;
+        self.ai_sharing.changes += u64::from(changes);
+        let changes_before = self.ai_sharing.changes;
         self.ai_sharing.sign_in_commands += u64::from(sign_in_command);
         let sign_in_commands = self.ai_sharing.sign_in_commands;
         self.ai_sharing.failure = None;
@@ -98,25 +169,32 @@ impl SettingsPanel {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let panel = &mut this.ai_sharing;
-                panel.busy = false;
+                panel.running -= 1;
+                panel.changing &= !changes;
+                panel.changes += u64::from(changes);
                 if signs_in {
                     panel.open_page = reply.is_ok();
                 }
                 match reply {
+                    // Something changed since this look: only what it says
+                    // about machines not seen yet is of use.
+                    Ok(state)
+                        if !changes && !sign_in_command && panel.changes != changes_before =>
+                    {
+                        merge_peers(panel, state.peers, false);
+                    }
                     Ok(mut state) => {
                         // Asked before the latest sign-in command: what it says
                         // about the sign-in is old.
                         if panel.sign_in_commands != sign_in_commands {
                             state.sign_in = panel.state.as_ref().and_then(|s| s.sign_in.clone());
                         }
-                        // A command that leaves the other machines alone does
-                        // not list them; keep what was last seen.
-                        if state.peers.is_empty()
-                            && let Some(before) = panel.state.take()
-                        {
+                        let peers = std::mem::take(&mut state.peers);
+                        if !asks_all && let Some(before) = panel.state.take() {
                             state.peers = before.peers;
                         }
                         panel.state = Some(state);
+                        merge_peers(panel, peers, true);
                         if adds {
                             for input in [&panel.label_input, &panel.token_input] {
                                 input.update(cx, |input, cx| input.set_value("", cx));
@@ -221,18 +299,9 @@ impl SettingsPanel {
     /// What the connected machines were asked, once, when the page first shows.
     pub(super) fn load_ai_sharing(&mut self, cx: &mut Context<Self>) {
         let panel = &self.ai_sharing;
-        if panel.state.is_none() && panel.failure.is_none() && !panel.busy {
+        if panel.state.is_none() && panel.failure.is_none() && panel.running == 0 {
             self.ai_sharing_command(ClaudeAccountsCommand::Status { peers: true }, cx);
         }
-    }
-
-    pub(super) fn ai_sharing_busy(&self) -> bool {
-        self.ai_sharing.busy
-    }
-
-    pub(super) fn has_ai_peers(&self) -> bool {
-        let state = self.ai_sharing.state.as_ref();
-        state.is_some_and(|state| !state.peers.is_empty())
     }
 
     /// What the last command did, and what did not work.
@@ -244,173 +313,57 @@ impl SettingsPanel {
             .map(|line| (line.clone(), t.text_secondary))
             .chain(panel.failure.iter().map(|line| (line.clone(), t.term_red)));
         div().children(lines.map(|(line, color)| {
-            div()
-                .px(px(4.0))
-                .pt(px(6.0))
-                .text_size(ui_text_ms(cx))
+            section_note(line, &t, cx)
+                .pt(px(2.0))
                 .text_color(rgb(color))
-                .child(line)
         }))
-    }
-
-    /// Each connected machine: whether its terminals use the proxy, and the
-    /// accounts there.
-    pub(super) fn render_ai_machines(&self, cx: &mut Context<Self>) -> Div {
-        let t = theme(cx);
-        let mut content = div();
-        let peers = self.ai_sharing.state.iter().flat_map(|state| &state.peers);
-        for peer in peers {
-            let mut rows = section_container(&t);
-            if let Some(error) = &peer.error {
-                rows = rows.child(empty_state(error.clone(), &t, cx).py(px(12.0)));
-            } else {
-                rows = rows.child(self.render_ai_machine_routing(peer, cx));
-                for (index, account) in peer.accounts.iter().enumerate() {
-                    let border = index + 1 < peer.accounts.len();
-                    rows = rows.child(self.render_ai_machine_account(peer, account, border, cx));
-                }
-            }
-            content = content
-                .child(section_header(&peer.name, &t, cx))
-                .child(rows);
-        }
-        content
-    }
-
-    fn render_ai_machine_routing(
-        &self,
-        peer: &ClaudeAccountsPeer,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = theme(cx);
-        let (routed, machine) = (peer.routed, peer.connection_id.clone());
-        settings_row_with_desc(
-            SharedString::from(format!("ai-machine-{machine}")),
-            "Route Claude Through the AI Proxy",
-            if peer.accounts.is_empty() {
-                "No accounts there yet. New terminals use its own Claude login."
-            } else {
-                "Applies to new terminals on this machine."
-            },
-            &t,
-            cx,
-            !peer.accounts.is_empty(),
-        )
-        .child(
-            toggle_switch(format!("ai-machine-routed-{machine}"), routed, &t).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.ai_sharing_command(
-                        ClaudeAccountsCommand::Route {
-                            enabled: !routed,
-                            machine: Some(machine.clone()),
-                        },
-                        cx,
-                    );
-                }),
-            ),
-        )
-    }
-
-    fn render_ai_machine_account(
-        &self,
-        peer: &ClaudeAccountsPeer,
-        account: &AiAccount,
-        has_border: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = theme(cx);
-        let machine = peer.connection_id.clone();
-        let key = format!("{machine}-{}", account.id);
-        let preferred = peer.preferred.contains(&account.id);
-        let remove = ClaudeAccountsCommand::Remove {
-            account_id: account.id.clone(),
-            machine: Some(machine.clone()),
-            everywhere: false,
-        };
-        settings_row_with_desc(
-            SharedString::from(format!("ai-machine-account-{key}")),
-            &super::render_ai_proxy::account_title(account),
-            &super::render_ai_proxy::account_details(account),
-            &t,
-            cx,
-            has_border,
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(self.render_ai_use(&key, account, preferred, Some(machine), cx))
-                .child(
-                    button(SharedString::from(format!("ai-remove-{key}")), "Remove", &t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.ai_sharing_command(remove.clone(), cx);
-                        }),
-                    ),
-                ),
-        )
-    }
-
-    /// "Use" for an account, or that it is the one in use. `machine` is the
-    /// connection it is on, `None` for this machine.
-    pub(super) fn render_ai_use(
-        &self,
-        key: &str,
-        account: &AiAccount,
-        preferred: bool,
-        machine: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let t = theme(cx);
-        // The same account is on the other machines only when it was copied.
-        let everywhere =
-            machine.is_none() && self.has_ai_peers() && account.token_ends_ms.is_some();
-        let use_on = |label: &'static str, everywhere: bool| {
-            let command = ClaudeAccountsCommand::Use {
-                account_id: account.id.clone(),
-                machine: machine.clone(),
-                everywhere,
-            };
-            button(SharedString::from(format!("ai-{label}-{key}")), label, &t).on_click(
-                cx.listener(move |this, _, _, cx| this.ai_sharing_command(command.clone(), cx)),
-            )
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .when(preferred, |row| {
-                row.child(
-                    div()
-                        .text_size(ui_text_ms(cx))
-                        .text_color(rgb(t.success))
-                        .child("Used first"),
-                )
-            })
-            .when(!preferred && !account.needs_login, |row| {
-                row.child(use_on("Use", false))
-            })
-            .when(everywhere && !account.needs_login, |row| {
-                row.child(use_on("Use Everywhere", true))
-            })
     }
 
     pub(super) fn render_claude_account_add(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let panel = &self.ai_sharing;
         let sign_in = panel.state.as_ref().and_then(|s| s.sign_in.as_ref());
+        // A new login of an account shows in its row.
+        let sign_in = sign_in.filter(|_| panel.signing_in.is_none());
         let mut section = section_container(&t);
         section = match sign_in {
             Some(step) if step.running() => {
-                section.child(self.render_claude_sign_in_running(step, cx))
+                section.child(self.render_claude_sign_in_running(step, None, cx))
             }
             ended => section.child(self.render_claude_sign_in_start(ended, cx)),
         };
         if panel.paste_token {
             section = section.child(self.render_claude_token_paste(cx));
         }
-        section.when(panel.busy, |el| el.opacity(0.6))
+        section.when(panel.changing, |el| el.opacity(0.6))
+    }
+
+    /// How the new login of this account goes, for its row in the table.
+    pub(super) fn render_claude_relogin(
+        &self,
+        account_id: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let panel = &self.ai_sharing;
+        if panel.signing_in.as_deref() != Some(account_id) {
+            return None;
+        }
+        let step = panel.state.as_ref()?.sign_in.as_ref()?;
+        if step.running() {
+            let running = self.render_claude_sign_in_running(step, Some(label), cx);
+            return Some(running.into_any_element());
+        }
+        let (lines, color) = sign_in_result(step, &theme(cx));
+        Some(
+            div()
+                .px(px(12.0))
+                .pb(px(9.0))
+                .text_size(ui_text_ms(cx))
+                .text_color(rgb(color))
+                .children(lines)
+                .into_any_element(),
+        )
     }
 
     /// The name and the button, under the result of the last sign-in.
@@ -422,13 +375,8 @@ impl SettingsPanel {
         let t = theme(cx);
         let label_input = self.ai_sharing.label_input.clone();
         let paste_token = self.ai_sharing.paste_token;
-        let (lines, color) = match ended {
-            Some(ClaudeSignIn::Saved { messages }) => (messages.clone(), t.success),
-            Some(ClaudeSignIn::Failed { error }) => {
-                (vec![format!("Sign-in failed: {error}")], t.term_red)
-            }
-            _ => (Vec::new(), t.text_secondary),
-        };
+        let (lines, color) =
+            ended.map_or((None, t.text_secondary), |ended| sign_in_result(ended, &t));
         settings_input_row(
             "claude-account-sign-in",
             "Sign In to Another Account",
@@ -492,18 +440,32 @@ impl SettingsPanel {
     fn render_claude_sign_in_running(
         &self,
         step: &ClaudeSignIn,
+        again: Option<&str>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = theme(cx);
         let (title, detail, url) = match step {
             ClaudeSignIn::Waiting { url } => (
                 "Finish in Your Browser",
-                "Approve the request on claude.ai. If the page shows an account you already \
-                 added, switch accounts there, or copy the link into a private window.",
+                match again {
+                    Some(label) => format!(
+                        "Approve the request on claude.ai as \u{201c}{label}\u{201d}. If the page \
+                         shows another account, switch accounts there, or copy the link into a \
+                         private window."
+                    ),
+                    None => "Approve the request on claude.ai. If the page shows an account you \
+                             already added, switch accounts there, or copy the link into a \
+                             private window."
+                        .into(),
+                },
                 url.clone(),
             ),
-            ClaudeSignIn::Saving => ("Saving the Account...", "Almost done.", None),
-            _ => ("Opening Your Browser...", "This takes a few seconds.", None),
+            ClaudeSignIn::Saving => ("Saving the Account...", "Almost done.".into(), None),
+            _ => (
+                "Opening Your Browser...",
+                "This takes a few seconds.".into(),
+                None,
+            ),
         };
         let mut buttons = div().flex().gap(px(6.0));
         if let Some(url) = url {
@@ -529,7 +491,7 @@ impl SettingsPanel {
         settings_input_row(
             "claude-account-signing-in",
             title,
-            detail,
+            &detail,
             &t,
             cx,
             self.ai_sharing.paste_token,
