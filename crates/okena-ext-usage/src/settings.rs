@@ -25,7 +25,10 @@ fn update_claude_settings(
     cx: &mut App,
     change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
 ) {
-    let mut settings = match cx.global::<ExtensionSettingsStore>().get(CLAUDE_NAMESPACE, cx) {
+    let mut settings = match cx
+        .global::<ExtensionSettingsStore>()
+        .get(CLAUDE_NAMESPACE, cx)
+    {
         Some(serde_json::Value::Object(settings)) => settings,
         _ => serde_json::Map::new(),
     };
@@ -124,16 +127,19 @@ impl UsageSettingsView {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&config_dir_input, |_this, entity, _: &InputChangedEvent, cx| {
-            let value = entity.read(cx).value().trim().to_string();
-            update_claude_settings(cx, |settings| {
-                if value.is_empty() {
-                    settings.remove("config_dir");
-                } else {
-                    settings.insert("config_dir".into(), value.into());
-                }
-            });
-        })
+        cx.subscribe(
+            &config_dir_input,
+            |_this, entity, _: &InputChangedEvent, cx| {
+                let value = entity.read(cx).value().trim().to_string();
+                update_claude_settings(cx, |settings| {
+                    if value.is_empty() {
+                        settings.remove("config_dir");
+                    } else {
+                        settings.insert("config_dir".into(), value.into());
+                    }
+                });
+            },
+        )
         .detach();
         Self {
             config_dir_input,
@@ -206,8 +212,8 @@ impl UsageSettingsView {
         let rows = [
             (
                 0,
-                "Per-account usage",
-                "The 5h and 7d usage of every account.",
+                "Account in use",
+                "Its 5h and 7d usage. Hover it for the other accounts, and to switch.",
                 display.accounts,
             ),
             (
@@ -247,7 +253,7 @@ impl UsageSettingsView {
         div()
             .flex()
             .flex_col()
-            .child(section_header("Claude account pool on the status bar", t, cx))
+            .child(section_header("Claude accounts on the status bar", t, cx))
             .child(section_note(
                 "Shown instead of the login's usage while a host routes new shells through the AI proxy.",
                 t,

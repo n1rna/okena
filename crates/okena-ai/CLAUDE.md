@@ -11,7 +11,7 @@ GPUI-free. Runs as `okena --ai-proxy <profile-root>` / `okena-daemon --ai-proxy 
 | `proxy.rs` | Relay: account selection per attempt, auth/`metadata.user_id` rewrite, 401 refresh-once, 429 failover, streaming with an in-flight guard, activity recording (error answers are read whole for their message). |
 | `diagnostics.rs` | Bounded provider error details and request context for relay logs; only structured error fields and selected response headers are logged. |
 | `activity.rs` | In-memory last hour of `/v1/messages` outcomes per account and the recent failover/error events, sent with every status. |
-| `accounts.rs` | Pool state: `accounts.json` (credentials), `routing.json` (per-project policies), policy-aware selection, runtime quota/cooldown, conversation affinity, serialized token refresh, OAuth login bookkeeping. |
+| `accounts.rs` | Pool state: `accounts.json` (credentials), `routing.json` (per-project policies), policy-aware selection, runtime quota/cooldown, conversation affinity, serialized token refresh, OAuth login bookkeeping, the usage check of long-lived accounts (`check_usage`). |
 | `oauth.rs` | Claude OAuth (PKCE manual-code flow, refresh, profile plan, usage endpoint) — constants mirror the `claude` CLI. |
 | `keychain.rs` | Long-lived tokens (`claude setup-token`) in the macOS Keychain; elsewhere they are in `accounts.json`. Read when first needed, so a locked Keychain does not stop the proxy. |
 | `client.rs` | Daemon side: `ensure_running` (start detached / replace an idle older version, wait for the new one) and management calls. |

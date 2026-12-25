@@ -353,6 +353,7 @@ mod tests {
             tier: None,
             blocked: None,
             blocked_until: None,
+            in_use: false,
             used_today_percent: 0.0,
             windows: Vec::new(),
         }

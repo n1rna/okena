@@ -15,10 +15,41 @@ separate process: [ADR-0004](../decisions/0004-ai-proxy-process.md). Code:
    private window. Repeat for more accounts.
 3. Open a new terminal and run `claude` as usual.
 
-The proxy moves to another account at a limit by itself. To choose one, click
-**Use** next to it, or **Use Everywhere** for every connected machine too: the
-default policy then prefers it, and running conversations move with their next
+The proxy moves to another account at a limit by itself. To choose one, hover the
+Claude item on the status bar and click **Use** next to an account; the tabs at
+the top pick the machine. Settings does the same with **Use First**. The default
+policy then prefers the account, and running conversations move with their next
 request. A project with its own policy keeps it.
+
+### The accounts table
+
+**Settings → AI Proxy → Accounts** has a row per account and a column per
+machine: this one and every connected one. An account that is on several
+machines is one row, with the usage all of them saw. A cell says how far that
+machine may use the account:
+
+| Cell | Meaning |
+|---|---|
+| **Use First** | Before the others, until its limit. One account at a time per machine. |
+| **Allowed** | When the first one is at its limit. |
+| **Never** | Only by projects whose own policy allows it. |
+| **Paused** | By no project at all. |
+| **Add** | Not on that machine; copies it there. |
+| – | Not on that machine and cannot be copied, or the machine does not answer. |
+
+The first three are the machine's default policy. A cell's menu also removes the
+account from that machine. The top row turns the proxy on or off per
+machine, the last one covers accounts added later.
+
+Under each account:
+
+- **Rename** changes the name on every machine that has the account. A machine
+  with okena 0.30, which cannot rename, gets its token again with the new name.
+- **Log In Again** works at any time, and reads as a button once the login needs
+  it. It shows its progress in the row and gives the new token to every machine
+  that has the account, and to no other. An account with a normal login has it
+  only on its own machine.
+- **Delete** asks first, then removes the account from every machine.
 
 Turning the proxy on affects **new** terminals only. A project terminal,
 including the project's hook and service terminals, gets
@@ -37,9 +68,8 @@ the terminal's own credentials.
 ## Other machines
 
 Every machine has its own proxy and pool ([ADR-0015](../decisions/0015-share-claude-accounts-as-long-lived-tokens.md)).
-Below **Add Account**, Settings lists each connected machine with a switch for
-its proxy and its accounts, to **Use** or **Remove** there. A machine connected
-later, or that was offline, gets the accounts with **Copy to All Machines**.
+A machine connected later, or that was offline, gets the accounts with **Add
+Missing Accounts** under the table.
 
 Only accounts added with **Add Account** (long-lived tokens) can be copied. A
 normal login made with an older okena stays on its machine: its refresh token
@@ -51,7 +81,7 @@ the same `claude_accounts` action (`crates/okena-daemon-core/src/claude_accounts
 A token is sent only over TLS, to a loopback address (an SSH tunnel) or to a
 Tailscale address; otherwise the machine is skipped with a message.
 
-From a shell: `okena ai machines | add | use | share | rm | route` (`--help` for
+From a shell: `okena ai machines | add | use | rename | share | rm | route` (`--help` for
 each). `add` reads a token from `claude setup-token`, as does **Use a Token...**
 in Settings.
 
@@ -69,11 +99,11 @@ Link**. One sign-in at a time: a new one replaces one that waits, and one nobody
 finishes ends after 10 minutes. The token never goes to a client.
 
 The token lasts a year; from 30 days before its end the account reads *Ends in
-… days*, and **Log In Again** replaces it on every machine. Nothing renews it, so
+… days*, and **Log In Again** replaces it on every machine that has it. Nothing renews it, so
 a 401 means it was revoked and the account needs a new login. It may not read
-the usage or profile endpoint: its 5-hour and weekly usage come from response
-headers, so they are unknown until it served a request, and its plan is not
-known.
+the profile endpoint, so its plan is not known, nor the usage endpoint: its 5-hour
+and weekly usage come from response headers, see
+[Usage of long-lived accounts](#usage-of-long-lived-accounts).
 
 ## Agents that stopped at a limit
 
@@ -96,8 +126,9 @@ covers accounts added later.
 | Project Y may use all, B first | B: Prefer, others Allow |
 | Project Z must not use account C | C: Never, others Allow |
 
-- **Settings → AI Proxy → Default Policy** applies to terminals of projects
-  without their own policy, and to terminals without a project.
+- The default policy applies to terminals of projects without their own policy,
+  and to terminals without a project. It is what the
+  [accounts table](#the-accounts-table) sets, for each machine its own.
 - To give a project its own policy, pick the project in the selector at the top
   of Settings, open **AI Proxy** and choose **Custom**. It starts as a copy of
   the default policy. **Default** removes it again.
@@ -188,12 +219,31 @@ Utilization comes from the `anthropic-ratelimit-unified-5h/7d-*` response
 headers and from polling the usage endpoint every five minutes. A poll that
 reports no 5-hour window drops the one the account had.
 
-The status bar shows a separate entry for each pool account, with both
-**5h** and **7d** when available. Disabled accounts and accounts needing login
-show their state alongside the name. A red **100%** conveys quota exhaustion
-without an extra status label; the account's popover names the exhausted window
-and its reset (**7d limit until …**), the activity view as **5h/7d limit
-reached**.
+### Usage of long-lived accounts
+
+A long-lived token may only do inference, so an account waiting for its turn
+would never show any usage. The daemon therefore asks its proxy to `check_usage`
+on every accounts poll while a client is connected. The proxy then sends the
+smallest request there is (one token, the cheapest model, as `claude` does
+itself) for each such account whose usage nobody told for 15 minutes, and reads
+the headers of the answer. It is not counted as a request and does not change
+which account serves. It may start the 5-hour window of an account that was idle.
+A paused or blocked account is not asked. Every machine's proxy asks for itself.
+
+### Status bar
+
+The status bar shows one Claude item: the account in use on this machine (on the
+first connected host with a pool when this machine has none), with **5h** and
+**7d** when known. In use (`in_use`, decided by the host's daemon) is the
+preferred account while it has room, else the one that served last. Its popover
+lists every account of a machine with its usage and state, with a tab per machine
+that has a pool. **Use** moves that machine's terminals to an account; **Use … on
+every machine** appears when the machines differ. Clicking the rest of a row
+opens the account's usage, history chart, plan size and when a block ends.
+
+A red **100%** conveys quota exhaustion without an extra status label; the
+account's own popover names the exhausted window and its reset (**7d limit
+until …**), the activity view as **5h/7d limit reached**.
 **429 cooldown** means the provider returned 429 and the proxy is waiting before trying that
 account again. A 429 alone does not establish that either quota is at 100%.
 The provider can lift a limit before the reset it named, so a usage poll started
@@ -209,18 +259,14 @@ proxy or the providers for it; the daemon is their only source.
 
 While new terminals are routed through the proxy, the daemon reads the accounts
 from it every 15 seconds while a client is connected and after each management
-command that changes the accounts (finishing a login, removing, enabling or
-disabling an account), and publishes them as `pool` in the usage channel (see
+command that changes the accounts or the default policy, and publishes them as `pool` in the usage channel (see
 below). The daemon then stops polling the `claude` login's own usage: those
 terminals use the pool accounts. Without a pool (routing off, the proxy
 unreachable or without accounts) it polls the login again. The Claude usage widget in the status bar
 shows the pool instead of the `claude` login's own usage. The Claude extension
-settings choose any combination of three items per host:
+settings choose what the item has, in any combination:
 
-- **Per-account usage** (default): the 5-hour and 7-day usage of each account.
-  Hovering an account opens its own popover with its usage, plan size and
-  state (disabled, needs login, quota exhausted or cooling down, with the time
-  it ends). Remote accounts include the host name in their popover.
+- **Account in use** (default): its name and its 5-hour and 7-day usage.
 - **Nonstop** (hard limit): how long nonstop work at the usual pace lasts
   before every account is blocked. A simulation serves the pace from one account at a time,
   the one whose weekly quota expires first, and returns accounts as their
@@ -247,18 +293,15 @@ days, and publishes it as `pool` in the Claude entry of the usage channel
 (`blocked`) for one that does not serve requests; only serving accounts count
 in Today and Nonstop. The desktop and the mobile app only render it, for every
 connected host whose daemon publishes it; a host with an older daemon shows
-only the account items. `okena usage` prints the pool, in the status bar's
+only its accounts. `okena usage` prints the pool, in the status bar's
 words, in place of the login's own windows. The daemon recomputes the pool on each 15-second
 accounts poll, after each proxy command that changes the accounts, and after
 the routing setting or the working days change, and republishes it when it
 changed. The pool follows each account's live
 utilization, so while Claude is in use it can republish on most polls.
-Hovering either item opens the pool popover with one section per
-limit; an (i) next to Today and Nonstop explains each value in a tooltip. The
-soft-limit section adds today's use, the safe daily use, and where the last 24
-hours' pace runs short. One row per account follows, with a 5h and a 7d bar
-that carry the same time marker and grid as the account's own popover. Clicking
-a row shows that account's usage and history chart in the same popover.
+With Today or Nonstop on, the popover has a section per limit under the accounts;
+an (i) next to each explains the value in a tooltip. The soft-limit section adds
+today's use, the safe daily use, and where the last 24 hours' pace runs short.
 
 Successful five-minute usage polls append quota samples to
 `<profile>/ai-proxy/usage-history/claude.jsonl`, keyed by account ID. Collection
@@ -288,9 +331,9 @@ proxy recorded this have no login time until their next login; so do accounts
 after a downgrade to such a proxy, which rewrites `accounts.json` without it.
 
 Settings → AI Proxy shows the age under each account (*Logged in 12 days ago*).
-From day 25 the account reads *Logged in 25 days ago, log in again soon*, the
-activity view shows the age in warning colour, and **Log In Again** appears
-next to the account. A rejected login reads *Login rejected, log in again*.
+From day 25 the activity view shows the age in warning colour, and **Log In
+Again** appears under the account. A rejected login reads *Needs a new login*,
+with the machines it was rejected on.
 
 `proxy.log` records every successful and every rejected refresh with the
 account id and login age, never a token value: `token_refresh ok account="…"

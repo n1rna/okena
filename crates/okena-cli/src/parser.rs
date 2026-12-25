@@ -788,6 +788,13 @@ pub enum AiCmd {
     /// Copy every long-lived account to every connected machine, e.g. after
     /// connecting one
     Share,
+    /// Give an account another name, on every machine that has it
+    Rename {
+        /// Its name or id
+        account: String,
+        /// The new name
+        name: String,
+    },
     /// Remove an account
     Rm {
         /// Its name or id

@@ -315,6 +315,10 @@ async fn manage(service: &Service, path: &str, body: Body) -> Response {
             let mut usage_history = None;
             let outcome = match command {
                 AiProxyCommand::Status => Ok(()),
+                AiProxyCommand::CheckUsage => {
+                    accounts.check_usage().await;
+                    Ok(())
+                }
                 AiProxyCommand::UsageHistory { account_id } => accounts
                     .usage_history(&account_id)
                     .await
@@ -336,6 +340,9 @@ async fn manage(service: &Service, path: &str, body: Body) -> Response {
                 } => accounts.add_token(id, &label, &token.0, made_ms).await,
                 AiProxyCommand::UseAccount { account_id } => accounts.use_account(&account_id),
                 AiProxyCommand::RemoveAccount { account_id } => accounts.remove(&account_id).await,
+                AiProxyCommand::RenameAccount { account_id, label } => {
+                    accounts.rename(&account_id, &label)
+                }
                 AiProxyCommand::SetAccountEnabled {
                     account_id,
                     enabled,
@@ -1274,6 +1281,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_usage_of_a_long_lived_account_is_asked_for_once_while_it_is_fresh() {
+        let h = harness(vec![account("a", "a-token", "uuid-a")]).await;
+        let add = token_command(Some("t1"), "Work", "sk-ant-oat01-one");
+        h.client.command(&add).await.unwrap();
+        for _ in 0..2 {
+            let status = h.client.command(&AiProxyCommand::CheckUsage).await.unwrap();
+            let work = status.accounts.iter().find(|a| a.id == "t1").unwrap();
+            assert_eq!(work.five_hour.as_ref().unwrap().utilization, 25.0);
+            assert_eq!(work.requests, 0, "a check is not a request of anybody");
+        }
+        let seen = h.fake.seen.lock().clone();
+        assert_eq!(seen.len(), 1, "not again, and not for a normal login");
+        assert_eq!(seen[0].0, "Bearer sk-ant-oat01-one");
+        assert!(seen[0].1.contains("haiku"), "{}", seen[0].1);
+
+        // A new token is asked at once; a refused one needs a login.
+        let add = token_command(Some("t1"), "Work", "sk-ant-oat01-two");
+        h.client.command(&add).await.unwrap();
+        h.fake
+            .replies
+            .lock()
+            .insert("sk-ant-oat01-two".into(), vec![401]);
+        let status = h.client.command(&AiProxyCommand::CheckUsage).await.unwrap();
+        assert!(
+            status
+                .accounts
+                .iter()
+                .any(|a| a.id == "t1" && a.needs_login)
+        );
+    }
+
+    #[tokio::test]
     async fn a_refused_long_lived_token_is_not_refreshed() {
         let h = harness(vec![account("a", "a-token", "uuid-a")]).await;
         let add = token_command(Some("t1"), "Work", "sk-ant-oat01-one");
@@ -1865,6 +1904,26 @@ mod tests {
         assert!(policy.accounts.is_empty(), "{policy:?}");
         // "Only `a`" with `a` gone permits nothing, rather than every other account.
         assert_eq!(h.message_in(Some("x"), "conv").await.0, 400);
+    }
+
+    #[tokio::test]
+    async fn an_account_gets_another_name_unless_it_is_empty_or_taken() {
+        let h = harness(vec![
+            account("a", "token-a", "uuid-a"),
+            account("b", "token-b", "uuid-b"),
+        ])
+        .await;
+        let rename = |label: &str| AiProxyCommand::RenameAccount {
+            account_id: "a".into(),
+            label: label.into(),
+        };
+        let status = h.client.command(&rename(" Work ")).await.unwrap();
+        assert_eq!(status.accounts[0].label, "Work");
+        // Another case of its own name is not taken.
+        assert!(h.client.command(&rename("work")).await.is_ok());
+        let taken = status.accounts[1].label.to_uppercase();
+        assert!(h.client.command(&rename(&taken)).await.is_err());
+        assert!(h.client.command(&rename("  ")).await.is_err());
     }
 
     #[tokio::test]

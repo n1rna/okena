@@ -3,6 +3,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use okena_core::ai_proxy::AiUsage;
+use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +11,8 @@ use std::time::Duration;
 
 pub const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
+/// The cheapest model, for requests that only ask for the quota.
+pub const QUOTA_PROBE_MODEL: &str = "claude-haiku-4-5-20251001";
 const AUTHORIZE_URL: &str = "https://claude.com/cai/oauth/authorize";
 const REDIRECT_URI: &str = "https://platform.claude.com/oauth/code/callback";
 const SCOPES: &str = "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
@@ -356,6 +359,30 @@ pub async fn fetch_usage(
         .json()
         .await?;
     Ok(parse_usage(&body))
+}
+
+/// The smallest request there is, as `claude` itself sends it to learn the quota:
+/// a long-lived token may only do inference, and every answer carries the
+/// usage in its headers, a 429 too.
+pub async fn probe_quota(
+    http: &reqwest::Client,
+    upstream: &Upstream,
+    access_token: &str,
+) -> reqwest::Result<(u16, HeaderMap)> {
+    let response = http
+        .post(format!("{}/v1/messages", upstream.api))
+        .timeout(CONTROL_TIMEOUT)
+        .bearer_auth(access_token)
+        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-beta", OAUTH_BETA)
+        .json(&serde_json::json!({
+            "model": QUOTA_PROBE_MODEL,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "quota"}],
+        }))
+        .send()
+        .await?;
+    Ok((response.status().as_u16(), response.headers().clone()))
 }
 
 /// Accepts both the `five_hour`/`seven_day` objects and the newer `limits` list.

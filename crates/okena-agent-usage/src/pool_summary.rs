@@ -6,7 +6,7 @@ use crate::pace::WorkingDays;
 use crate::pool::{self, PlanSize, RUNWAY_HORIZON_MS, Runway};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use okena_core::ai_proxy::{AiAccount, AiUsage};
+use okena_core::ai_proxy::{AiAccount, AiAccountRule, AiRoutingPolicy, AiUsage};
 use okena_core::api::{
     ApiPool, ApiPoolAccount, ApiPoolAccountHistory, ApiPoolAmount, ApiPoolNonstop, ApiPoolPace,
     ApiPoolToday, ApiUsageWindow, ApiUsageWindowKind,
@@ -105,12 +105,36 @@ pub fn summarize(
                     tier: tier_label(account).map(Into::into),
                     blocked: blocked.as_ref().map(|blocked| blocked.reason.clone()),
                     blocked_until: blocked.and_then(|blocked| blocked.until_ms).map(epoch_secs),
+                    in_use: false,
                     used_today_percent,
                     windows: account_windows(account),
                 }
             })
             .collect(),
     })
+}
+
+/// Mark the account that new requests go to under the machine's default
+/// `policy`: a preferred one with room, else the one that served last.
+pub fn mark_in_use(pool: &mut ApiPool, accounts: &[AiAccount], policy: &AiRoutingPolicy) {
+    let served = |id: &str| {
+        let account = accounts.iter().find(|account| account.id == id);
+        account.and_then(|account| account.last_used_ms)
+    };
+    let in_use = pool
+        .accounts
+        .iter()
+        .filter(|account| policy.rule(&account.id) != AiAccountRule::Forbid)
+        // Of equals the first, so the choice stays while nothing changes.
+        .rev()
+        .max_by_key(|account| {
+            let preferred = policy.rule(&account.id) == AiAccountRule::Prefer;
+            (account.blocked.is_none(), preferred, served(&account.id))
+        })
+        .map(|account| account.id.clone());
+    for account in &mut pool.accounts {
+        account.in_use = in_use.as_ref() == Some(&account.id);
+    }
 }
 
 /// [`summarize`] at the current minute, in the system time zone. Clients show
@@ -341,6 +365,26 @@ mod tests {
             utilization,
             resets_at_ms: Some(resets_at_ms),
         })
+    }
+
+    #[test]
+    fn the_account_in_use_is_the_one_new_requests_go_to() {
+        let mut accounts = [account("a"), account("b"), account("c")];
+        accounts[2].last_used_ms = Some(NOW_MS);
+        let mut policy = AiRoutingPolicy::default();
+        let in_use = |accounts: &[AiAccount], policy: &AiRoutingPolicy| {
+            let mut pool = summarize_at(accounts, &HashMap::new());
+            mark_in_use(&mut pool, accounts, policy);
+            let marked = pool.accounts.into_iter().filter(|a| a.in_use);
+            marked.map(|a| a.id).collect::<Vec<_>>()
+        };
+        assert_eq!(in_use(&accounts, &policy), ["c"], "served last");
+        policy.accounts.insert("b".into(), AiAccountRule::Prefer);
+        assert_eq!(in_use(&accounts, &policy), ["b"]);
+        accounts[1].five_hour = usage(100.0, NOW_MS + HOUR_MS);
+        assert_eq!(in_use(&accounts, &policy), ["c"], "the preferred is full");
+        policy.accounts.insert("c".into(), AiAccountRule::Forbid);
+        assert_eq!(in_use(&accounts, &policy), ["a"]);
     }
 
     fn sample(id: &str, at_secs: f64, limits: Vec<(&str, f64, f64, f64)>) -> UsageSample {

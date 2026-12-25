@@ -1714,7 +1714,10 @@ pub fn cli_project_worktree_setup(project: &str, set: Option<&str>, json_mode: b
         eprintln!("okena.yaml: {error}");
     }
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&reply).unwrap_or_default()
+        );
     } else {
         for line in worktree_setup_lines(&reply) {
             println!("{line}");
@@ -1777,7 +1780,10 @@ pub fn cli_project_sync_secrets(project: &str, json_mode: bool) -> i32 {
         }
     };
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&reply).unwrap_or_default()
+        );
     } else {
         let lines = sync_secrets_lines(&reply);
         if lines.is_empty() {
@@ -3405,11 +3411,18 @@ mod tests {
 
     #[test]
     fn a_skill_name_selects_one_and_none_selects_all() {
-        assert_eq!(super::select_skills(None).unwrap().len(), super::SKILLS.len());
+        assert_eq!(
+            super::select_skills(None).unwrap().len(),
+            super::SKILLS.len()
+        );
         let one = super::select_skills(Some("setup-okena")).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].0, "setup-okena");
-        assert!(super::select_skills(Some("nope")).unwrap_err().contains("setup-okena"));
+        assert!(
+            super::select_skills(Some("nope"))
+                .unwrap_err()
+                .contains("setup-okena")
+        );
     }
 
     #[test]
@@ -3553,6 +3566,7 @@ mod tests {
                     tier: Some("Max 5x".into()),
                     blocked: None,
                     blocked_until: None,
+                    in_use: false,
                     used_today_percent: 3.0,
                     windows: vec![
                         window("seven_day", ApiUsageWindowKind::Weekly, 12.4),
@@ -3565,6 +3579,7 @@ mod tests {
                     tier: None,
                     blocked: Some("7d limit".into()),
                     blocked_until: Some(1_782_371_508.4),
+                    in_use: false,
                     used_today_percent: 0.0,
                     windows: vec![window("seven_day", ApiUsageWindowKind::Weekly, 100.0)],
                 },

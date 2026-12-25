@@ -3,7 +3,7 @@
 //! machine's proxy, choosing the account each one uses, and telling the agents
 //! that stopped at a usage limit to continue. See `docs/reference/ai-proxy.md`.
 
-use crate::ai_proxy::{AiAccount, Secret};
+use crate::ai_proxy::{AiAccount, AiAccountRule, AiRoutingPolicy, Secret};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,7 +22,8 @@ pub enum ClaudeAccountsCommand {
         /// Without one the account gets a numbered name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
-        /// Give this long-lived account a new token instead.
+        /// Give this long-lived account a new token instead, on the machines
+        /// that have it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_id: Option<String>,
     },
@@ -42,8 +43,22 @@ pub enum ClaudeAccountsCommand {
     },
     /// Save every long-lived token on every connected machine.
     ShareAll,
+    /// Save one long-lived token of this machine on `machine`.
+    Share { account_id: String, machine: String },
+    /// Say how far `machine`, else this one, may use an account. Terminals of
+    /// a project with its own policy follow that instead, except for `paused`.
+    SetAccess {
+        /// `None` for the accounts added later: `allow` or `never`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<String>,
+        access: ClaudeAccountAccess,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
+    },
+    /// Give an account another name on every machine that has it.
+    Rename { account_id: String, label: String },
     /// Remove an account on `machine`, else here, and with `everywhere` on
-    /// every connected machine too.
+    /// every connected machine too, also when it is not here.
     Remove {
         account_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +81,30 @@ pub enum ClaudeAccountsCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
     },
+}
+
+/// How far a machine may use an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAccountAccess {
+    /// Before the other accounts, while it has room. One account at a time.
+    First,
+    Allow,
+    Never,
+    /// By no terminal, also not of a project with its own policy.
+    Paused,
+}
+
+impl ClaudeAccountAccess {
+    /// What `policy`, the machine's default one, says about `account`.
+    pub fn of(account: &AiAccount, policy: &AiRoutingPolicy) -> Self {
+        match policy.rule(&account.id) {
+            _ if !account.enabled => Self::Paused,
+            AiAccountRule::Prefer => Self::First,
+            AiAccountRule::Allow => Self::Allow,
+            AiAccountRule::Forbid => Self::Never,
+        }
+    }
 }
 
 /// How far a sign-in in the browser is.
@@ -106,6 +145,9 @@ pub struct ClaudeAccountsPeer {
     pub accounts: Vec<AiAccount>,
     #[serde(default)]
     pub preferred: Vec<String>,
+    /// Its default policy.
+    #[serde(default)]
+    pub policy: AiRoutingPolicy,
     #[serde(default)]
     pub routed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +165,8 @@ pub struct ClaudeAccountsState {
     /// New terminals here go through the AI proxy.
     #[serde(default)]
     pub routed: bool,
+    /// The connected machines the command was about; all of them for a
+    /// `Status` with `peers`.
     #[serde(default)]
     pub peers: Vec<ClaudeAccountsPeer>,
     /// The sign-in going on, or how the last one ended.

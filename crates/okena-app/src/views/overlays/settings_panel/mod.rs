@@ -8,6 +8,7 @@ mod components;
 mod controls;
 mod footer;
 mod header;
+mod render_ai_accounts;
 mod render_ai_proxy;
 mod render_ai_sharing;
 mod render_automations;
@@ -1311,6 +1312,7 @@ impl SettingsPanel {
         self.shell_dropdown_open = false;
         self.session_backend_dropdown_open = false;
         self.project_dropdown_open = false;
+        self.ai_sharing.open_cell = None;
     }
 
     fn has_open_dropdown(&self) -> bool {
@@ -1319,6 +1321,7 @@ impl SettingsPanel {
             || self.session_backend_dropdown_open
             || self.start_page_shell_dropdown_open
             || self.project_dropdown_open
+            || self.ai_sharing.open_cell.is_some()
     }
 
     /// Switch to a different project (or "User" if None)
@@ -1716,6 +1719,8 @@ impl Render for SettingsPanel {
                 if this.has_open_dropdown() {
                     this.close_all_dropdowns();
                     cx.notify();
+                } else if this.ai_sharing.row_edit.take().is_some() {
+                    cx.notify();
                 } else {
                     this.close(cx);
                 }
@@ -1776,6 +1781,12 @@ impl Render for SettingsPanel {
                                 bounds,
                                 self.render_project_dropdown_overlay(cx),
                             ))
+                        },
+                    )
+                    .when_some(
+                        self.render_ai_access_overlay(cx),
+                        |modal, (bounds, overlay)| {
+                            modal.child(dropdown_anchored_below(bounds, overlay))
                         },
                     )
                     .when_some(font_overlay, |modal, (setting, bounds)| {

@@ -936,6 +936,32 @@ impl RemoteConnectionManager {
         })
     }
 
+    /// Post an action on its own, past the FIFO of `send_action`: for one that
+    /// can take long and does not depend on what was sent before.
+    pub fn post_action(
+        &self,
+        connection_id: &str,
+        action: ActionRequest,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<serde_json::Value, String>> {
+        let Some(connection) = self.connections.get(connection_id) else {
+            return Task::ready(Err(format!("Connection {connection_id} not found")));
+        };
+        let config = connection.config().clone();
+        let Some(token) = config.effective_auth_token() else {
+            return Task::ready(Err("No auth token for remote connection".to_string()));
+        };
+        let request = self.runtime.spawn(async move {
+            okena_transport::remote_action::post_action_async(&config, &token, action).await
+        });
+        cx.background_executor().spawn(async move {
+            request
+                .await
+                .unwrap_or_else(|error| Err(format!("Request failed: {error}")))
+                .map(Option::unwrap_or_default)
+        })
+    }
+
     /// Send through the same FIFO as `send_action` and return the API response.
     /// Void responses use the canonical `{"ok": true}` envelope.
     pub fn send_action_with_result(

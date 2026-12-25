@@ -9,8 +9,7 @@ use crate::views::components::simple_input::{SimpleInput, SimpleInputState};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use okena_core::ai_proxy::{
-    AiAccount, AiAccountRule, AiLoginState, AiProxyCommand, AiProxyState, AiProxyStatus,
-    AiRoutingPolicy, AiUsage,
+    AiAccount, AiAccountRule, AiProxyCommand, AiProxyState, AiProxyStatus, AiRoutingPolicy, AiUsage,
 };
 use okena_core::api::ActionRequest;
 use okena_core::claude_accounts::ClaudeAccountsCommand;
@@ -38,6 +37,13 @@ pub(super) struct AiProxyPanel {
 }
 
 impl AiProxyPanel {
+    pub(super) fn status(&self) -> Option<&AiProxyStatus> {
+        match &self.load {
+            AiProxyLoad::Loaded(state) => state.status.as_ref(),
+            AiProxyLoad::NotLoaded | AiProxyLoad::Loading => None,
+        }
+    }
+
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
             load: AiProxyLoad::NotLoaded,
@@ -107,42 +113,18 @@ impl SettingsPanel {
         let t = theme(cx);
         let enabled = settings_entity(cx).read(cx).settings.ai_proxy_enabled;
         if enabled && matches!(self.ai_proxy.load, AiProxyLoad::NotLoaded) {
-            self.ai_proxy_command(AiProxyCommand::Status, cx);
+            self.ai_proxy_command(AiProxyCommand::CheckUsage, cx);
         }
 
-        let toggle = settings_row_with_desc(
-            "ai-proxy-enabled",
-            "Route Claude Through the AI Proxy",
-            "New terminals get ANTHROPIC_BASE_URL pointing at a local proxy that spreads \
-             requests over the accounts below. Running terminals keep their environment.",
-            &t,
-            cx,
-            false,
-        )
-        .child(
-            toggle_switch("ai-proxy-enabled-toggle", enabled, &t).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    settings_entity(cx).update(cx, |state, cx| {
-                        state.set_ai_proxy_enabled(!enabled, cx);
-                    });
-                    if !enabled {
-                        this.ai_proxy_command(AiProxyCommand::Status, cx);
-                    }
-                }),
-            ),
-        );
-
-        let content = div()
-            .child(section_header("AI Proxy", &t, cx))
-            .child(section_container(&t).child(toggle));
         if !enabled {
-            return content;
+            return div()
+                .child(section_header("AI Proxy", &t, cx))
+                .child(section_container(&t).child(self.render_ai_proxy_off(cx)));
         }
 
         let state = match &self.ai_proxy.load {
             AiProxyLoad::NotLoaded | AiProxyLoad::Loading => {
-                return content.child(section_header("Accounts", &t, cx)).child(
+                return div().child(section_header("Accounts", &t, cx)).child(
                     section_container(&t)
                         .child(empty_state("Starting AI proxy...", &t, cx).py(px(16.0))),
                 );
@@ -154,146 +136,90 @@ impl SettingsPanel {
         let busy = self.ai_proxy.busy;
         // One login at a time: logging an account in again shows under that
         // account, a new account's login under Add Account.
-        let login = state
-            .status
-            .as_ref()
+        let login = self
+            .ai_proxy
+            .status()
             .and_then(|status| status.logins.last().cloned());
-        let relogin_of = login.as_ref().and_then(|login| {
+        let relogin = login.as_ref().and_then(|login| {
             let account_id = self.ai_proxy.relogin_account.as_ref()?;
-            state
-                .status
-                .as_ref()?
-                .accounts
-                .iter()
-                .find(|account| &account.id == account_id && account.label == login.label)
-                .map(|account| account.id.clone())
+            let mut accounts = self.ai_proxy.status()?.accounts.iter();
+            accounts
+                .any(|account| &account.id == account_id && account.label == login.label)
+                .then(|| (account_id.clone(), login.clone()))
         });
-        let mut accounts = section_container(&t);
-        match &state.status {
-            Some(status) if status.accounts.is_empty() => {
-                accounts = accounts.child(
-                    empty_state(
-                        "No accounts yet. Until one is added, requests use each terminal's own Claude login.",
-                        &t,
-                        cx,
-                    )
-                    .py(px(16.0)),
-                );
-            }
-            Some(status) => {
-                let count = status.accounts.len();
-                for (index, account) in status.accounts.iter().enumerate() {
-                    let has_border = index + 1 < count;
-                    let relogin = login
-                        .clone()
-                        .filter(|_| relogin_of.as_deref() == Some(account.id.as_str()));
-                    accounts = accounts.child(self.render_ai_account(
-                        account,
-                        status.routing.default.rule(&account.id) == AiAccountRule::Prefer,
-                        has_border && relogin.is_none(),
-                        busy,
-                        cx,
-                    ));
-                    if let Some(login) = relogin {
-                        accounts = accounts
-                            .child(self.render_ai_login_finish(login, has_border, busy, cx));
-                    }
-                }
-            }
-            None => {}
-        }
 
-        // Only these work on more than one machine.
-        let long_lived = |status: &AiProxyStatus| {
-            let mut accounts = status.accounts.iter();
-            accounts.any(|account| account.token_ends_ms.is_some())
+        let add = match login.filter(|_| relogin.is_none()) {
+            None => self.render_claude_account_add(cx).into_any_element(),
+            Some(login) => section_container(&t)
+                .child(self.render_ai_login_finish(login, false, busy, cx))
+                .into_any_element(),
         };
-        let can_copy = self.has_ai_peers() && state.status.as_ref().is_some_and(long_lived);
-        let mut content = content
-            .child(section_header("Accounts", &t, cx))
-            .child(accounts)
-            .child(
-                div()
-                    .px(px(4.0))
-                    .pt(px(6.0))
-                    .flex()
-                    .justify_end()
-                    .gap(px(6.0))
-                    .when(can_copy, |row| {
-                        row.child(
-                            button("ai-proxy-copy", "Copy to All Machines", &t).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.ai_sharing_command(ClaudeAccountsCommand::ShareAll, cx);
-                                }),
-                            ),
-                        )
-                    })
-                    .child(
-                        button(
-                            "ai-proxy-refresh",
-                            if busy || self.ai_sharing_busy() {
-                                "Refreshing..."
-                            } else {
-                                "Refresh"
-                            },
-                            &t,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ai_proxy_command(AiProxyCommand::Status, cx);
-                            this.ai_sharing_command(
-                                ClaudeAccountsCommand::Status { peers: true },
-                                cx,
-                            );
-                        })),
-                    ),
-            )
-            .child(self.render_ai_sharing_messages(cx));
-
-        if let Some(failure) = &state.failure {
-            content = content.child(
-                div()
-                    .px(px(4.0))
-                    .pt(px(8.0))
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.term_red))
-                    .child(failure.clone()),
-            );
-        }
-
-        content = content
+        let mut content = div()
             .child(section_header("Add Account", &t, cx))
-            .child(match login.filter(|_| relogin_of.is_none()) {
-                None => self.render_claude_account_add(cx).into_any_element(),
-                Some(login) => section_container(&t)
-                    .child(self.render_ai_login_finish(login, false, busy, cx))
-                    .into_any_element(),
-            })
-            .child(self.render_ai_machines(cx));
-
-        if let Some(status) = state
-            .status
-            .as_ref()
-            .filter(|status| !status.accounts.is_empty())
-        {
-            content = content
-                .child(section_header("Default Policy", &t, cx))
-                .child(section_note(
-                    "Accounts that terminals of projects without their own policy may use.",
-                    &t,
-                    cx,
-                ))
-                .child(self.render_policy_editor(
-                    PolicyTarget::Default,
-                    &status.routing.default,
-                    status,
-                    busy,
-                    cx,
-                ))
-                .child(section_header("Project Policies", &t, cx))
-                .child(self.render_project_policies(status, busy, cx));
+            .child(add);
+        if let Some(status) = &state.status {
+            content = content.child(self.render_ai_accounts(status, relogin, cx));
         }
-
+        if let Some(failure) = &state.failure {
+            content =
+                content.child(section_note(failure.clone(), &t, cx).text_color(rgb(t.term_red)));
+        }
+        if let Some(status) = state.status.filter(|status| !status.accounts.is_empty()) {
+            content = content
+                .child(section_header("Project Policies", &t, cx))
+                .child(self.render_project_policies(&status, busy, cx));
+        }
         content
+    }
+
+    /// The way in while the proxy is off here. Once it is on, the switch is in
+    /// the accounts table, next to the other machines'.
+    fn render_ai_proxy_off(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        settings_row_with_desc(
+            "ai-proxy-enabled",
+            "Route Claude Through the AI Proxy",
+            "Keep several Claude accounts and switch between them, here and on your connected \
+             machines. Applies to new terminals; running ones keep their login.",
+            &t,
+            cx,
+            false,
+        )
+        .child(
+            toggle_switch("ai-proxy-enabled-toggle", false, &t).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    settings_entity(cx).update(cx, |state, cx| {
+                        state.set_ai_proxy_enabled(true, cx);
+                    });
+                    this.ai_proxy_command(AiProxyCommand::CheckUsage, cx);
+                }),
+            ),
+        )
+    }
+
+    /// Give an account of this machine a new login.
+    pub(super) fn log_in_again(
+        &mut self,
+        account_id: &str,
+        label: &str,
+        long_lived: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if long_lived {
+            let account_id = Some(account_id.to_owned());
+            self.ai_sharing_command(
+                ClaudeAccountsCommand::SignIn {
+                    label: None,
+                    account_id,
+                },
+                cx,
+            );
+        } else if !self.ai_proxy.busy {
+            self.ai_proxy.relogin_account = Some(account_id.to_owned());
+            let label = label.to_owned();
+            self.ai_proxy_command(AiProxyCommand::StartLogin { label }, cx);
+        }
     }
 
     /// Settings → (project) → AI Proxy: the project's routing policy.
@@ -345,14 +271,8 @@ impl SettingsPanel {
             ));
         }
         if let Some(failure) = &state.failure {
-            content = content.child(
-                div()
-                    .px(px(4.0))
-                    .pb(px(8.0))
-                    .text_size(ui_text_ms(cx))
-                    .text_color(rgb(t.term_red))
-                    .child(failure.clone()),
-            );
+            content =
+                content.child(section_note(failure.clone(), &t, cx).text_color(rgb(t.term_red)));
         }
         let Some(status) = state.status else {
             return content;
@@ -418,19 +338,15 @@ impl SettingsPanel {
         match own_policy {
             None => content.child(section_note(
                 format!(
-                    "Uses the default policy: {}.",
+                    "Uses what this machine allows: {}.",
                     policy_summary(&status.routing.default, &status.accounts)
                 ),
                 &t,
                 cx,
             )),
-            Some(policy) => content.child(self.render_policy_editor(
-                PolicyTarget::Project(daemon_id),
-                &policy,
-                &status,
-                busy,
-                cx,
-            )),
+            Some(policy) => {
+                content.child(self.render_policy_editor(daemon_id, &policy, &status, busy, cx))
+            }
         }
     }
 
@@ -438,7 +354,7 @@ impl SettingsPanel {
     /// sends the whole policy.
     fn render_policy_editor(
         &self,
-        target: PolicyTarget,
+        project_id: String,
         policy: &AiRoutingPolicy,
         status: &AiProxyStatus,
         busy: bool,
@@ -450,7 +366,10 @@ impl SettingsPanel {
             if busy {
                 return;
             }
-            let command = target.command(policy);
+            let command = AiProxyCommand::SetProjectPolicy {
+                project_id: project_id.clone(),
+                policy: Some(policy),
+            };
             let _ = this.update(cx, |this, cx| this.ai_proxy_command(command, cx));
         };
         // Listing every current account keeps their rules when `others` changes:
@@ -610,99 +529,7 @@ impl SettingsPanel {
         list
     }
 
-    fn render_ai_account(
-        &self,
-        account: &AiAccount,
-        preferred: bool,
-        has_border: bool,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = theme(cx);
-        let title = account_title(account);
-        let details = account_details(account);
-        let login_state = account.login_state(now_ms());
-        let long_lived = account.token_ends_ms.is_some();
-        let id = account.id.clone();
-        let enabled = account.enabled;
-        let toggle_id = id.clone();
-        let relogin_label = account.label.clone();
-        let relogin_id = id.clone();
-        settings_row_with_desc(
-            format!("ai-account-{id}"),
-            &title,
-            &details,
-            &t,
-            cx,
-            has_border,
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(self.render_ai_use(&id, account, preferred, None, cx))
-                .when(login_state != AiLoginState::Ok, |row| {
-                    row.child(
-                        button(format!("ai-account-relogin-{id}"), "Log In Again", &t).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if long_lived {
-                                    let account_id = Some(relogin_id.clone());
-                                    this.ai_sharing_command(
-                                        ClaudeAccountsCommand::SignIn {
-                                            label: None,
-                                            account_id,
-                                        },
-                                        cx,
-                                    );
-                                    return;
-                                }
-                                if busy {
-                                    return;
-                                }
-                                this.ai_proxy.relogin_account = Some(relogin_id.clone());
-                                this.ai_proxy_command(
-                                    AiProxyCommand::StartLogin {
-                                        label: relogin_label.clone(),
-                                    },
-                                    cx,
-                                );
-                            }),
-                        ),
-                    )
-                })
-                .child(
-                    toggle_switch(format!("ai-account-enabled-{id}"), enabled, &t).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            if !busy {
-                                this.ai_proxy_command(
-                                    AiProxyCommand::SetAccountEnabled {
-                                        account_id: toggle_id.clone(),
-                                        enabled: !enabled,
-                                    },
-                                    cx,
-                                );
-                            }
-                        }),
-                    ),
-                )
-                .child(
-                    button(format!("ai-account-remove-{id}"), "Remove", &t).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.ai_proxy_command(
-                                AiProxyCommand::RemoveAccount {
-                                    account_id: id.clone(),
-                                },
-                                cx,
-                            );
-                        },
-                    )),
-                ),
-        )
-    }
-
-    fn render_ai_login_finish(
+    pub(super) fn render_ai_login_finish(
         &self,
         login: okena_core::ai_proxy::AiPendingLogin,
         has_border: bool,
@@ -792,7 +619,7 @@ impl SettingsPanel {
     }
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
@@ -810,44 +637,6 @@ pub(super) fn account_title(account: &AiAccount) -> String {
     title
 }
 
-/// Usage and login state in one line.
-pub(super) fn account_details(account: &AiAccount) -> String {
-    let now = now_ms();
-    let mut details = vec![
-        usage_text("5h", account.five_hour.as_ref(), now),
-        usage_text("7d", account.seven_day.as_ref(), now),
-    ];
-    let login_state = account.login_state(now);
-    if login_state == AiLoginState::Rejected {
-        details.insert(0, "Login rejected, log in again".into());
-    } else if !account.enabled {
-        details.insert(0, "Disabled".into());
-    } else if let Some(period) = account.exhausted_period(now) {
-        details.insert(0, format!("{period} limit reached"));
-    } else if let Some(until) = account.cooldown_until_ms.filter(|until| *until > now) {
-        details.insert(
-            0,
-            format!("429 cooldown for {}", format_remaining(until - now)),
-        );
-    }
-    details.push(format!("{} requests", account.requests));
-    if let Some(ends) = account.token_ends_ms {
-        let days = (ends - now).max(0) / (24 * 60 * 60 * 1000);
-        if login_state == AiLoginState::Expiring {
-            details.insert(0, format!("Ends in {days} days, log in again soon"));
-        }
-    } else if let Some(days) = account.login_age_days(now) {
-        let age = login_age_text(days);
-        if login_state == AiLoginState::Expiring {
-            details.insert(0, format!("{age}, log in again soon"));
-        } else {
-            details.push(age);
-        }
-    }
-    details.join(" \u{2022} ")
-}
-
-/// The policy a [`SettingsPanel::render_policy_editor`] edits.
 /// Send one command to the local daemon's AI proxy. Blocking.
 pub(crate) fn send_ai_proxy_command(
     endpoint: &DaemonEndpoint,
@@ -867,25 +656,6 @@ pub(crate) fn send_ai_proxy_command(
         status: None,
         failure: Some(failure),
     })
-}
-
-#[derive(Clone)]
-enum PolicyTarget {
-    Default,
-    /// The local daemon's project id.
-    Project(String),
-}
-
-impl PolicyTarget {
-    fn command(&self, policy: AiRoutingPolicy) -> AiProxyCommand {
-        match self {
-            Self::Default => AiProxyCommand::SetDefaultPolicy { policy },
-            Self::Project(project_id) => AiProxyCommand::SetProjectPolicy {
-                project_id: project_id.clone(),
-                policy: Some(policy),
-            },
-        }
-    }
 }
 
 /// The local daemon's id of a mirrored project; `None` for a project of
@@ -925,7 +695,7 @@ fn policy_summary(policy: &AiRoutingPolicy, accounts: &[AiAccount]) -> String {
     parts.join(" \u{2022} ")
 }
 
-fn usage_text(window: &str, usage: Option<&AiUsage>, now: i64) -> String {
+pub(super) fn usage_text(window: &str, usage: Option<&AiUsage>, now: i64) -> String {
     match usage {
         None => format!("{window} unknown"),
         Some(usage) => match usage.resets_at_ms.filter(|reset| *reset > now) {

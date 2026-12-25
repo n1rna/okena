@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
-const QUOTA_PROBE_MODEL: &str = "claude-haiku-4-5-20251001";
+use crate::oauth::QUOTA_PROBE_MODEL;
 
 pub struct Relay {
     pub accounts: Arc<Accounts>,

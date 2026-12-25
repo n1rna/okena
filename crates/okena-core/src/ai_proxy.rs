@@ -200,6 +200,9 @@ pub const PLACEHOLDER_TOKEN: &str = "sk-ant-oat01-okena-proxy";
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum AiProxyCommand {
     Status,
+    /// `Status`, after asking the provider for the usage of long-lived
+    /// accounts whose usage is unknown or old. Sent while somebody looks.
+    CheckUsage,
     /// Load one account's persisted quota samples without enlarging status snapshots.
     UsageHistory {
         account_id: String,
@@ -236,6 +239,10 @@ pub enum AiProxyCommand {
     },
     RemoveAccount {
         account_id: String,
+    },
+    RenameAccount {
+        account_id: String,
+        label: String,
     },
     SetAccountEnabled {
         account_id: String,
