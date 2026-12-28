@@ -117,6 +117,64 @@ pub fn is_system(
             .is_some_and(own)
 }
 
+/// What part an agent plays among the others, told by a small mark before its
+/// name. A thread on its own has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AgentPart {
+    /// Answers for a spec, or is writing one.
+    Spec,
+    /// The orchestrator that builds a spec or a project.
+    Builder,
+    /// Runs agents of its own.
+    Orchestrator,
+    /// Works for an orchestrator, or on a ticket another agent gave it.
+    Worker,
+}
+
+impl AgentPart {
+    fn of(
+        p: &okena_workspace::state::ProjectData,
+        workspace: &okena_workspace::state::Workspace,
+    ) -> Option<Self> {
+        use okena_core::harness::AgentPurpose;
+        let role = p.agent.as_ref().and_then(|a| a.orchestrator.as_ref());
+        if role.is_some_and(|r| r.on && r.builds.is_some()) {
+            return Some(Self::Builder);
+        }
+        if matches!(
+            p.purpose(),
+            Some(AgentPurpose::SpecOwner { .. } | AgentPurpose::SpecDraft { .. })
+        ) {
+            return Some(Self::Spec);
+        }
+        if p.is_orchestrator() {
+            return Some(Self::Orchestrator);
+        }
+        // One started beside another agent is nested under it too, and is a
+        // thread all the same.
+        let starter = workspace.project(p.started_by.as_deref()?)?;
+        (starter.is_orchestrator() || p.linked_tasks().next().is_some()).then_some(Self::Worker)
+    }
+
+    /// Its icon, the one the spec's page has for it, and its name.
+    fn look(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Spec => ("icons/edit.svg", "Spec agent"),
+            Self::Builder => ("icons/network.svg", "Builder"),
+            Self::Orchestrator => ("icons/network.svg", "Orchestrator"),
+            Self::Worker => ("icons/bot.svg", "Worker"),
+        }
+    }
+
+    fn color(self, t: &okena_ui::theme::ThemeColors) -> u32 {
+        match self {
+            Self::Spec => t.term_cyan,
+            Self::Builder | Self::Orchestrator => t.term_magenta,
+            Self::Worker => t.text_muted,
+        }
+    }
+}
+
 /// A session row: the project, its kind, and what it is working on.
 pub(super) struct SessionRow {
     pub(super) info: SidebarProjectInfo,
@@ -146,8 +204,8 @@ pub(super) struct SessionRow {
     pub(super) repos: Vec<(String, String)>,
     /// Whether it is its machine's orchestrator, which the list keeps on top.
     pub(super) orchestrator: bool,
-    /// Whether it has the orchestrator role: it runs agents of its own.
-    pub(super) leads: bool,
+    /// The part it plays, as the workspace tells; see [`Sidebar::part_of`].
+    pub(super) part: Option<AgentPart>,
     /// How long ago it was last active ("5 min ago"); set by the Active view,
     /// which is ordered by it.
     pub(super) last_active: Option<String>,
@@ -455,7 +513,7 @@ impl Sidebar {
                 p.purpose(),
                 Some(okena_core::harness::AgentPurpose::Orchestrator)
             ),
-            leads: p.is_orchestrator(),
+            part: AgentPart::of(p, workspace),
             last_active: None,
             spec: p
                 .agent
@@ -806,6 +864,56 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// The part `row`'s agent plays. A spec's owner may be a session that was
+    /// started as something else, which only its machine's factory knows.
+    fn part_of(&self, row: &SessionRow, cx: &App) -> Option<AgentPart> {
+        let owns = || {
+            let factory = cx.try_global::<super::GlobalFactory>();
+            factory.into_iter().flat_map(|f| &f.0).any(|(machine, f)| {
+                let id = okena_transport::client::make_prefixed_id(machine, "");
+                let id = row.info.id.strip_prefix(id.as_str());
+                id.is_some_and(|id| f.owners.iter().any(|o| o.session == id))
+            })
+        };
+        match row.part {
+            // The machine's own has a face among the residents.
+            _ if row.orchestrator => None,
+            Some(AgentPart::Builder) => row.part,
+            _ if owns() => Some(AgentPart::Spec),
+            part => part,
+        }
+    }
+
+    /// The mark of `part`; `place` keeps it apart where an agent is drawn
+    /// twice.
+    fn render_part(
+        part: Option<AgentPart>,
+        place: &str,
+        id: &str,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let part = part?;
+        let t = theme(cx);
+        let (icon, name) = part.look();
+        let key = format!("{place}-part-{id}");
+        Some(
+            div()
+                .id(SharedString::from(key.clone()))
+                .debug_selector(move || key)
+                .flex_shrink_0()
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(11.0))
+                        .text_color(rgb(part.color(&t))),
+                )
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(name).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    }
+
     /// A session as one line: its state dot, ticket, title and state. A
     /// click opens it. `selector` names it for tests: `agent-card` under its
     /// group, `needs-you` in the Active view's strip.
@@ -867,6 +975,7 @@ impl Sidebar {
             .when_some(dim, |d, dim| d.opacity(dim))
             .when(!focused, |d| d.hover(move |s| s.bg(hover_fill).opacity(1.0)))
             .child(super::look::state_indicator(&id, row.card, state_color))
+            .children(Self::render_part(self.part_of(row, cx), selector, &id, cx))
             .children(key.map(|key| {
                 div()
                     .flex_shrink_0()
@@ -1219,6 +1328,7 @@ impl Sidebar {
                             .min_w_0()
                             .items_center()
                             .gap(px(6.0))
+                            .children(Self::render_part(self.part_of(row, cx), "agent-card", &id, cx))
                             .child(if renaming {
                                 sidebar_rename_input(
                                     ElementId::Name(format!("agent-rename-{id}").into()),
@@ -1269,22 +1379,6 @@ impl Sidebar {
                             .items_center()
                             .gap(px(5.0))
                             .text_size(ui_text_ms(cx))
-                            .children((row.leads && !row.orchestrator).then(|| {
-                                let id = row.info.id.clone();
-                                div()
-                                    .id(SharedString::from(format!("agent-leads-{id}")))
-                                    .debug_selector(move || format!("agent-leads-{id}"))
-                                    .flex_shrink_0()
-                                    .child(
-                                        svg()
-                                            .path("icons/network.svg")
-                                            .size(px(12.0))
-                                            .text_color(rgb(t.term_magenta)),
-                                    )
-                                    .tooltip(|window, cx| {
-                                        gpui_component::tooltip::Tooltip::new("Orchestrator").build(window, cx)
-                                    })
-                            }))
                             .child(self.render_agent_badge(row, kind_color, &shows, cx))
                             .children(
                                 (!Self::badge_is_coding_agent(row) && shows(AgentCardPart::Agent))

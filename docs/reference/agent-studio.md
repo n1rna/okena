@@ -277,12 +277,18 @@ canvas, with **Back** to the page.
 
 With no build the page is drawn from the project's tickets.
 
+**Work without a spec**, a Linear project no change is found for, has the same
+page with **No spec** in place of the stages: no spec agent, and its tickets
+where the spec's task groups would be. This shows once the project was read;
+the change is looked for in its write-up, its tickets and the sessions on it.
+
 Esc steps back one thing at a time: a large wireframe, the drawer, a revision's
 page, then the studio. Moving the studio to another centre
 starts it on the spec page again.
 
 The run and tickets are read as for the Map. The change's text comes from
-`SpecChangeLocate` and the spec's Library origin from `LibraryOrigins`, each at
+`SpecChangeLocate`, with the Library origin it belongs to (a worktree belongs to
+its repository's), and the origins from `LibraryOrigins`, each at
 most once a minute; owners and revisions come from the mirrored factory state
 (`GlobalFactory`).
 

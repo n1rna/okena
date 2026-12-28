@@ -124,6 +124,11 @@ shown verbatim.
   (`okena_workspace::agent_list_settings`).
 - **Delete…** in an agent's menu opens the agent on its delete card, as
   `DeleteAgentSession` does; nothing goes until that is confirmed.
+- **Part** — a small mark before an agent's name in the Agents list
+  (`AgentPart`): a pencil for the agent that owns or writes a spec, the network
+  icon for an orchestrator (**Builder** on hover when it builds a spec or
+  project), a robot for a worker, which an orchestrator started or which has a
+  ticket another agent gave it. A thread on its own has none.
 - **Switcher (`Cmd+P`)** — the active space's agent sessions in the Agents
   list's order and headings (`Sidebar::agent_outline`, the same order Next
   Agent steps through), then projects and closed sessions; it opens on the

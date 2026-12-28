@@ -553,7 +553,11 @@ pub fn change_status(projects: &[ProjectData], project_id: &str) -> ActionResult
 /// link and checkouts name, the workspace's projects that hold an `openspec/`
 /// tree, and the machine's registered OpenSpec stores. Blocking, like
 /// [`change_status`].
-pub fn locate_change(projects: &[ProjectData], change: &str) -> ActionResult {
+pub fn locate_change(
+    projects: &[ProjectData],
+    settings: &AppSettings,
+    change: &str,
+) -> ActionResult {
     if !okena_core::specs::is_kebab_id(change) {
         return ActionResult::Err(format!("not a change id: {change}"));
     }
@@ -562,11 +566,19 @@ pub fn locate_change(projects: &[ProjectData], change: &str) -> ActionResult {
         .into_iter()
         .map(|s| s.root);
     let roots = locate_roots(projects, change, stores);
-    let status = okena_openspec::progress::change_status(
+    let mut status = okena_openspec::progress::change_status(
         SpecLink::to_change(change),
         &roots,
         &okena_openspec::progress::git_show,
     );
+    let source = status.source.as_deref().unwrap_or_default();
+    let read_in = source
+        .split_once("/openspec/changes/")
+        .map(|(root, _)| root);
+    let root = read_in.or_else(|| status.link.as_ref()?.root.as_deref());
+    status.origin = root
+        .and_then(|root| super::spec_origin(projects, settings, root).ok())
+        .map(|(key, _)| key);
     to_result(status)
 }
 
@@ -986,7 +998,7 @@ mod tests {
         assert!(status.found());
         assert_eq!(status.progress(), (1, 2));
         assert!(matches!(
-            locate_change(&projects, "../nope"),
+            locate_change(&projects, &AppSettings::default(), "../nope"),
             ActionResult::Err(_)
         ));
     }

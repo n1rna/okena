@@ -982,7 +982,7 @@ pub fn execute_action(
         }
         // Likewise: the daemon looks for a change off the lock.
         ActionRequest::SpecChangeLocate { change } => {
-            spec_work::locate_change(&ws.data.projects, &change)
+            spec_work::locate_change(&ws.data.projects, settings, &change)
         }
         // Likewise a disk read the daemon answers off the lock.
         ActionRequest::AgentStudio { project_id } => {

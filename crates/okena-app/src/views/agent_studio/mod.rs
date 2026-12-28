@@ -577,20 +577,23 @@ impl AgentStudio {
                     Ok(runs) => Ok(okena_core::project_run::shown(runs)),
                     Err(e) => Err(e),
                 };
-                // With no run, the project's tickets as the tracker has them.
+                // With no run, the project's tickets as the tracker has them;
+                // with one that names no spec, what the project says of it.
                 let tickets = match &run {
-                    Ok(None) if tickets_due => client
-                        .post_action(ActionRequest::TaskGroupDetail {
-                            provider: want.provider.clone(),
-                            axis: okena_core::tasks::GroupAxis::Project,
-                            group_id: want.group_id.clone(),
-                        })
-                        .and_then(|v| v.ok_or_else(|| "no project came back".to_string()))
-                        .and_then(|v| {
-                            serde_json::from_value::<okena_core::tasks::TaskGroupDetail>(v)
-                                .map_err(|e| format!("unexpected project: {e}"))
-                        })
-                        .map(Some),
+                    Ok(run) if tickets_due && run.as_ref().is_none_or(|r| r.change().is_none()) => {
+                        client
+                            .post_action(ActionRequest::TaskGroupDetail {
+                                provider: want.provider.clone(),
+                                axis: okena_core::tasks::GroupAxis::Project,
+                                group_id: want.group_id.clone(),
+                            })
+                            .and_then(|v| v.ok_or_else(|| "no project came back".to_string()))
+                            .and_then(|v| {
+                                serde_json::from_value::<okena_core::tasks::TaskGroupDetail>(v)
+                                    .map_err(|e| format!("unexpected project: {e}"))
+                            })
+                            .map(Some)
+                    }
                     _ => Ok(None),
                 };
                 (run, tickets)

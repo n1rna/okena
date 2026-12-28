@@ -84,6 +84,8 @@ pub(super) struct SpecState {
     /// The root a session on the change names.
     change_root: Option<String>,
     status: Option<SpecChangeStatus>,
+    /// The project was read, so having no change means it has no spec.
+    looked: bool,
     origins: Option<Vec<LibraryOrigin>>,
     /// The change last read, and when.
     read: Option<(String, Instant)>,
@@ -384,6 +386,11 @@ impl AgentStudio {
             .or_else(|| self.spec.change.clone())
     }
 
+    /// Work with tickets and agents that no spec describes.
+    fn no_spec(&self) -> bool {
+        self.spec.looked && self.change().is_none()
+    }
+
     /// Find the project's change and read it from the machine's disk, at most
     /// once a minute. `detail` is the project when it was just read.
     pub(super) fn refresh_spec(
@@ -394,6 +401,7 @@ impl AgentStudio {
         let Some(centre) = self.project.clone() else {
             return;
         };
+        self.spec.looked |= detail.is_some();
         if let Some(change) = &centre.change {
             let on = sessions_on_change(self.ctx.workspace.read(cx).projects(), change);
             self.spec.change = Some(change.clone());
@@ -472,6 +480,9 @@ impl AgentStudio {
         };
         if let Some(owner) = factory.and_then(|f| f.owner(&change)) {
             return Ok(owner.root.clone());
+        }
+        if let Some(origin) = self.spec.status.as_ref().and_then(|s| s.origin.clone()) {
+            return Ok(origin);
         }
         let mut paths: Vec<String> = Vec::new();
         paths.extend(
@@ -649,24 +660,25 @@ impl AgentStudio {
     fn agents(&self, input: &ProjectStudioInput, owner: &Owner, cx: &App) -> Vec<SpecAgent> {
         let ws = self.ctx.workspace.read(cx);
         let lead = self.builder(input, cx);
-        let mut agents = vec![
-            SpecAgent {
+        let mut agents = Vec::new();
+        if !self.no_spec() {
+            agents.push(SpecAgent {
                 role: AgentRole::Owner,
                 icon: "icons/edit.svg",
                 title: SPEC_AGENT.into(),
                 detail: owner.said.clone().unwrap_or_default(),
                 pill: owner.pill,
                 session: owner.session.clone(),
-            },
-            SpecAgent {
-                role: AgentRole::Builder,
-                icon: ORCHESTRATOR_ICON,
-                title: "Builder".into(),
-                detail: lead.said.unwrap_or_else(|| "Orchestrator".into()),
-                pill: lead.pill,
-                session: lead.session,
-            },
-        ];
+            });
+        }
+        agents.push(SpecAgent {
+            role: AgentRole::Builder,
+            icon: ORCHESTRATOR_ICON,
+            title: "Builder".into(),
+            detail: lead.said.unwrap_or_else(|| "Orchestrator".into()),
+            pill: lead.pill,
+            session: lead.session,
+        });
         let starters: Vec<&str> = agents.iter().filter_map(|a| a.session.as_deref()).collect();
         let mut except = starters.clone();
         except.extend(part_sessions(input).map(|s| s.project_id.as_str()));
@@ -1227,7 +1239,8 @@ impl AgentStudio {
         let run = input.run.as_ref();
         let inner = (width - 2.0 * (PAGE_PAD + CARD_PAD)).max(COLUMN_MIN);
         let change = self.change();
-        let detail = change.unwrap_or_else(|| "No spec linked".to_string());
+        let no_spec = self.no_spec();
+        let detail = change.unwrap_or_default();
         let (done, all) = board.progress();
         let word = done_word(run);
 
@@ -1242,7 +1255,16 @@ impl AgentStudio {
                 h_flex()
                     .min_w_0()
                     .gap(px(12.0))
-                    .child(icon_tile("icons/file-text.svg", t.text_primary, 36.0, t))
+                    .child(icon_tile(
+                        if no_spec {
+                            "icons/kanban.svg"
+                        } else {
+                            "icons/file-text.svg"
+                        },
+                        t.text_primary,
+                        36.0,
+                        t,
+                    ))
                     .child(div().min_w_0().max_w(px(480.0)).child(title_block(
                         input.title.clone(),
                         detail,
@@ -1250,12 +1272,19 @@ impl AgentStudio {
                         t,
                         cx,
                     )))
-                    .child(div().flex_none().ml(px(16.0)).child(stage_dots(
-                        board.stage as usize,
-                        board.stage.label(),
-                        t,
-                        cx,
-                    ))),
+                    .child(div().flex_none().ml(px(16.0)).map(|d| {
+                        if no_spec {
+                            // The stages are a spec's.
+                            d.debug_selector(|| "spec-none".into()).child(state_pill(
+                                "No spec",
+                                Tone::Quiet,
+                                t,
+                                cx,
+                            ))
+                        } else {
+                            d.child(stage_dots(board.stage as usize, board.stage.label(), t, cx))
+                        }
+                    })),
             )
             .when(all > 0, |d| {
                 d.child(big_number(format!("parts {word}"), done, Some(all), t, cx))
@@ -1399,7 +1428,9 @@ impl AgentStudio {
             });
 
         let line = with_alpha(t.text_primary, 0.30);
-        let top = if inner >= TREE_WIDE {
+        let top = if self.no_spec() {
+            h_flex().w_full().justify_center().child(builder_node)
+        } else if inner >= TREE_WIDE {
             // The builder in the middle, where the wires start.
             let wire = || div().flex_1().border_t_1().border_color(line);
             div()
@@ -2036,7 +2067,7 @@ impl AgentStudio {
                     t,
                     cx,
                 ),
-                "Start another agent on this spec and talk to it in its terminal",
+                "Start another agent here and talk to it in its terminal",
             )
             .into_any_element()
         };
@@ -2073,7 +2104,17 @@ impl AgentStudio {
             .collect();
 
         card(t)
-            .child(card_head("Agents on this spec", "", Some(add), t, cx))
+            .child(card_head(
+                if self.no_spec() {
+                    "Agents"
+                } else {
+                    "Agents on this spec"
+                },
+                "",
+                Some(add),
+                t,
+                cx,
+            ))
             .child(v_flex().w_full().mt(px(-6.0)).children(rows))
             .when(!list.is_empty(), |d| {
                 d.child(
@@ -2167,8 +2208,8 @@ impl AgentStudio {
         let key = match a.role {
             AgentRole::Owner => "owner".to_string(),
             AgentRole::Builder => "builder".to_string(),
-            // The two above always come first.
-            AgentRole::Other => format!("other-{}", i - 2),
+            // After the builder, and the spec's agent where there is a spec.
+            AgentRole::Other => format!("other-{}", i - if self.no_spec() { 1 } else { 2 }),
         };
         let button = match (&a.session, a.role) {
             (Some(session), _) => Some(
@@ -2205,7 +2246,7 @@ impl AgentStudio {
                         t,
                         cx,
                     ),
-                    "Make it the orchestrator of this spec",
+                    "Make it the orchestrator of this work",
                 )
             });
         let row = h_flex()
@@ -2355,7 +2396,11 @@ impl AgentStudio {
             .collect();
         card(t)
             .child(card_head(
-                "What the spec asks for",
+                if self.no_spec() {
+                    "Tickets"
+                } else {
+                    "What the spec asks for"
+                },
                 "",
                 (!asks.is_empty()).then(|| {
                     state_pill(format!("{done} of {}", asks.len()), Tone::Quiet, t, cx)
@@ -2365,7 +2410,15 @@ impl AgentStudio {
                 cx,
             ))
             .child(if rows.is_empty() {
-                quiet("Nothing is written down yet", t, cx)
+                quiet(
+                    if self.no_spec() {
+                        "No tickets yet"
+                    } else {
+                        "Nothing is written down yet"
+                    },
+                    t,
+                    cx,
+                )
             } else {
                 v_flex().w_full().mt(px(-6.0)).children(rows)
             })
@@ -2492,7 +2545,11 @@ impl AgentStudio {
                 };
                 check_row(
                     mark,
-                    "QA tests every step in the spec",
+                    if self.no_spec() {
+                        "QA tests the work"
+                    } else {
+                        "QA tests every step in the spec"
+                    },
                     detail,
                     retry.or(start_qa).or(watch),
                     true,
@@ -3030,6 +3087,36 @@ mod tests {
             .update_in(p.cx, |s, window, cx| s.escape(window, cx));
         assert!(p.studio.read_with(p.cx, |s, _| s.drawer.is_none()));
         assert_eq!(p.page(), StudioPage::Spec);
+    }
+
+    #[gpui::test]
+    fn work_without_a_spec_says_so_and_offers_no_spec_agent(cx: &mut TestAppContext) {
+        let mut p = open(None, 1440.0, cx);
+        // Until the project was read nobody knows.
+        assert!(!p.shows("spec-none") && p.shows("spec-owner-node"));
+        p.change(|s| s.spec.looked = true);
+        assert!(p.shows("spec-none"));
+        assert!(!p.shows("spec-owner-node") && !p.shows("spec-agent-owner"));
+        assert!(p.shows("spec-start-builder"), "it can still be built");
+        // It gets a spec.
+        p.change(|s| s.spec.change = Some("add-login".into()));
+        assert!(!p.shows("spec-none") && p.shows("spec-owner-node"));
+    }
+
+    #[gpui::test]
+    fn the_spec_agent_starts_where_the_machine_says_the_change_belongs(cx: &mut TestAppContext) {
+        let mut p = open(None, 1440.0, cx);
+        p.change(|s| {
+            s.spec.change = Some("add-login".into());
+            // Read in a worktree, which is no origin itself.
+            s.spec.status = Some(SpecChangeStatus {
+                source: Some("/wt/x/openspec/changes/add-login".into()),
+                origin: Some("spec:store:plans".into()),
+                ..Default::default()
+            });
+        });
+        let root = p.studio.read_with(p.cx, |s, cx| s.spec_root(None, cx));
+        assert_eq!(root.as_deref(), Ok("spec:store:plans"));
     }
 
     #[gpui::test]

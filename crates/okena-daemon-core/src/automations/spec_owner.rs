@@ -170,10 +170,15 @@ fn read_change(roots: &[PathBuf], change: &str) -> Option<String> {
 
 /// A change's files as list lines, under the place they were found in: a
 /// directory, or its spec branch on the remote. Blocking.
-fn change_files(projects: &[ProjectData], root: &str, change: &str) -> Option<(String, String)> {
+fn change_files(
+    projects: &[ProjectData],
+    settings: &AppSettings,
+    root: &str,
+    change: &str,
+) -> Option<(String, String)> {
     let source = read_change(&[PathBuf::from(root)], change).or_else(|| {
         // Not in its origin: a worktree or another checkout a session named.
-        match actions::spec_change_locate(projects, change) {
+        match actions::spec_change_locate(projects, settings, change) {
             actions::ActionResult::Ok(Some(v)) => {
                 serde_json::from_value::<SpecChangeStatus>(v).ok()?.source
             }
@@ -670,7 +675,7 @@ impl Engine {
             let path = actions::spec_origin(&projects, &settings, &key)
                 .map(|(_, path)| path)
                 .unwrap_or_default();
-            let files = change_files(&projects, &path, &id);
+            let files = change_files(&projects, &settings, &path, &id);
             (path, files)
         })
         .await

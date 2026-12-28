@@ -3724,9 +3724,12 @@ pub async fn daemon_command_loop(
             }
             RemoteCommand::Action(ActionRequest::SpecChangeLocate { change }) => {
                 let projects = workspace.lock().data.projects.clone();
+                let app_settings = settings.lock().clone();
                 spawn_blocking_command_with(reply, &runtime, move || {
                     okena_app_core::workspace::actions::execute::spec_change_locate(
-                        &projects, &change,
+                        &projects,
+                        &app_settings,
+                        &change,
                     )
                     .into_command_result()
                 });

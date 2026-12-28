@@ -347,6 +347,13 @@ pub fn spec_origin(
     if let Some(r) = stores.roots.iter().find(|r| canonical(&r.path) == dir) {
         return Ok((r.key.clone(), r.path.clone()));
     }
+    // A worktree okena does not track is its repository's too.
+    if let Some(main) = okena_git::repository::get_repo_common_dir(&dir)
+        && let Some(main) = main.parent()
+        && let Some(r) = stores.roots.iter().find(|r| canonical(&r.path) == main)
+    {
+        return Ok((r.key.clone(), r.path.clone()));
+    }
     if !dir.is_dir() {
         return Err(format!("no spec origin at {}", dir.display()));
     }
@@ -1031,6 +1038,32 @@ mod tests {
         assert!(find("store:nowhere").is_err());
         assert!(find(&text(&sandbox.join("gone"))).is_err());
         assert!(find(" ").is_err());
+        std::fs::remove_dir_all(&sandbox).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_okena_does_not_track_is_its_repositorys_origin() {
+        let sandbox = tmpdir("untracked");
+        let settings = sandboxed(&sandbox);
+        let (repo, tree) = (sandbox.join("repo"), sandbox.join("tree"));
+        write(&repo.join("openspec/config.yaml"), "schema: spec-driven\n");
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            c.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+            let out = c.arg("-C").arg(&repo).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        git(&["worktree", "add", "-q", &text(&tree)]);
+        let projects: Vec<super::ProjectData> = serde_json::from_value(serde_json::json!([
+            { "id": "r", "name": "repo", "path": text(&repo) },
+        ]))
+        .unwrap();
+        let find = |p: &Path| super::spec_origin(&projects, &settings, &text(p)).unwrap();
+        assert_eq!(find(&tree), find(&repo));
         std::fs::remove_dir_all(&sandbox).unwrap();
     }
 

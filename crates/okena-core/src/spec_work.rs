@@ -430,6 +430,10 @@ pub struct SpecChangeStatus {
     /// when it exists only on the spec branch. `None` when it was not found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The Library key of the spec origin it belongs to; a worktree belongs to
+    /// its repository's. Only `ActionRequest::SpecChangeLocate` fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     /// The proposal's first heading.
