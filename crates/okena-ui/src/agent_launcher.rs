@@ -190,7 +190,7 @@ pub struct LauncherSession {
     /// Handed back to `on_open`.
     pub id: SharedString,
     pub name: SharedString,
-    /// "running", "waiting · 3m", "stopped" — pre-worded by the caller, which
+    /// "running", "idle · 3m", "stopped" — pre-worded by the caller, which
     /// knows how it decided.
     pub activity: SharedString,
     pub activity_color: u32,

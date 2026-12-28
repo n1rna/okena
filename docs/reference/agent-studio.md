@@ -129,7 +129,7 @@ a border in its urgency's colour; the agent has a primary border and a shadow.
 
 | Card | Shows | Click |
 |---|---|---|
-| Agent | the hero: a wider card with a larger title. Name, what it works on, state chip (`working`, `waiting · 3m`, `needs input`, …), what it is doing in words with how long it has been idle, agent command and model (`--model` from its launch), branch — with `pushed · no PR`, `local only · no PR` or `N not pushed · no PR` when the branch has no PR yet —, uncommitted changes, tokens and cost, its last status message | opens its terminal in the drawer; the branch row opens the branch |
+| Agent | the hero: a wider card with a larger title. Name, what it works on, state chip (`working`, `idle · 3m`, `needs input`, …), what it is doing in words with how long it has been idle, agent command and model (`--model` from its launch), branch — with `pushed · no PR`, `local only · no PR` or `N not pushed · no PR` when the branch has no PR yet —, uncommitted changes, tokens and cost, its last status message | opens its terminal in the drawer; the branch row opens the branch |
 | Sub-agent | sessions it started (`started_by`), the agents on its sub-tickets, and the agent that started it. More than three started: one **Sub-agents** card, a line each (ticket · name, state), the first seven and **Show all N** | opens its terminal in the drawer; **Studio** re-centres. On the list, a line opens that agent's terminal |
 | Agent on the change | the other open sessions on the same OpenSpec change, with their ticket and group | same |
 | Project | the repository the work is in | focuses the project |

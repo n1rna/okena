@@ -241,8 +241,8 @@ impl SessionActivity {
     pub fn label(&self) -> String {
         match self {
             SessionActivity::Stopped => "stopped".to_string(),
-            SessionActivity::Waiting { idle } if idle.is_empty() => "waiting".to_string(),
-            SessionActivity::Waiting { idle } => format!("waiting · {idle}"),
+            SessionActivity::Waiting { idle } if idle.is_empty() => "idle".to_string(),
+            SessionActivity::Waiting { idle } => format!("idle · {idle}"),
             SessionActivity::NeedsAttention { reason } => reason.label().to_string(),
             SessionActivity::Running => "running".to_string(),
         }
@@ -833,7 +833,7 @@ mod tests {
     fn a_waiting_agent_with_no_reason_is_only_waiting() {
         assert_eq!(
             activity_of(true, Some(AgentActivity::Waiting), "1m".into()).label(),
-            "waiting · 1m"
+            "idle · 1m"
         );
         assert!(!activity_of(true, Some(AgentActivity::Done), String::new()).wants_attention());
     }
@@ -857,8 +857,8 @@ mod tests {
     #[test]
     fn a_waiting_agent_says_how_long_it_has_waited() {
         let waiting = Some(AgentActivity::Waiting);
-        assert_eq!(info(true, waiting, "3m").activity().label(), "waiting · 3m");
-        assert_eq!(info(true, waiting, "").activity().label(), "waiting");
+        assert_eq!(info(true, waiting, "3m").activity().label(), "idle · 3m");
+        assert_eq!(info(true, waiting, "").activity().label(), "idle");
         assert_eq!(info(true, None, "").activity(), SessionActivity::Running);
     }
 

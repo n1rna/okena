@@ -104,7 +104,7 @@ impl AgentActivity {
     pub const fn label(self) -> &'static str {
         match self {
             AgentActivity::Working => "working",
-            AgentActivity::Waiting => "waiting",
+            AgentActivity::Waiting => "idle",
             AgentActivity::NeedsInput => "needs input",
             AgentActivity::ReadyForReview => "ready for review",
             AgentActivity::Blocked => "blocked",

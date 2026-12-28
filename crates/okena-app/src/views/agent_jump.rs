@@ -12,7 +12,7 @@ use okena_views_sidebar::sidebar::agent_outline::OutlineRow;
 fn state_label(state: AgentActivity) -> &'static str {
     match state {
         AgentActivity::Working => "Working",
-        AgentActivity::Waiting => "Waiting",
+        AgentActivity::Waiting => "Idle",
         AgentActivity::NeedsInput => "Needs input",
         AgentActivity::ReadyForReview => "Ready for review",
         AgentActivity::Blocked => "Blocked",

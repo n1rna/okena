@@ -95,7 +95,7 @@ export function sessionGoal(p: ApiProject): string | null {
 
 export const ACTIVITY_LABEL: Record<AgentActivity, string> = {
   working: "working",
-  waiting: "waiting",
+  waiting: "idle",
   needs_input: "needs input",
   ready_for_review: "ready for review",
   blocked: "blocked",

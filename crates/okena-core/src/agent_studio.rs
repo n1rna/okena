@@ -1002,7 +1002,7 @@ pub fn assemble(input: &StudioInput) -> StudioGraph {
     agent.status = Some(if a.closed {
         "closed".to_string()
     } else if matches!(activity, AgentActivity::Waiting) && !a.idle.is_empty() {
-        format!("waiting · {}", a.idle)
+        format!("idle · {}", a.idle)
     } else {
         activity.label().to_string()
     });
