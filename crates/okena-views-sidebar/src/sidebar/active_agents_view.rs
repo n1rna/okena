@@ -131,7 +131,7 @@ impl Sidebar {
         let projects = &workspace.data().projects;
         // The space showing, like every other list in the sidebar: remote and
         // devbox sessions are in it too, mirrored into the same workspace.
-        let placed = self.live_agent_order(workspace);
+        let placed = self.live_agent_order(workspace, cx);
         let mut rows: Vec<SessionRow> = Vec::new();
         for agent in &placed {
             let Some(p) = workspace.project(&agent.id) else {

@@ -8,6 +8,7 @@ mod components;
 mod controls;
 mod footer;
 mod header;
+mod render_agent_list;
 mod render_ai_accounts;
 mod render_ai_proxy;
 mod render_ai_sharing;
@@ -1614,6 +1615,7 @@ impl SettingsPanel {
         let content = match &self.active_category {
             SettingsCategory::General => self.render_general(cx).into_any_element(),
             SettingsCategory::StartPage => self.render_start_page(cx).into_any_element(),
+            SettingsCategory::AgentList => self.render_agent_list(cx).into_any_element(),
             SettingsCategory::Font => self.render_font(cx).into_any_element(),
             SettingsCategory::Terminal => self.render_terminal(cx).into_any_element(),
             SettingsCategory::Worktree => self.render_worktree(cx).into_any_element(),

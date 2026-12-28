@@ -23,6 +23,8 @@ use crate::agent_card::{AgentTier, CardEmphasis, CardState, card_state};
 use okena_workspace::state::agent_groups;
 use crate::drag::{AgentDrag, AgentDragView};
 use crate::item_widgets::sidebar_rename_input;
+use okena_workspace::settings::AgentCardPart;
+use okena_workspace::state::AgentSortMode;
 use okena_core::pr_stage::{PrProgress, PrStage};
 use okena_core::api::ActionRequest;
 use okena_ui::rename_state::is_renaming;
@@ -534,6 +536,7 @@ impl Sidebar {
         &self,
         row: &SessionRow,
         kind_color: u32,
+        shows: &impl Fn(AgentCardPart) -> bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
@@ -556,8 +559,10 @@ impl Sidebar {
                 .child("orchestrator")
                 .into_any_element();
         }
-        let Some((key, _)) = row.tickets.first() else {
+        let ticket = row.tickets.first().filter(|_| shows(AgentCardPart::Ticket));
+        let Some((key, _)) = ticket else {
             if row.role == AgentRole::Custom
+                && shows(AgentCardPart::Agent)
                 && let Some(agent) = row.agent.as_deref()
             {
                 return render_coding_agent_chip(agent, kind_color, cx);
@@ -604,6 +609,81 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// What `row`'s card shows, by the settings of the project it is listed
+    /// under.
+    fn card_shows(&self, row: &SessionRow, cx: &App) -> impl Fn(AgentCardPart) -> bool + use<> {
+        let settings = self.sidebar_settings(cx).agent_list;
+        let project = (!settings.projects.is_empty())
+            .then(|| {
+                let workspace = self.workspace.read(cx);
+                let session = workspace.project(&row.info.id)?;
+                okena_workspace::state::agent_links::session_repos(session, workspace.projects())
+                    .into_iter()
+                    .next()
+            })
+            .flatten();
+        move |part| settings.shows(part, project.as_deref())
+    }
+
+    /// The quick actions the settings put on a card: settle one that asks for
+    /// you, snooze, and delete one whose pull requests are merged.
+    fn render_quick_actions(
+        &self,
+        row: &SessionRow,
+        shows: &impl Fn(AgentCardPart) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let id = &row.info.id;
+        let mut out = Vec::new();
+        if shows(AgentCardPart::Settle) && row.card.wants_attention() {
+            let id = id.clone();
+            out.push(self.quick_action(
+                format!("agent-quick-settle-{id}"),
+                "icons/check.svg",
+                "Settle until it does something new",
+                move |this, cx| this.settle_agent(&id, cx),
+                cx,
+            ));
+        }
+        if shows(AgentCardPart::Snooze) {
+            let id = id.clone();
+            out.push(self.quick_action(
+                format!("agent-quick-snooze-{id}"),
+                "icons/clock.svg",
+                "Snooze 1 hour",
+                move |this, cx| {
+                    this.snooze_agent(&id, Some(super::snoozed_section::SNOOZE_CHOICES[0].1), cx)
+                },
+                cx,
+            ));
+        }
+        if shows(AgentCardPart::DeleteMerged) && row.landed {
+            let id = id.clone();
+            out.push(self.quick_action(
+                format!("agent-landed-delete-{id}"),
+                "icons/trash.svg",
+                "Merged: delete the session and its worktrees",
+                move |this, cx| this.request_session_delete(&id, false, cx),
+                cx,
+            ));
+        }
+        out
+    }
+
+    /// Take an agent out of "Needs you" until it does something new.
+    fn settle_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.dispatch_action_for_project(
+            id,
+            ActionRequest::AgentSettle {
+                project_id: id.to_string(),
+                terminal_id: None,
+                settle: true,
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
     /// The session's pull requests as a mark coloured by how far they are,
     /// with the number; the stage in words on hover.
     fn render_pr_chip(&self, row: &SessionRow, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -645,45 +725,36 @@ impl Sidebar {
         )
     }
 
-    /// Delete a session whose pull requests are merged, in one click. Its
-    /// worktrees go with it; one with uncommitted changes is kept.
-    fn render_landed_delete(&self, row: &SessionRow, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !row.landed {
-            return None;
-        }
+    /// A small button on a card. The click is the button's, not the card's.
+    fn quick_action(
+        &self,
+        id: String,
+        icon: &'static str,
+        tip: &'static str,
+        run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
-        let id = row.info.id.clone();
-        let selector = format!("agent-landed-delete-{id}");
-        Some(
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector.clone())
-                .flex_shrink_0()
-                .cursor_pointer()
-                .size(px(16.0))
-                .rounded(px(3.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(rgb(t.bg_hover)))
-                .child(
-                    svg()
-                        .path("icons/trash.svg")
-                        .size(px(11.0))
-                        .text_color(rgb(t.text_secondary)),
-                )
-                .tooltip(|window, cx| {
-                    gpui_component::tooltip::Tooltip::new(
-                        "Merged: delete the session and its worktrees",
-                    )
-                    .build(window, cx)
-                })
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    cx.stop_propagation();
-                    this.request_session_delete(&id, false, cx);
-                }))
-                .into_any_element(),
-        )
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .flex_shrink_0()
+            .cursor_pointer()
+            .size(px(16.0))
+            .rounded(px(3.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|s| s.bg(rgb(t.bg_hover)))
+            .child(svg().path(icon).size(px(11.0)).text_color(rgb(t.text_secondary)))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                cx.stop_propagation();
+                run(this, cx);
+            }))
+            .into_any_element()
     }
 
     /// Ask the window to delete a session; `ask` shows its delete card first.
@@ -729,7 +800,12 @@ impl Sidebar {
         let state_color = Self::card_color(row.card, &t);
         let attention = row.card.wants_attention();
         let focused = row.focused;
-        let key = row.tickets.first().map(|(key, _)| key.clone());
+        let shows = self.card_shows(row, cx);
+        let key = row
+            .tickets
+            .first()
+            .filter(|_| shows(AgentCardPart::Ticket))
+            .map(|(key, _)| key.clone());
         let title = match row.tickets.first() {
             Some((key, title)) if &row.info.name == key && !title.trim().is_empty() => {
                 title.clone()
@@ -803,11 +879,16 @@ impl Sidebar {
             .children(
                 row.agent
                     .as_deref()
+                    .filter(|_| shows(AgentCardPart::Agent))
                     .map(|agent| render_coding_agent_chip(agent, t.text_muted, cx)),
             )
-            .children(self.render_pr_chip(row, cx))
-            .children(self.render_landed_delete(row, cx))
-            .child(
+            .children(
+                shows(AgentCardPart::PullRequest)
+                    .then(|| self.render_pr_chip(row, cx))
+                    .flatten(),
+            )
+            .children(self.render_quick_actions(row, &shows, cx))
+            .children((attention || shows(AgentCardPart::Status)).then(|| {
                 div()
                     .flex_shrink_0()
                     .px(px(4.0))
@@ -817,8 +898,8 @@ impl Sidebar {
                     })
                     .text_size(ui_text_ms(cx))
                     .text_color(rgb(if attention { state_color } else { t.text_muted }))
-                    .child(row.card.label()),
-            )
+                    .child(row.card.label())
+            }))
             .when_some(tip, |d, tip| {
                 d.tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -981,6 +1062,7 @@ impl Sidebar {
         let state_color = Self::card_color(row.card, &t);
         let attention = row.card.wants_attention();
         let focused = row.focused;
+        let shows = self.card_shows(row, cx);
         let ticket = row.tickets.first();
         // A ticket session is usually named after its ticket, which the badge
         // now shows; the ticket's title says more than its key twice.
@@ -1147,7 +1229,7 @@ impl Sidebar {
                                 )
                             })
                             .children(machine)
-                            .children(self.render_landed_delete(row, cx))
+                            .children(self.render_quick_actions(row, &shows, cx))
                             .children(last_active.map(|ago| {
                                 div()
                                     .flex_shrink_0()
@@ -1165,9 +1247,9 @@ impl Sidebar {
                             .items_center()
                             .gap(px(5.0))
                             .text_size(ui_text_ms(cx))
-                            .child(self.render_agent_badge(row, kind_color, cx))
+                            .child(self.render_agent_badge(row, kind_color, &shows, cx))
                             .children(
-                                (!Self::badge_is_coding_agent(row))
+                                (!Self::badge_is_coding_agent(row) && shows(AgentCardPart::Agent))
                                     .then_some(row.agent.as_deref())
                                     .flatten()
                                     .map(|agent| {
@@ -1179,7 +1261,9 @@ impl Sidebar {
                                             .child(render_coding_agent_chip(agent, t.text_muted, cx))
                                     }),
                             )
-                            .children(self.render_pr_chip(row, cx).map(|chip| {
+                            .children(shows(AgentCardPart::PullRequest).then(|| {
+                                self.render_pr_chip(row, cx)
+                            }).flatten().map(|chip| {
                                 h_flex()
                                     .flex_shrink_0()
                                     .items_center()
@@ -1197,15 +1281,23 @@ impl Sidebar {
                                     .text_color(rgb(t.term_cyan))
                                     .child(change.clone())
                             }))
-                            .child(dot())
-                            .child(
-                                div()
+                            .children((attention || shows(AgentCardPart::Status)).then(|| {
+                                h_flex()
                                     .flex_shrink_0()
-                                    .when(attention, |d| d.font_weight(FontWeight::MEDIUM))
-                                    .text_color(rgb(if attention { state_color } else { t.text_muted }))
-                                    .child(row.card.label()),
-                            )
-                            .children(body.clone().map(|text| {
+                                    .gap(px(5.0))
+                                    .child(dot())
+                                    .child(
+                                        div()
+                                            .when(attention, |d| d.font_weight(FontWeight::MEDIUM))
+                                            .text_color(rgb(if attention {
+                                                state_color
+                                            } else {
+                                                t.text_muted
+                                            }))
+                                            .child(row.card.label()),
+                                    )
+                            }))
+                            .children(body.clone().filter(|_| shows(AgentCardPart::Status)).map(|text| {
                                 h_flex()
                                     .flex_1()
                                     .min_w_0()
@@ -1565,7 +1657,9 @@ impl Sidebar {
     pub(super) fn live_agent_order(
         &self,
         workspace: &okena_workspace::state::Workspace,
+        cx: &App,
     ) -> Vec<OrderedAgent> {
+        let settings = self.sidebar_settings(cx).agent_list;
         let now = okena_ui::ago::now_millis();
         let live: Vec<&okena_workspace::state::ProjectData> = workspace
             .projects_in_active_space()
@@ -1585,17 +1679,39 @@ impl Sidebar {
             Some(w) if w.agent_list_view.is_custom() => {
                 agent_order::order_custom(&live, project_order, &w.agents_custom_order)
             }
-            window => agent_order::order_live(
-                &live,
-                project_order,
-                window.map(|w| w.agent_sort_mode).unwrap_or_default(),
-            ),
+            window => {
+                let sort = window.map(|w| w.agent_sort_mode).unwrap_or_default();
+                let base = agent_order::order_live(&live, project_order, sort);
+                let own = &settings.projects;
+                // A project's own sort is for its section, so only where the
+                // list has sections.
+                let sectioned = window.is_none_or(|w| !w.agent_list_view.is_active());
+                if !sectioned || own.values().all(|o| o.sort.is_none_or(|s| s == sort)) {
+                    return base;
+                }
+                let other = match sort {
+                    AgentSortMode::Activity => AgentSortMode::Name,
+                    AgentSortMode::Name => AgentSortMode::Activity,
+                };
+                let projects = workspace.projects();
+                agent_order::resort_projects(
+                    base,
+                    agent_order::order_live(&live, project_order, other),
+                    |id| {
+                        let session = live.iter().find(|p| p.id == id)?;
+                        okena_workspace::state::agent_links::session_repos(session, projects)
+                            .into_iter()
+                            .next()
+                            .filter(|repo| own.get(repo).is_some_and(|o| o.sort == Some(other)))
+                    },
+                )
+            }
         }
     }
 
     /// The top-level agents as listed now, top to bottom.
     pub(super) fn listed_roots(&self, cx: &App) -> Vec<String> {
-        self.live_agent_order(self.workspace.read(cx))
+        self.live_agent_order(self.workspace.read(cx), cx)
             .into_iter()
             .filter(|agent| agent.depth == 0)
             .map(|agent| agent.id)
@@ -1888,7 +2004,7 @@ impl Sidebar {
         let plan = {
             let workspace = self.workspace.read(cx);
             let roots: Vec<(String, bool)> = self
-                .live_agent_order(workspace)
+                .live_agent_order(workspace, cx)
                 .into_iter()
                 .filter(|agent| agent.depth == 0)
                 .map(|agent| (agent.id, agent.pinned))
@@ -1980,7 +2096,7 @@ impl Sidebar {
             .collect();
         let projects = &workspace.data().projects;
         let sessions: Vec<SessionRow> = self
-            .live_agent_order(workspace)
+            .live_agent_order(workspace, cx)
             .into_iter()
             .filter_map(|placed| {
                 let p = by_id.get(placed.id.as_str())?;
@@ -2306,7 +2422,7 @@ impl Sidebar {
             let workspace = self.workspace.read(cx);
             (
                 workspace.project(&id).map(|p| p.name.clone()),
-                self.live_agent_order(workspace)
+                self.live_agent_order(workspace, cx)
                     .into_iter()
                     .find(|agent| agent.id == id),
             )
@@ -2422,16 +2538,7 @@ impl Sidebar {
                         MouseButton::Left,
                         cx.listener(move |this, _, _window, cx| {
                             this.agent_menu = None;
-                            this.dispatch_action_for_project(
-                                &for_settle,
-                                ActionRequest::AgentSettle {
-                                    project_id: for_settle.clone(),
-                                    terminal_id: None,
-                                    settle: true,
-                                },
-                                cx,
-                            );
-                            cx.notify();
+                            this.settle_agent(&for_settle, cx);
                         }),
                     ),
             );

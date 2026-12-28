@@ -433,6 +433,16 @@ impl SettingsState {
         self.save_and_notify(cx);
     }
 
+    /// Change how the sidebar's Agents list looks.
+    pub fn update_agent_list(
+        &mut self,
+        change: impl FnOnce(&mut okena_workspace::settings::AgentListSettings),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.settings.sidebar.agent_list);
+        self.save_and_notify(cx);
+    }
+
     /// Show or hide the family guide in the sidebar.
     pub fn set_sidebar_worktree_guide(&mut self, value: bool, cx: &mut Context<Self>) {
         self.settings.sidebar.worktree_guide = value;

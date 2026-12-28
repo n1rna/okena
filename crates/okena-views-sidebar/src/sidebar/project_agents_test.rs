@@ -329,7 +329,7 @@ fn a_folder_from_another_space_does_not_render_at_all(cx: &mut TestAppContext) {
 fn agents_list(sidebar: &gpui::Entity<Sidebar>, cx: &mut TestAppContext) -> Vec<String> {
     sidebar.update(cx, |s, cx| {
         let workspace = s.workspace.read(cx);
-        s.live_agent_order(workspace)
+        s.live_agent_order(workspace, cx)
             .into_iter()
             .map(|agent| format!("{}{}", "  ".repeat(agent.depth), agent.id))
             .collect()

@@ -156,7 +156,7 @@ impl Sidebar {
         let mut other: Vec<String> = Vec::new();
         let mut other_attention = false;
         let projects = &data.projects;
-        for placed in self.live_agent_order(workspace) {
+        for placed in self.live_agent_order(workspace, cx) {
             if placed.depth > 0 {
                 continue;
             }

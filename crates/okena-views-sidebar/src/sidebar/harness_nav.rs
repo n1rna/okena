@@ -106,7 +106,7 @@ impl Sidebar {
         // The Agents entry counts the agents that need you, filled; else
         // the live ones.
         let waiting = self.agent_step_order(true, cx).len();
-        let live = self.live_agent_order(self.workspace.read(cx)).len();
+        let live = self.live_agent_order(self.workspace.read(cx), cx).len();
         let agents_trailing = if waiting > 0 {
             Trailing::Urgent(waiting)
         } else if live > 0 {

@@ -115,7 +115,7 @@ impl Sidebar {
         let workspace = self.workspace.read(cx);
         let focused = self.focus_manager.read(cx).focused_project_id().cloned();
         let projects = &workspace.data().projects;
-        self.live_agent_order(workspace)
+        self.live_agent_order(workspace, cx)
             .into_iter()
             .filter_map(|placed| {
                 let p = workspace.project(&placed.id)?;
@@ -414,7 +414,7 @@ impl Sidebar {
             }
         }
         let workspace = self.workspace.read(cx);
-        for placed in self.live_agent_order(workspace) {
+        for placed in self.live_agent_order(workspace, cx) {
             if seen.insert(placed.id.clone()) {
                 out.push(OutlineRow {
                     needs_you: self.session_needs_you(&placed.id, cx),

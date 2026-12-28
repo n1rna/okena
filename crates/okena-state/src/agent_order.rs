@@ -21,7 +21,7 @@
 
 use crate::agent_tree::{self, AgentNode};
 use crate::{AgentSortMode, ProjectData};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// A live session in its place in the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +120,45 @@ pub fn order_live(
         row.pinned = true;
     }
     top.into_iter().chain(rest).flatten().collect()
+}
+
+/// `base` with the groups of some projects in the order `other` has them: what
+/// a project sorted its own way asks for. `project_of` names such a project
+/// for a group's top agent, `None` for every other. Each group stays among
+/// its project's places, so the rest of the list does not move, and pinned
+/// groups keep the order they were arranged in.
+pub fn resort_projects(
+    base: Vec<OrderedAgent>,
+    other: Vec<OrderedAgent>,
+    project_of: impl Fn(&str) -> Option<String>,
+) -> Vec<OrderedAgent> {
+    fn groups(rows: Vec<OrderedAgent>) -> Vec<Vec<OrderedAgent>> {
+        let mut out: Vec<Vec<OrderedAgent>> = Vec::new();
+        for row in rows {
+            match out.last_mut() {
+                Some(group) if row.depth > 0 => group.push(row),
+                _ => out.push(vec![row]),
+            }
+        }
+        out
+    }
+    let project = |group: &[OrderedAgent]| {
+        (!group[0].pinned).then(|| project_of(&group[0].id)).flatten()
+    };
+    let mut waiting: HashMap<String, VecDeque<Vec<OrderedAgent>>> = HashMap::new();
+    for group in groups(other) {
+        if let Some(id) = project(&group) {
+            waiting.entry(id).or_default().push_back(group);
+        }
+    }
+    groups(base)
+        .into_iter()
+        .flat_map(|group| {
+            project(&group)
+                .and_then(|id| waiting.get_mut(&id)?.pop_front())
+                .unwrap_or(group)
+        })
+        .collect()
 }
 
 /// Put the live `sessions` in the user's own order, `custom`: the top-level
@@ -722,5 +761,33 @@ mod tests {
             .map(|a| a.id)
             .collect();
         assert_eq!(ids, ["early", "late"]);
+    }
+
+    #[test]
+    fn a_project_sorted_its_own_way_moves_only_among_its_own_places() {
+        use super::{OrderedAgent, resort_projects};
+        let row = |id: &str, depth, pinned| OrderedAgent { id: id.into(), depth, pinned };
+        let base = vec![
+            row("api-pin", 0, true),
+            row("api-z", 0, false),
+            row("api-z-sub", 1, false),
+            row("web-b", 0, false),
+            row("api-a", 0, false),
+            row("web-a", 0, false),
+        ];
+        let by_name = vec![
+            row("api-pin", 0, true),
+            row("api-a", 0, false),
+            row("api-z", 0, false),
+            row("api-z-sub", 1, false),
+            row("web-a", 0, false),
+            row("web-b", 0, false),
+        ];
+        let ids: Vec<String> =
+            resort_projects(base, by_name, |id| id.starts_with("api").then(|| "api".to_string()))
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+        assert_eq!(ids, ["api-pin", "api-a", "web-b", "api-z", "api-z-sub", "web-a"]);
     }
 }

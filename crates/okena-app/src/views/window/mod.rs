@@ -312,6 +312,19 @@ pub struct WindowView {
     last_data_replacement_epoch: u64,
 }
 
+/// Add a window to the workspace, on the Agents view new windows start with.
+pub(super) fn spawn_window(
+    ws: &mut Workspace,
+    bounds: Option<crate::workspace::state::WindowBounds>,
+    cx: &mut Context<Workspace>,
+) -> WindowId {
+    let (layout, sort) = settings(cx).sidebar.agent_list.default_view.parts();
+    let id = ws.spawn_extra_window(bounds, cx);
+    ws.set_agent_list_view(id, layout, cx);
+    ws.set_agent_sort_mode(id, sort, cx);
+    id
+}
+
 impl WindowView {
     /// The column of the project that owns the focused terminal, or of the
     /// focused project when it has no terminal yet.
@@ -1009,6 +1022,7 @@ impl WindowView {
                         worktree_guide: s.sidebar.worktree_guide,
                         worktree_attention: s.sidebar.worktree_attention,
                         show_agents: s.sidebar.show_agents,
+                        agent_list: s.sidebar.agent_list.clone(),
                     }
                 }));
 

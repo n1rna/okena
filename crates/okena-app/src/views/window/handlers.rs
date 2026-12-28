@@ -1374,7 +1374,7 @@ impl WindowView {
                 self.focus_manager.update(cx, |fm, cx| {
                     workspace.update(cx, |ws, cx| {
                         // Okena's extra-window observer opens the OS window.
-                        let to = target.unwrap_or_else(|| ws.spawn_extra_window(None, cx));
+                        let to = target.unwrap_or_else(|| super::spawn_window(ws, None, cx));
                         ws.move_project_to_window(fm, from, to, &project_id, cx);
                     });
                 });

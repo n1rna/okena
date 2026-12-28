@@ -2,6 +2,7 @@
 
 // GPUI-only: this is shared UI state (an Entity behind a global). The daemon
 // builds this crate without gpui and has no use for it.
+pub mod agent_list_settings;
 pub mod access_history;
 pub mod actions;
 pub mod claude_env;

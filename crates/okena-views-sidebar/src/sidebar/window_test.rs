@@ -1290,3 +1290,89 @@ fn only_a_merged_session_alone_on_its_task_deletes_in_one_click(cx: &mut TestApp
     });
     assert_eq!(opened, None, "the click does not open the card under it");
 }
+
+/// Draw the Agents list with `settings` for it.
+fn draw_with_list_settings(
+    cx: &mut TestAppContext,
+    data: WorkspaceData,
+    settings: okena_workspace::settings::AgentListSettings,
+) -> (Entity<Sidebar>, Actions, &mut VisualTestContext) {
+    let (sidebar, actions, vcx) = draw(cx, data, SidebarList::Agents);
+    vcx.update(|_, cx| {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_get_settings(Box::new(move |_| super::SidebarSettings {
+                agent_list: settings.clone(),
+                ..Default::default()
+            }));
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    (sidebar, actions, vcx)
+}
+
+#[gpui::test]
+fn a_project_shows_its_cards_its_own_way(cx: &mut TestAppContext) {
+    use okena_workspace::settings::{AgentCardPart, AgentListSettings};
+    let mut data = agents_by_project_data();
+    for project in &mut data.projects {
+        if project.agent_role().is_some() {
+            project.agent = with_pr("x", "T", "Open").agent;
+        }
+    }
+    let mut settings = AgentListSettings::default();
+    settings.card.set(AgentCardPart::PullRequest, Some(false));
+    settings.override_project("web", |own| {
+        own.card.set(AgentCardPart::PullRequest, Some(true));
+        own.card.set(AgentCardPart::Snooze, Some(true));
+    });
+    let (sidebar, actions, vcx) = draw_with_list_settings(cx, data, settings);
+    assert!(vcx.debug_bounds("agent-pr-web-job").is_some());
+    let marks = vcx.update(|_, cx| {
+        let sidebar = sidebar.read(cx);
+        let ids = sidebar.live_agent_order(sidebar.workspace.read(cx), cx);
+        ids.into_iter().map(|a| a.id).filter(|id| id != "web-job").collect::<Vec<_>>()
+    });
+    assert!(!marks.is_empty());
+    for id in marks {
+        let selector: &'static str = Box::leak(format!("agent-pr-{id}").into_boxed_str());
+        assert!(vcx.debug_bounds(selector).is_none(), "{id} follows the general choice");
+    }
+    press(vcx, "agent-quick-snooze-web-job");
+    assert!(matches!(
+        actions.borrow().as_slice(),
+        [ActionRequest::AgentSnooze { project_id, until: Some(_) }] if project_id == "web-job"
+    ));
+}
+
+#[gpui::test]
+fn a_project_sorts_its_section_its_own_way(cx: &mut TestAppContext) {
+    use okena_workspace::{settings::AgentListSettings, state::AgentSortMode};
+    let mut data = agents_by_project_data();
+    for (id, at) in [("web-a", 1), ("web-z", 9)] {
+        let mut session = agent(id, false);
+        session.path = "/w".to_string();
+        session.last_activity_at = Some(at);
+        data.project_order.push(id.to_string());
+        data.projects.push(session);
+    }
+    let above = |vcx: &mut VisualTestContext| {
+        center(vcx, "agent-card-web-a").y < center(vcx, "agent-card-web-z").y
+    };
+    let (sidebar, _actions, vcx) =
+        draw_with_list_settings(cx, data, AgentListSettings::default());
+    assert!(!above(vcx), "by activity, like the window");
+    let mut settings = AgentListSettings::default();
+    settings.override_project("web", |own| own.sort = Some(AgentSortMode::Name));
+    vcx.update(|_, cx| {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_get_settings(Box::new(move |_| super::SidebarSettings {
+                agent_list: settings.clone(),
+                ..Default::default()
+            }));
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert!(above(vcx));
+}

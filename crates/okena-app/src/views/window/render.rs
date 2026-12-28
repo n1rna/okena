@@ -80,7 +80,7 @@ impl WindowView {
                     height: f32::from(bounds.size.height),
                 };
                 self.workspace.update(cx, |workspace, cx| {
-                    workspace.spawn_extra_window(Some(spawning_bounds), cx);
+                    super::spawn_window(workspace, Some(spawning_bounds), cx);
                 });
             }
             AppMenuAction::Quit => cx.quit(),
@@ -1662,7 +1662,7 @@ impl Render for WindowView {
                     height: f32::from(bounds.size.height),
                 };
                 this.workspace.update(cx, |ws, cx| {
-                    ws.spawn_extra_window(Some(spawning_bounds), cx);
+                    super::spawn_window(ws, Some(spawning_bounds), cx);
                 });
             }))
             .on_action(

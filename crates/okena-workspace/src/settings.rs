@@ -15,6 +15,10 @@ use okena_terminal::shell_config::ShellType;
 use okena_terminal::terminal::{MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES};
 use okena_transport::client::RemoteConnectionConfig;
 
+pub use crate::agent_list_settings::{
+    AgentCardPart, AgentCardParts, AgentListDefaultView, AgentListOverride, AgentListSettings,
+};
+
 use anyhow::Result;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -765,6 +769,10 @@ pub struct SidebarSettings {
     /// Show the cross-project AGENTS section in the sidebar. Default: true.
     #[serde(default = "default_sidebar_show_agents")]
     pub show_agents: bool,
+    /// The Agents list: the view it starts in and what its cards show, in
+    /// general and per project.
+    #[serde(default, skip_serializing_if = "AgentListSettings::is_default")]
+    pub agent_list: AgentListSettings,
 }
 
 fn default_sidebar_show_agents() -> bool {
@@ -783,6 +791,7 @@ impl Default for SidebarSettings {
             worktree_guide: false,
             worktree_attention: false,
             show_agents: default_sidebar_show_agents(),
+            agent_list: AgentListSettings::default(),
         }
     }
 }

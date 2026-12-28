@@ -111,6 +111,8 @@ pub struct SidebarSettings {
     pub worktree_attention: bool,
     /// Render the cross-project AGENTS section.
     pub show_agents: bool,
+    /// What the Agents list's cards show, in general and per project.
+    pub agent_list: okena_workspace::settings::AgentListSettings,
 }
 
 impl Default for SidebarSettings {
@@ -124,6 +126,7 @@ impl Default for SidebarSettings {
             worktree_guide: false,
             worktree_attention: false,
             show_agents: true,
+            agent_list: Default::default(),
         }
     }
 }

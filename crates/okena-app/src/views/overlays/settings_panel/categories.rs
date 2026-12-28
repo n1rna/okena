@@ -2,6 +2,8 @@
 pub(in crate::views::overlays) enum SettingsCategory {
     General,
     StartPage,
+    /// The sidebar's Agents list, in general and per project.
+    AgentList,
     Font,
     Terminal,
     Worktree,
@@ -25,6 +27,7 @@ impl SettingsCategory {
         match self {
             Self::General => "General",
             Self::StartPage => "Start Page",
+            Self::AgentList => "Agent List",
             Self::Font => "Font",
             Self::Terminal => "Terminal",
             Self::Worktree => "Worktree",
@@ -45,6 +48,7 @@ impl SettingsCategory {
         &[
             Self::General,
             Self::StartPage,
+            Self::AgentList,
             Self::Font,
             Self::Terminal,
             Self::Worktree,
@@ -69,6 +73,7 @@ impl SettingsCategory {
         match self {
             Self::General => "general",
             Self::StartPage => "start-page",
+            Self::AgentList => "agent-list",
             Self::Font => "font",
             Self::Terminal => "terminal",
             Self::Worktree => "worktree",
@@ -99,7 +104,7 @@ impl SettingsCategory {
 
     /// Categories available in project mode
     pub(super) fn project_categories() -> &'static [SettingsCategory] {
-        &[Self::Hooks, Self::AiProxy]
+        &[Self::Hooks, Self::AgentList, Self::AiProxy]
     }
 }
 
