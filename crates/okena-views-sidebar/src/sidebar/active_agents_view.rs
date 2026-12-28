@@ -63,7 +63,19 @@ impl Sidebar {
     /// Set how this window's Agents list is laid out.
     pub(super) fn set_agent_list_view(&mut self, view: AgentListView, cx: &mut Context<Self>) {
         let window_id = self.window_id;
+        // The first time, the Custom order starts from the list on screen.
+        let seed = view.is_custom()
+            && self
+                .workspace
+                .read(cx)
+                .data()
+                .window(window_id)
+                .is_some_and(|w| w.agents_custom_order.is_empty());
+        let seed = seed.then(|| self.listed_roots(cx));
         self.workspace.update(cx, |ws, cx| {
+            if let Some(order) = seed {
+                ws.set_agents_custom_order(window_id, order, cx);
+            }
             ws.set_agent_list_view(window_id, view, cx);
         });
         // A held order belongs to the view that is going away.
@@ -72,11 +84,17 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Flip between the Active view and the project-grouped one, showing the
-    /// live Agents tab either way: what the `ToggleActiveAgents` action does.
+    /// Flip between the Active view and the one it was flipped from (else the
+    /// project-grouped one), showing the live Agents tab either way: what the `ToggleActiveAgents` action does.
     pub fn toggle_active_agents_view(&mut self, cx: &mut Context<Self>) {
+        let current = self.agent_list_view(cx);
         let next = if self.list == SidebarList::Agents && !self.show_closed_agents {
-            self.agent_list_view(cx).toggled()
+            if current.is_active() {
+                self.view_before_active.take().unwrap_or(current.toggled())
+            } else {
+                self.view_before_active = Some(current);
+                current.toggled()
+            }
         } else {
             // Coming from elsewhere, the shortcut means "show me the active
             // agents", not "flip whatever the Agents tab was on".

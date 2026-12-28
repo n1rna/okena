@@ -728,7 +728,7 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `SendAndNextAgent` | `Cmd+Enter` / `Ctrl+Alt+Enter` (terminal) | Send Enter to the focused terminal, then go to the next agent waiting on you: answer one, move on |
 | `SwitchRecentSession` | `Ctrl+Tab` | Back to the session or project you were in before, like switching windows: hold the modifier and press again to go further back, let go to switch. The list is this run's focus order, then last activity. |
 | `SwitchRecentSessionBack` | `Ctrl+Shift+Tab` | The recent-session switcher, moving the other way |
-| `ToggleActiveAgents` | `Cmd+K Cmd+V` / `Ctrl+K Ctrl+V` | Switch the sidebar's Agents list between the Active view and the list grouped by project; opens a closed sidebar on the Active view ([agent-status.md](agent-status.md#the-active-view)) |
+| `ToggleActiveAgents` | `Cmd+K Cmd+V` / `Ctrl+K Ctrl+V` | Switch the sidebar's Agents list between the Active view and the view before it (grouped by project by default); opens a closed sidebar on the Active view ([agent-status.md](agent-status.md#the-active-view)) |
 | `RestartAgentSession` | `Cmd+Alt+R` / `Ctrl+Alt+R` | Get the focused session's agent going again: reopen a closed session, resume a stopped agent, restart a running one. An agent okena cannot resume starts from its brief instead, unless it is running. |
 | `StartAgentSessionFresh` | `Cmd+Alt+Shift+R` / `Ctrl+Alt+Shift+R` | Start the focused session's agent on a new conversation from its brief. Only for a stopped or closed session. |
 | `StopAgentSession` | `Cmd+Alt+S` / `Ctrl+Alt+S` | Stop the focused session's agent. Its pane and worktrees stay. |

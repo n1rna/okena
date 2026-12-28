@@ -28,9 +28,85 @@ struct HeaderIcon {
     active: bool,
     /// Set only on a button that anchors a menu: the menu has to know where the
     /// button ended up.
-    capture_bounds: Option<Entity<Sidebar>>,
+    capture_bounds: Option<(Entity<Sidebar>, SidebarHeaderMenu)>,
 }
-use okena_workspace::state::{ProjectsView, WindowId};
+use okena_workspace::state::{AgentListView, AgentSortMode, ProjectsView, WindowId};
+
+/// What the Agents list's view button chooses between: a layout and, for the
+/// project-grouped one, its sort. One choice to the user, two settings kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentsView {
+    Activity,
+    ProjectByName,
+    ProjectByActivity,
+    Custom,
+}
+
+impl AgentsView {
+    const ALL: [AgentsView; 4] = [
+        AgentsView::Activity,
+        AgentsView::ProjectByName,
+        AgentsView::ProjectByActivity,
+        AgentsView::Custom,
+    ];
+
+    fn of(view: AgentListView, sort: AgentSortMode) -> Self {
+        match (view, sort) {
+            (AgentListView::Active, _) => AgentsView::Activity,
+            (AgentListView::Custom, _) => AgentsView::Custom,
+            (AgentListView::ByProject, AgentSortMode::Name) => AgentsView::ProjectByName,
+            (AgentListView::ByProject, AgentSortMode::Activity) => AgentsView::ProjectByActivity,
+        }
+    }
+
+    /// The layout and, where it has one, the sort it stands for.
+    fn parts(self) -> (AgentListView, Option<AgentSortMode>) {
+        match self {
+            AgentsView::Activity => (AgentListView::Active, None),
+            AgentsView::ProjectByName => (AgentListView::ByProject, Some(AgentSortMode::Name)),
+            AgentsView::ProjectByActivity => {
+                (AgentListView::ByProject, Some(AgentSortMode::Activity))
+            }
+            AgentsView::Custom => (AgentListView::Custom, None),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            AgentsView::Activity => "agents-view-activity",
+            AgentsView::ProjectByName => "agents-view-project-name",
+            AgentsView::ProjectByActivity => "agents-view-project-activity",
+            AgentsView::Custom => "agents-view-custom",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            AgentsView::Activity => "Activity",
+            AgentsView::ProjectByName => "Project (by name)",
+            AgentsView::ProjectByActivity => "Project (by activity)",
+            AgentsView::Custom => "Custom order",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            AgentsView::Activity => "View: Activity",
+            AgentsView::ProjectByName => "View: Project (by name)",
+            AgentsView::ProjectByActivity => "View: Project (by activity)",
+            AgentsView::Custom => "View: Custom order",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            AgentsView::Activity => "icons/bell.svg",
+            AgentsView::ProjectByName => "icons/folder.svg",
+            AgentsView::ProjectByActivity => "icons/clock.svg",
+            AgentsView::Custom => "icons/arrow-up-down.svg",
+        }
+    }
+}
 
 impl Sidebar {
     /// Whether the main area is showing everything in `list`.
@@ -168,6 +244,7 @@ impl Sidebar {
         let t = theme(cx);
         div()
             .id(id)
+            .debug_selector(move || id.to_string())
             .cursor_pointer()
             .size(px(22.0))
             .flex_shrink_0()
@@ -184,11 +261,12 @@ impl Sidebar {
             })))
             // Menus anchor to the button they came from, so the button has to
             // report where it ended up.
-            .children(capture_bounds.map(|entity| {
+            .children(capture_bounds.map(|(entity, menu)| {
                 canvas(
                     move |bounds, _window, app| {
-                        entity.update(app, |this, _cx| {
-                            this.overflow_button_bounds = bounds;
+                        entity.update(app, |this, _cx| match menu {
+                            SidebarHeaderMenu::View => this.view_button_bounds = bounds,
+                            _ => this.overflow_button_bounds = bounds,
                         });
                     },
                     |_, _, _, _| {},
@@ -225,6 +303,29 @@ impl Sidebar {
                     .child(self.list_tab("Agents", SidebarList::Agents, cx))
                     .child(self.list_tab("Projects", SidebarList::Projects, cx))
                     .child(div().flex_1().min_w_0())
+                    .children(agents.then(|| {
+                        let view = self.agents_view(cx);
+                        let entity = entity.clone();
+                        self.header_icon(
+                            HeaderIcon {
+                                id: "list-view",
+                                icon: view.icon(),
+                                tooltip: view.tooltip(),
+                                active: self.header_menu == Some(SidebarHeaderMenu::View),
+                                capture_bounds: Some((entity, SidebarHeaderMenu::View)),
+                            },
+                            |this, _, _window, cx| {
+                                this.header_menu =
+                                    if this.header_menu == Some(SidebarHeaderMenu::View) {
+                                        None
+                                    } else {
+                                        Some(SidebarHeaderMenu::View)
+                                    };
+                                cx.notify();
+                            },
+                            cx,
+                        )
+                    }))
                     .children(shows_history_button(self.list).then(|| {
                         let showing = self.show_closed_agents;
                         self.header_icon(
@@ -249,7 +350,7 @@ impl Sidebar {
                             icon: "icons/more-horizontal.svg",
                             tooltip: "View options",
                             active: overflow_open,
-                            capture_bounds: Some(entity),
+                            capture_bounds: Some((entity, SidebarHeaderMenu::Overflow)),
                         },
                         |this, _, _window, cx| {
                             this.header_menu =
@@ -396,6 +497,7 @@ impl Sidebar {
         let bounds = match menu {
             SidebarHeaderMenu::Create => self.create_button_bounds,
             SidebarHeaderMenu::Overflow => self.overflow_button_bounds,
+            SidebarHeaderMenu::View => self.view_button_bounds,
         };
         let position = point(
             bounds.origin.x,
@@ -456,6 +558,7 @@ impl Sidebar {
                 )
                 .into_any_element(),
             SidebarHeaderMenu::Overflow => self.render_overflow_menu(window_id, cx),
+            SidebarHeaderMenu::View => self.render_view_menu(cx),
         };
 
         // Deferred and anchored to the window rather than placed inside the
@@ -472,6 +575,62 @@ impl Sidebar {
         )
         .with_priority(1)
         .into_any_element()
+    }
+
+    /// Which of its views this window's Agents list is on.
+    fn agents_view(&self, cx: &App) -> AgentsView {
+        let sort = self
+            .workspace
+            .read(cx)
+            .data()
+            .window(self.window_id)
+            .map(|w| w.agent_sort_mode)
+            .unwrap_or_default();
+        AgentsView::of(self.agent_list_view(cx), sort)
+    }
+
+    /// Put the Agents list on `view`, back on the live agents if it was
+    /// showing the closed ones.
+    fn choose_agents_view(&mut self, view: AgentsView, cx: &mut Context<Self>) {
+        let (layout, sort) = view.parts();
+        let window_id = self.window_id;
+        if self.show_closed_agents {
+            self.show_closed_agents = false;
+            self.cursor_index = None;
+        }
+        self.view_before_active = None;
+        // The layout first: a new Custom order starts from the list on screen.
+        self.set_agent_list_view(layout, cx);
+        if let Some(sort) = sort {
+            self.workspace.update(cx, |ws, cx| {
+                ws.set_agent_sort_mode(window_id, sort, cx);
+            });
+        }
+    }
+
+    /// The view button's menu: the Agents list's views, the current one checked.
+    fn render_view_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let current = self.agents_view(cx);
+        let mut panel = okena_ui::menu::context_menu_panel("agents-view-menu", &t)
+            .min_w(px(190.0))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.header_menu = None;
+                cx.notify();
+            }));
+        for view in AgentsView::ALL {
+            let icon = if view == current { "icons/check.svg" } else { view.icon() };
+            panel = panel.child(
+                okena_ui::menu::menu_item(view.id(), icon, view.label(), &t)
+                    .debug_selector(move || view.id().to_string())
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.header_menu = None;
+                        this.choose_agents_view(view, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        panel.into_any_element()
     }
 
     /// The overflow menu's contents, which depend on the list it belongs to.
@@ -650,83 +809,9 @@ impl Sidebar {
                 }
             }
             SidebarList::Agents => {
-                panel = panel.child(okena_ui::menu::menu_section("Order", &t));
-                // The Active view orders itself (what needs you first), so the
-                // sort choices below apply only to the grouped view.
-                let active_view = self.agent_list_view(cx).is_active();
-                panel = panel
-                    .child(self.menu_toggle(
-                        "agent-view-active",
-                        "Active first",
-                        active_view,
-                        "icons/bell.svg",
-                        move |this, cx| {
-                            this.set_agent_list_view(
-                                okena_workspace::state::AgentListView::Active,
-                                cx,
-                            );
-                        },
-                        cx,
-                    ))
-                    .child(self.menu_toggle(
-                        "agent-view-by-project",
-                        "Grouped by project",
-                        !active_view,
-                        "icons/folder.svg",
-                        move |this, cx| {
-                            this.set_agent_list_view(
-                                okena_workspace::state::AgentListView::ByProject,
-                                cx,
-                            );
-                        },
-                        cx,
-                    ));
-                let by_activity = self
-                    .workspace
-                    .read(cx)
-                    .data()
-                    .window(window_id)
-                    .map(|w| w.agent_sort_mode)
-                    .unwrap_or_default()
-                    .is_activity();
+                // How the list is ordered is the header's view button's.
                 let showing_info = self.workspace.read(cx).agents_show_info(window_id);
-                if !active_view {
-                    panel = panel.child(okena_ui::menu::menu_separator(&t));
-                }
                 panel = panel
-                    .when(!active_view, |p| p.child(self.menu_toggle(
-                        "agent-order-activity",
-                        "By activity",
-                        by_activity,
-                        "icons/arrow-up-down.svg",
-                        move |this, cx| {
-                            this.workspace.update(cx, |ws, cx| {
-                                ws.set_agent_sort_mode(
-                                    window_id,
-                                    okena_workspace::state::AgentSortMode::Activity,
-                                    cx,
-                                );
-                            });
-                        },
-                        cx,
-                    )))
-                    .when(!active_view, |p| p.child(self.menu_toggle(
-                        "agent-order-name",
-                        "By name",
-                        !by_activity,
-                        "icons/arrow-up-down.svg",
-                        move |this, cx| {
-                            this.workspace.update(cx, |ws, cx| {
-                                ws.set_agent_sort_mode(
-                                    window_id,
-                                    okena_workspace::state::AgentSortMode::Name,
-                                    cx,
-                                );
-                            });
-                        },
-                        cx,
-                    )))
-                    .child(okena_ui::menu::menu_separator(&t))
                     .child(self.menu_toggle(
                         "agent-show-info",
                         "Show session info",
@@ -845,7 +930,18 @@ fn overview_is_showing(
 
 #[cfg(test)]
 mod tests {
-    use super::{SidebarList, overview_is_showing, shows_history_button};
+    use super::{AgentsView, SidebarList, overview_is_showing, shows_history_button};
+    use okena_workspace::state::AgentSortMode;
+
+    #[test]
+    fn every_view_reads_back_as_itself() {
+        for view in AgentsView::ALL {
+            let (layout, sort) = view.parts();
+            for kept in [AgentSortMode::Name, AgentSortMode::Activity] {
+                assert_eq!(AgentsView::of(layout, sort.unwrap_or(kept)), view);
+            }
+        }
+    }
 
     #[test]
     fn only_the_agents_tab_offers_the_history() {

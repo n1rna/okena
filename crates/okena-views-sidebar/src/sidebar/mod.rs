@@ -171,6 +171,8 @@ enum SidebarHeaderMenu {
     Create,
     /// View options for the current list: how it is ordered and laid out.
     Overflow,
+    /// Which view the Agents list is on.
+    View,
 }
 
 impl GroupKind {
@@ -346,6 +348,9 @@ pub struct Sidebar {
     /// The resident whose menu is open (edit / remove).
     pub(super) resident_menu: Option<residents_dock::ResidentMenu>,
     pub(super) overflow_button_bounds: Bounds<Pixels>,
+    pub(super) view_button_bounds: Bounds<Pixels>,
+    /// The view `ToggleActiveAgents` left for the Active one, to flip back to.
+    pub(super) view_before_active: Option<okena_workspace::state::AgentListView>,
     /// The Active agents view's rows as last drawn, `(tier, project id)`.
     /// Held while the pointer is over the list (`activity_pointer_inside`) so
     /// rows don't move under a click; see `active_agents::hold_order`.
@@ -513,6 +518,8 @@ impl Sidebar {
             agent_menu: None,
             resident_menu: None,
             overflow_button_bounds: Bounds::default(),
+            view_button_bounds: Bounds::default(),
+            view_before_active: None,
             active_agents_order: Vec::new(),
             active_agents_show_all: false,
             needs_you_folded: false,

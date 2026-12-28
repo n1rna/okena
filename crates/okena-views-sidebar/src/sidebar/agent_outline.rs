@@ -51,6 +51,9 @@ struct Placed {
 /// The heading of the orchestrators drawn on top, tied to no repo.
 const TOP_SECTION: &str = "";
 
+/// The heading of the Custom view's one list.
+const CUSTOM_SECTION: &str = "Agents";
+
 /// The section okena's own agents are listed under: the System row.
 const SYSTEM_SECTION: &str = "System";
 
@@ -75,8 +78,11 @@ impl Sidebar {
     /// list draws them, in the view it is on.
     /// The snoozed ones come last, under "Snoozed", out of view.
     pub fn agent_outline(&self, cx: &App) -> Vec<OutlineRow> {
-        let mut out = if self.agent_list_view(cx).is_active() {
+        let view = self.agent_list_view(cx);
+        let mut out = if view.is_active() {
             self.active_outline(cx)
+        } else if view.is_custom() {
+            self.custom_outline(cx)
         } else {
             self.grouped_outline(cx)
         };
@@ -238,6 +244,30 @@ impl Sidebar {
                     .chain(bucket.rest)
                     .map(|p| row(p, &name, !folded)),
             );
+        }
+        out
+    }
+
+    /// The Custom view: every group in the user's own order, the one on
+    /// screen where it was put.
+    fn custom_outline(&self, cx: &App) -> Vec<OutlineRow> {
+        let rows = self.outline_rows(cx);
+        let folds: HashSet<String> = self
+            .sidebar_tree(cx)
+            .map(|tree| tree.collapsed_agent_groups.clone())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < rows.len() {
+            let (placed, used) = self.outline_group(&rows[i..], false, true, &folds, cx);
+            out.extend(placed.into_iter().map(|p| OutlineRow {
+                id: p.id,
+                depth: p.depth,
+                section: CUSTOM_SECTION.to_string(),
+                shown: p.shown,
+                needs_you: p.needs_you,
+            }));
+            i += used.max(1);
         }
         out
     }

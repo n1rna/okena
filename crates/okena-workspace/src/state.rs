@@ -2107,6 +2107,19 @@ impl Workspace {
         }
     }
 
+    /// Set the Custom order of a window's Agents list. Per-window view state,
+    /// persisted via `notify_data`.
+    pub fn set_agents_custom_order(
+        &mut self,
+        window_id: WindowId,
+        order: Vec<String>,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.data.set_agents_custom_order(window_id, order).is_some() {
+            self.notify_data(cx);
+        }
+    }
+
     /// Record which harness view a window shows, so it reopens on it.
     /// Persisted via `notify_data`, which writes only on a real change.
     pub fn set_harness_section(

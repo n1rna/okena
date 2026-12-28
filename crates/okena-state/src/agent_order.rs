@@ -122,6 +122,77 @@ pub fn order_live(
     top.into_iter().chain(rest).flatten().collect()
 }
 
+/// Put the live `sessions` in the user's own order, `custom`: the top-level
+/// agents it lists, as listed, each followed by its sub-agents.
+///
+/// One it does not list is new and goes on top, the newest first. Pins do not
+/// count here: the whole list is arranged by hand. Nothing in it depends on
+/// what an agent does, so it moves only when the user moves it.
+pub fn order_custom(
+    sessions: &[&ProjectData],
+    project_order: &[String],
+    custom: &[String],
+) -> Vec<OrderedAgent> {
+    let position = |order: &[String], id: &str| order.iter().position(|o| o == id);
+    let mut groups: Vec<Vec<OrderedAgent>> = Vec::new();
+    for mut row in order_live(sessions, project_order, AgentSortMode::Name) {
+        row.pinned = false;
+        match groups.last_mut() {
+            Some(group) if row.depth > 0 => group.push(row),
+            _ => groups.push(vec![row]),
+        }
+    }
+    groups.sort_by_key(|group| {
+        let id = group[0].id.as_str();
+        match position(custom, id) {
+            Some(at) => (1, at),
+            // Later in `project_order` is newer, so it counts from the end.
+            None => (
+                0,
+                usize::MAX - position(project_order, id).unwrap_or(usize::MAX),
+            ),
+        }
+    });
+    groups.into_iter().flatten().collect()
+}
+
+/// The Custom order once `dragged` is put just above `before`, or last with
+/// `None`. `None` when that changes nothing on screen.
+///
+/// `shown` is the top-level agents as listed now. Agents in `custom` that are
+/// not shown (snoozed, in another space, on a machine that is away) keep
+/// their place beside their neighbours.
+pub fn arrange_custom(
+    custom: &[String],
+    shown: &[String],
+    dragged: &str,
+    before: Option<&str>,
+) -> Option<Vec<String>> {
+    let from = shown.iter().position(|id| id == dragged)?;
+    let next = shown.get(from + 1).map(String::as_str);
+    if before == Some(dragged) || before == next {
+        return None;
+    }
+    // The new ones first, where the list shows them: from here on they have a
+    // place of their own.
+    let mut order: Vec<String> = shown
+        .iter()
+        .filter(|id| !custom.contains(id))
+        .chain(custom)
+        .filter(|id| *id != dragged)
+        .cloned()
+        .collect();
+    let at = match before {
+        Some(target) => order.iter().position(|id| id == target)?,
+        None => order
+            .iter()
+            .rposition(|id| shown.contains(id))
+            .map_or(order.len(), |last| last + 1),
+    };
+    order.insert(at, dragged.to_string());
+    Some(order)
+}
+
 /// The agent `id` and every session listed under it, in list order: what
 /// moves when that agent moves, and what a drag of it carries.
 ///
@@ -228,7 +299,9 @@ pub fn plan_drop(
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentDrop, DropPlan, group_of, order_live, plan_drop};
+    use super::{
+        AgentDrop, DropPlan, arrange_custom, group_of, order_custom, order_live, plan_drop,
+    };
     use crate::{AgentSortMode, ProjectData};
 
     /// A free-form session, last active at `at`.
@@ -307,6 +380,52 @@ mod tests {
             shape(&pinned_coord, &["coord"], AgentSortMode::Activity),
             ["*coord", "  *b", "  *a", "other"]
         );
+    }
+
+    #[test]
+    fn the_custom_order_puts_new_agents_on_top_and_ignores_activity_and_pins() {
+        let mut sessions = vec![
+            session("a", 10),
+            pinned(session("b", 99)),
+            on_task("epic", 1, "E", None),
+            on_task("story", 2, "S", Some("E")),
+            session("new1", 3),
+            session("new2", 4),
+        ];
+        let created = order(&["a", "b", "epic", "story", "new1", "new2"]);
+        let custom = order(&["epic", "gone", "b", "a"]);
+        let ids = |sessions: &[ProjectData]| -> Vec<String> {
+            let refs: Vec<&ProjectData> = sessions.iter().collect();
+            order_custom(&refs, &created, &custom)
+                .into_iter()
+                .map(|row| row.id)
+                .collect()
+        };
+        let expected = ["new2", "new1", "epic", "story", "b", "a"];
+        assert_eq!(ids(&sessions), expected);
+        sessions[0].last_activity_at = Some(1_000);
+        assert_eq!(ids(&sessions), expected, "activity moves nothing");
+    }
+
+    #[test]
+    fn arranging_places_the_agent_and_keeps_the_ones_not_shown() {
+        let custom = order(&["a", "snoozed", "b", "c", "away"]);
+        let shown = order(&["new", "a", "b", "c"]);
+        let to =
+            |dragged: &str, before: Option<&str>| arrange_custom(&custom, &shown, dragged, before);
+        assert_eq!(
+            to("c", Some("a")),
+            Some(order(&["new", "c", "a", "snoozed", "b", "away"]))
+        );
+        assert_eq!(
+            to("new", None),
+            Some(order(&["a", "snoozed", "b", "c", "new", "away"]))
+        );
+        // Where it already is, or not a top-level agent of the list.
+        assert_eq!(to("a", Some("b")), None);
+        assert_eq!(to("a", Some("a")), None);
+        assert_eq!(to("c", None), None);
+        assert_eq!(to("sub", Some("a")), None);
     }
 
     #[test]

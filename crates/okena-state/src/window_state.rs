@@ -66,8 +66,10 @@ impl AgentSortMode {
 
 /// How the sidebar's Agents list is laid out in a window.
 ///
-/// `ByProject` groups agents under the repo they work in, pinned ones first:
-/// the hand-arranged view. `Active` is one flat list across every project,
+/// `ByProject` groups agents under the repo they work in, pinned ones first,
+/// the rest by the window's [`AgentSortMode`]. `Custom` is one flat list in the
+/// order the user dragged it into ([`WindowState::agents_custom_order`]).
+/// `Active` is one flat list across every project,
 /// the agents that need you first, then the busy ones, then the quiet ones,
 /// with long-quiet ones left out — see [`crate::active_agents`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,19 +81,27 @@ pub enum AgentListView {
     /// One flat list: what needs you in a strip on top, then the working,
     /// then the most recently active.
     Active,
+    /// One flat list, arranged by hand. New agents land on top and nothing
+    /// else moves by itself.
+    Custom,
 }
 
 impl AgentListView {
-    /// Return the other view.
+    /// Between the Active view and the grouped one; from Custom, to Active.
     pub fn toggled(self) -> Self {
         match self {
             AgentListView::ByProject => AgentListView::Active,
             AgentListView::Active => AgentListView::ByProject,
+            AgentListView::Custom => AgentListView::Active,
         }
     }
 
     pub fn is_active(self) -> bool {
         matches!(self, AgentListView::Active)
+    }
+
+    pub fn is_custom(self) -> bool {
+        matches!(self, AgentListView::Custom)
     }
 }
 
@@ -410,6 +420,12 @@ pub struct WindowState {
     /// cards with their agents, or the full tree.
     #[serde(default, skip_serializing_if = "is_default_projects_view")]
     pub projects_view: ProjectsView,
+    /// The Agents list's Custom order: top-level agents, top to bottom, as the
+    /// user arranged them. The window's own rather than `project_order`, which
+    /// each daemon keeps for itself, so agents of several machines mix freely.
+    /// An agent not listed here is new and goes on top.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents_custom_order: Vec<String>,
     /// Worktrees hidden on a studio's compact worktrees card, by the studio's
     /// centre (a session's project id, or `project:<provider>:<group>`), as
     /// project ids. Presentation only: hiding one removes nothing.
@@ -506,6 +522,7 @@ impl Default for WindowState {
             harness_section: None,
             agent_list_view: AgentListView::default(),
             projects_view: ProjectsView::default(),
+            agents_custom_order: Vec::new(),
             studio_hidden_worktrees: HashMap::new(),
             residents_collapsed: false,
             residents_order: Vec::new(),
@@ -687,6 +704,7 @@ mod tests {
             harness_section: None,
             agent_list_view: AgentListView::Active,
             projects_view: ProjectsView::Tree,
+            agents_custom_order: vec!["session".into()],
             studio_hidden_worktrees: HashMap::from([("s1".into(), vec!["w1".into()])]),
             residents_collapsed: true,
             residents_order: vec!["local-daemon:jeff".to_string()],
@@ -712,6 +730,7 @@ mod tests {
         assert!(reloaded.residents_collapsed);
         assert_eq!(reloaded.residents_order, original.residents_order);
         assert_eq!(reloaded.sidebar_tree, original.sidebar_tree);
+        assert_eq!(reloaded.agents_custom_order, original.agents_custom_order);
         assert_eq!(
             reloaded.show_attention_section,
             original.show_attention_section

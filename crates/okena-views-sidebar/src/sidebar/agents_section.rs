@@ -1450,12 +1450,47 @@ impl Sidebar {
                     && !p.is_snoozed(now)
             })
             .collect();
-        let sort_mode = workspace
-            .data()
-            .window(self.window_id)
-            .map(|w| w.agent_sort_mode)
-            .unwrap_or_default();
-        agent_order::order_live(&live, &workspace.data().project_order, sort_mode)
+        let project_order = &workspace.data().project_order;
+        match workspace.data().window(self.window_id) {
+            Some(w) if w.agent_list_view.is_custom() => {
+                agent_order::order_custom(&live, project_order, &w.agents_custom_order)
+            }
+            window => agent_order::order_live(
+                &live,
+                project_order,
+                window.map(|w| w.agent_sort_mode).unwrap_or_default(),
+            ),
+        }
+    }
+
+    /// The top-level agents as listed now, top to bottom.
+    pub(super) fn listed_roots(&self, cx: &App) -> Vec<String> {
+        self.live_agent_order(self.workspace.read(cx))
+            .into_iter()
+            .filter(|agent| agent.depth == 0)
+            .map(|agent| agent.id)
+            .collect()
+    }
+
+    /// Put the agent `dragged` just above `before` in the Custom order, or
+    /// last. This window's own order: nothing is sent to a daemon.
+    pub(super) fn arrange_agent(
+        &mut self,
+        dragged: &str,
+        before: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.listed_roots(cx);
+        let window_id = self.window_id;
+        self.workspace.update(cx, |ws, cx| {
+            let Some(order) = ws.data().window(window_id).and_then(|w| {
+                agent_order::arrange_custom(&w.agents_custom_order, &shown, dragged, before)
+            }) else {
+                return;
+            };
+            ws.set_agents_custom_order(window_id, order, cx);
+        });
+        cx.notify();
     }
 
     /// The live system agents of the space showing (`AgentPurpose::is_system`,
@@ -1798,10 +1833,13 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// The agent sessions in this workspace: the pinned ones as arranged,
-    /// then the rest ordered by the header's sort.
+    /// The agent sessions in this workspace, under the project each works in:
+    /// the pinned ones as arranged, then the rest ordered by the header's sort.
+    /// In the Custom view, one flat list in the user's own order instead, where
+    /// opening an agent does not move it.
     pub(super) fn render_agents_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let custom = self.agent_list_view(cx).is_custom();
         let workspace = self.workspace.read(cx);
 
         let focused_id = self.focus_manager.read(cx).focused_project_id().cloned();
@@ -1837,11 +1875,31 @@ impl Sidebar {
         let mut buckets: Vec<ProjectBucket> = Vec::new();
         let mut first_pinned: Option<String> = None;
         let mut open: Option<AnyElement> = None;
+        let mut arranged: Vec<AnyElement> = Vec::new();
         let active = t.border_active;
         let mut i = 0;
         while i < sessions.len() {
             let root = &sessions[i];
             let repo = root.repos.first().cloned();
+            if custom {
+                let (group, used) = self.render_agent_group(&sessions[i..], None, cx);
+                i += used.max(1);
+                let target = root.info.id.clone();
+                arranged.push(
+                    div()
+                        .id(SharedString::from(format!("agent-arranged-{target}")))
+                        .w_full()
+                        .drag_over::<AgentDrag>(move |style, _, _, _| {
+                            style.border_t_2().border_color(rgb(active))
+                        })
+                        .on_drop(cx.listener(move |this, drag: &AgentDrag, _window, cx| {
+                            this.arrange_agent(&drag.project_id, Some(&target), cx);
+                        }))
+                        .child(group)
+                        .into_any_element(),
+                );
+                continue;
+            }
             let (group, used) = self.render_agent_group(
                 &sessions[i..],
                 repo.as_ref().map(|(id, _)| id.as_str()),
@@ -1937,8 +1995,31 @@ impl Sidebar {
                     .child(self.render_agents_heading("Open", None, t.text_secondary, cx))
                     .child(group)
             }))
-            .child(head)
+            .when(!custom, |d| d.child(head))
             .children(empty)
+            .when(custom, |d| {
+                d.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .pt(px(6.0))
+                        .children(arranged)
+                        // Below the last one.
+                        .child(
+                            div()
+                                .id("agent-custom-tail")
+                                .debug_selector(|| "agent-custom-tail".to_string())
+                                .w_full()
+                                .h(px(16.0))
+                                .drag_over::<AgentDrag>(move |style, _, _, _| {
+                                    style.border_t_2().border_color(rgb(active))
+                                })
+                                .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
+                                    this.arrange_agent(&drag.project_id, None, cx);
+                                })),
+                        ),
+                )
+            })
             .child(
                 v_flex()
                     .w_full()
@@ -2125,24 +2206,49 @@ impl Sidebar {
         // Only a live, top-level agent has a place of its own to pin: a
         // sub-agent goes where its parent goes, and a closed one is history.
         if let Some(placed) = placed.filter(|agent| agent.depth == 0) {
-            let for_pin = id.clone();
-            let (label, drop) = if placed.pinned {
-                ("Unpin", AgentDrop::Unpinned)
+            // The Custom order has no pinned tier: its top and foot are
+            // places like any other.
+            if self.agent_list_view(cx).is_custom() {
+                for (item, icon, label, to_top) in [
+                    ("agent-menu-to-top", "icons/chevron-up.svg", "Move to top", true),
+                    ("agent-menu-to-bottom", "icons/chevron-down.svg", "Move to bottom", false),
+                ] {
+                    let id = id.clone();
+                    panel = panel.child(
+                        okena_ui::menu::menu_item(item, icon, label, &t)
+                            .debug_selector(move || item.to_string())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _window, cx| {
+                                    this.agent_menu = None;
+                                    let first =
+                                        to_top.then(|| this.listed_roots(cx).into_iter().next());
+                                    this.arrange_agent(&id, first.flatten().as_deref(), cx);
+                                    cx.notify();
+                                }),
+                            ),
+                    );
+                }
             } else {
-                ("Pin to top", AgentDrop::EndOfPinned)
-            };
-            panel = panel.child(
-                okena_ui::menu::menu_item("agent-menu-pin", "icons/bookmark.svg", label, &t)
-                    .debug_selector(|| "agent-menu-pin".to_string())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _window, cx| {
-                            this.agent_menu = None;
-                            this.drop_agent(&for_pin, drop.clone(), cx);
-                            cx.notify();
-                        }),
-                    ),
-            );
+                let for_pin = id.clone();
+                let (label, drop) = if placed.pinned {
+                    ("Unpin", AgentDrop::Unpinned)
+                } else {
+                    ("Pin to top", AgentDrop::EndOfPinned)
+                };
+                panel = panel.child(
+                    okena_ui::menu::menu_item("agent-menu-pin", "icons/bookmark.svg", label, &t)
+                        .debug_selector(|| "agent-menu-pin".to_string())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _window, cx| {
+                                this.agent_menu = None;
+                                this.drop_agent(&for_pin, drop.clone(), cx);
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
         }
         // In this window's Agents overview or not: the overview shows only
         // the agents added to it.

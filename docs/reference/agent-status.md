@@ -161,10 +161,22 @@ shown verbatim.
 
 ### The Active view
 
-The Agents tab's view options (the `…` in the list header) choose **Grouped by
-project** (default) or **Active first**; `ToggleActiveAgents` (`Cmd+K Cmd+V`)
-flips between them. The choice is per window, kept in the window's layout
-(`WindowState::agent_list_view`), like its agent sort.
+The view button in the Agents list's header, left of the closed agents button,
+shows the current view's icon and switches between four:
+
+- **Activity**: the Active view, below.
+- **Project (by name)** and **Project (by activity)** (default): agents under
+  their project, the pinned ones first as arranged, the rest in that sort.
+- **Custom order**: one flat list arranged by dragging, or with **Move to top**
+  and **Move to bottom** in an agent's menu. It starts as the list was when
+  first chosen. New agents land on top; nothing else moves by itself, pins do
+  not count, and the open agent stays where it is. A sub-agent goes with its
+  parent. The order is the window's own (`WindowState::agents_custom_order`),
+  so agents of several machines can be mixed.
+
+`ToggleActiveAgents` (`Cmd+K Cmd+V`) flips between the Active view and the one
+before it. The choice is per window, kept in the window's layout
+(`WindowState::agent_list_view` and `agent_sort_mode`).
 
 The Active view is one flat list of the live agent sessions of the space
 showing — local, remote and devbox sessions alike, since they are all mirrored

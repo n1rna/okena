@@ -1100,6 +1100,58 @@ fn the_open_agent_leads_the_grouped_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_view_button_switches_between_the_four_views(cx: &mut TestAppContext) {
+    use okena_workspace::state::{AgentListView, AgentSortMode};
+    let (sidebar, _actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
+    for (item, layout, sort) in [
+        ("agents-view-activity", AgentListView::Active, None),
+        ("agents-view-project-name", AgentListView::ByProject, Some(AgentSortMode::Name)),
+        ("agents-view-project-activity", AgentListView::ByProject, Some(AgentSortMode::Activity)),
+        ("agents-view-custom", AgentListView::Custom, None),
+    ] {
+        press(vcx, "list-view");
+        press(vcx, item);
+        assert!(vcx.debug_bounds(item).is_none(), "{item}: the menu closed");
+        let window = vcx.update(|_, cx| {
+            let ws = sidebar.read(cx).workspace.read(cx);
+            ws.data().main_window.clone()
+        });
+        assert_eq!(window.agent_list_view, layout);
+        if let Some(sort) = sort {
+            assert_eq!(window.agent_sort_mode, sort);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_custom_view_is_arranged_by_dragging_and_opening_moves_nothing(cx: &mut TestAppContext) {
+    let (sidebar, actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
+    let before = painted_order(vcx);
+    press(vcx, "list-view");
+    press(vcx, "agents-view-custom");
+    assert_eq!(painted_order(vcx), before, "starts as the list was");
+
+    drag(vcx, "agent-card-u2", "agent-card-p1");
+    let order = painted_order(vcx);
+    let at = |id: &str| order.iter().position(|o| *o == id).unwrap();
+    assert_eq!(at("u2") + 1, at("p1"), "{order:?}");
+    assert_eq!(at("epic") + 1, at("story"), "a sub-agent stays under its parent");
+
+    press(vcx, "agent-card-u1");
+    assert_eq!(painted_order(vcx), order, "opening one leaves it where it is");
+    let outline: Vec<String> = vcx.update(|_, cx| {
+        let rows = sidebar.read(cx).agent_outline(cx);
+        rows.into_iter().map(|row| row.id).collect()
+    });
+    assert_eq!(outline, order, "Next Agent walks the list as drawn");
+
+    drag(vcx, "agent-card-u2", "agent-custom-tail");
+    assert_eq!(painted_order(vcx).last(), Some(&"u2"));
+    // This window's own order: no daemon is told, nothing gets pinned.
+    assert_eq!(dispatched(&actions), Vec::<String>::new());
+}
+
+#[gpui::test]
 fn okenas_own_agents_sit_in_the_folded_system_row(cx: &mut TestAppContext) {
     for view in [
         okena_workspace::state::AgentListView::ByProject,

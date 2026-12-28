@@ -396,6 +396,7 @@ impl WorkspaceData {
                 ids.remove(project_id);
             }
             window.agents_view_order.retain(|listed| listed != project_id);
+            window.agents_custom_order.retain(|listed| listed != project_id);
             sidebar_tree_changed |= window.sidebar_tree.remove_project(project_id);
             window.project_widths.remove(project_id);
             window.info_panel_choice.remove(project_id);
@@ -496,6 +497,17 @@ impl WorkspaceData {
             return None;
         }
         w.projects_view = view;
+        Some(())
+    }
+
+    /// Set the targeted window's Custom order of its Agents list. `None` for
+    /// an unknown extra, or when it already was that order.
+    pub fn set_agents_custom_order(&mut self, id: WindowId, order: Vec<String>) -> Option<()> {
+        let w = self.window_mut(id)?;
+        if w.agents_custom_order == order {
+            return None;
+        }
+        w.agents_custom_order = order;
         Some(())
     }
 
@@ -727,6 +739,9 @@ impl WorkspaceData {
             }
             window
                 .agents_view_order
+                .retain(|id| valid_projects.contains(id));
+            window
+                .agents_custom_order
                 .retain(|id| valid_projects.contains(id));
             window
                 .sidebar_tree

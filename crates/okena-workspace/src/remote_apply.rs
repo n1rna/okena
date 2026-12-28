@@ -528,11 +528,13 @@ pub fn apply_remote_snapshot(
         ..Default::default()
     };
     for window in std::iter::once(&mut data.main_window).chain(&mut data.extra_windows) {
-        outcome.sidebar_tree_changed |= window.sidebar_tree.retain_projects(|id| {
+        let may_exist = |id: &str| {
             remote_connection_id(id).is_none_or(|connection_id| {
                 !synced_conn_ids.contains(connection_id) || expected_remote_ids.contains(id)
             })
-        });
+        };
+        outcome.sidebar_tree_changed |= window.sidebar_tree.retain_projects(may_exist);
+        window.agents_custom_order.retain(|id| may_exist(id));
     }
 
     remote_sync.retain_status_boards(&active_conn_ids);
@@ -1782,6 +1784,7 @@ mod tests {
         data.main_window
             .sidebar_tree
             .set_project_expanded(bookmark, true);
+        data.main_window.agents_custom_order = vec![gone.into(), bookmark.into()];
         let extra_tree = &mut data.extra_windows[0].sidebar_tree;
         extra_tree.collapsed_worktrees.insert(gone.into());
         extra_tree.collapsed_terminals.insert(gone.into());
@@ -1798,6 +1801,7 @@ mod tests {
             DEFAULT_SPACE_ID,
         );
         assert!(!outcome.sidebar_tree_changed);
+        assert_eq!(data.main_window.agents_custom_order, [gone, bookmark]);
         assert!(
             data.main_window
                 .sidebar_tree
@@ -1818,6 +1822,7 @@ mod tests {
         ));
         let outcome = apply_remote_snapshot(&mut data, &mut rs, &[snapshot], WindowId::Main, DEFAULT_SPACE_ID);
         assert!(outcome.sidebar_tree_changed);
+        assert_eq!(data.main_window.agents_custom_order, [bookmark]);
         assert_eq!(
             data.main_window.sidebar_tree.expanded_projects,
             HashSet::from([bookmark.into()])
@@ -1854,6 +1859,7 @@ mod tests {
             .sidebar_tree
             .collapsed_terminals
             .insert("remote:c1:a".into());
+        data.main_window.agents_custom_order = vec!["remote:c1:a".into()];
 
         let dropped = apply_remote_snapshot(
             &mut data,
@@ -1867,6 +1873,7 @@ mod tests {
         );
         // A dropped connection keeps the preference for its return.
         assert!(!dropped.sidebar_tree_changed);
+        assert_eq!(data.main_window.agents_custom_order, ["remote:c1:a"]);
         assert!(
             data.main_window
                 .sidebar_tree
@@ -1878,6 +1885,7 @@ mod tests {
 
         assert!(removed.sidebar_tree_changed);
         assert_eq!(data.main_window.sidebar_tree, Default::default());
+        assert!(data.main_window.agents_custom_order.is_empty());
         assert!(rs.preserved_project_layouts().is_empty());
         assert!(!data.service_panel_heights.contains_key("remote:c1:a"));
         assert!(!data.hook_panel_heights.contains_key("remote:c1:a"));
