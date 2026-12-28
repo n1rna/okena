@@ -8,7 +8,7 @@ use crate::workspace::state::Workspace;
 use crate::workspace::state::agent_links::is_related;
 use okena_core::agent_activity::AgentActivity;
 use okena_core::harness::{AgentState, AgentSuggestion};
-use okena_core::session_assets::{LinkedCheckout, SessionAsset, derive_session_assets};
+use okena_core::session_assets::SessionAsset;
 use okena_core::tasks::TaskRef;
 
 /// What a session was started to do.
@@ -379,31 +379,8 @@ impl AgentSessionInfo {
         let (agent, mcp, live, idle) = Self::terminal_facts(ws, terminals, project);
         let reported = project.agent.as_ref().and_then(|a| a.state);
 
-        // What it produced. Derived here, each time it is read, from the same
-        // mirror a remote session's snapshot fills — so a branch's push state
-        // cannot go stale and a registered PR cannot show twice.
-        let checkouts: Vec<LinkedCheckout<'_>> = workspaces
-            .iter()
-            .filter_map(|w| {
-                let p = ws.project(&w.project_id)?;
-                let info = p.worktree_info.as_ref()?;
-                Some(LinkedCheckout {
-                    project: ws
-                        .project(&info.parent_project_id)
-                        .map_or(p.name.as_str(), |parent| parent.name.as_str()),
-                    branch: Some(info.branch_name.as_str()),
-                    git: ws
-                        .remote_snapshot(&p.id)
-                        .and_then(|s| s.git_status.as_ref()),
-                })
-            })
-            .collect();
-        let assets = match project.agent.as_ref() {
-            Some(a) => {
-                derive_session_assets(&a.assets, &checkouts, &a.tracked_prs, &a.pushed_branches)
-            }
-            None => derive_session_assets(&[], &checkouts, &[], &[]),
-        };
+        // What it produced, as the sidebar's card reads it too.
+        let assets = ws.session_assets(project);
 
         // The breakdown around it: the agent on the task's parent, and the
         // agents on its sub-tasks. Read from the tickets, so it holds however

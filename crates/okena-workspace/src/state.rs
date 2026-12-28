@@ -2561,6 +2561,51 @@ impl Workspace {
         self.remote_sync.snapshot(project_id)
     }
 
+    /// What an agent session produced: the pull requests of the worktrees on
+    /// its tasks, of removed ones and of branches it pushed, and what its
+    /// agent registered. Derived each time it is read, from the mirror a
+    /// session's snapshot fills, so a branch's push state cannot go stale and
+    /// a registered PR cannot show twice.
+    pub fn session_assets(
+        &self,
+        session: &ProjectData,
+    ) -> Vec<okena_core::session_assets::SessionAsset> {
+        use okena_core::session_assets::{LinkedCheckout, derive_session_assets};
+        // Only a session on a task has checkouts of its own. A spec or
+        // free-form one runs in a directory that is the user's.
+        let on_task = session.worktree_info.is_none()
+            && session.spec_change.is_none()
+            && session.custom_session.is_none();
+        let tasks: Vec<String> = session
+            .linked_tasks()
+            .filter(|_| on_task && session.task_ref.is_some())
+            .map(|t| t.id.external_id.clone())
+            .collect();
+        let checkouts: Vec<LinkedCheckout<'_>> = self
+            .projects()
+            .iter()
+            .filter(|p| agent_links::is_related(&session.id, &tasks, &p.id, p.linked_tasks()))
+            .filter_map(|p| {
+                let info = p.worktree_info.as_ref()?;
+                Some(LinkedCheckout {
+                    project: self
+                        .project(&info.parent_project_id)
+                        .map_or(p.name.as_str(), |parent| parent.name.as_str()),
+                    branch: Some(info.branch_name.as_str()),
+                    git: self
+                        .remote_snapshot(&p.id)
+                        .and_then(|s| s.git_status.as_ref()),
+                })
+            })
+            .collect();
+        match session.agent.as_ref() {
+            Some(a) => {
+                derive_session_assets(&a.assets, &checkouts, &a.tracked_prs, &a.pushed_branches)
+            }
+            None => derive_session_assets(&[], &checkouts, &[], &[]),
+        }
+    }
+
     /// What the agent in `terminal_id` is doing, as the daemon decided it from
     /// the agent's own signals. `None` when the terminal runs no agent, or its
     /// daemon predates agent activity.

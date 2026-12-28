@@ -1525,11 +1525,7 @@ impl Render for WindowView {
                 );
             }))
             .on_action(cx.listener(|this, _: &crate::keybindings::DeleteAgentSession, window, cx| {
-                this.run_session_command(
-                    crate::views::agent_session::SessionCommand::Delete,
-                    window,
-                    cx,
-                );
+                this.delete_agent_session(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::keybindings::OpenAgentStudio, window, cx| {
                 this.run_session_command(

@@ -213,6 +213,14 @@ pub enum OverlayRequest {
         connection_id: Option<String>,
         centre: okena_core::project_studio::StudioCentre,
     },
+    /// Delete an agent session. With `ask`, opens it on its delete card and
+    /// removes nothing until that is confirmed. Without, for one whose pull
+    /// requests are merged: its worktrees go with it, except one holding
+    /// uncommitted changes, which is kept and named.
+    DeleteAgentSession {
+        project_id: String,
+        ask: bool,
+    },
     /// Offer to remove a worktree, through the close-worktree dialog.
     CloseWorktree {
         project_id: String,

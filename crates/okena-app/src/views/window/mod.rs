@@ -392,6 +392,50 @@ impl WindowView {
         }
     }
 
+    /// Delete the agent on the sidebar's cursor while the keyboard is there,
+    /// else the focused one. Asks first.
+    pub(crate) fn delete_agent_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_sidebar = self.sidebar.read(cx).focus_handle().is_focused(window);
+        let picked = in_sidebar
+            .then(|| self.sidebar.update(cx, |sidebar, cx| sidebar.cursor_agent(cx)))
+            .flatten();
+        match picked {
+            Some(id) => self.ask_delete_session(id, window, cx),
+            None => self.run_session_command(
+                crate::views::agent_session::SessionCommand::Delete,
+                window,
+                cx,
+            ),
+        }
+    }
+
+    /// Open a session on its delete card: what goes is on screen when asked.
+    pub(super) fn ask_delete_session(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        okena_workspace::harness_state::set_active_harness(self.window_id, None, cx);
+        let workspace = self.workspace.clone();
+        self.focus_manager.update(cx, |fm, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.set_focused_project_individual(fm, Some(project_id.clone()), cx);
+            });
+            cx.notify();
+        });
+        self.sync_project_columns(cx);
+        if let Some(col) = self.project_columns.get(&project_id).cloned() {
+            col.update(cx, |col, cx| {
+                col.run_session_command(
+                    crate::views::agent_session::SessionCommand::Delete,
+                    window,
+                    cx,
+                );
+            });
+        }
+    }
+
     pub fn new(
         window_id: WindowId,
         workspace: Entity<Workspace>,
@@ -499,7 +543,7 @@ impl WindowView {
 
         // Observe RequestBroker to process overlay, workbench + terminal-send requests
         // outside of render().
-        cx.observe(&request_broker, |this, _broker, cx| {
+        cx.observe_in(&request_broker, window, |this, _broker, window, cx| {
             let broker = this.request_broker.read(cx);
             let has_overlay = broker.has_overlay_requests();
             let has_send = broker.has_send_to_terminal();
@@ -508,7 +552,7 @@ impl WindowView {
             // queues a request nothing ever picks up.
             let has_workbench = broker.has_workbench_requests();
             if has_overlay || has_workbench {
-                this.process_pending_requests(cx);
+                this.process_pending_requests(window, cx);
             }
             if has_send {
                 this.process_pending_send_to_terminal(cx);

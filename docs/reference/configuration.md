@@ -733,7 +733,7 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `StartAgentSessionFresh` | `Cmd+Alt+Shift+R` / `Ctrl+Alt+Shift+R` | Start the focused session's agent on a new conversation from its brief. Only for a stopped or closed session. |
 | `StopAgentSession` | `Cmd+Alt+S` / `Ctrl+Alt+S` | Stop the focused session's agent. Its pane and worktrees stay. |
 | `CloseAgentSession` | `Cmd+Alt+W` / `Ctrl+Alt+W` | Close the focused session, keeping its worktrees and branches |
-| `DeleteAgentSession` | `Cmd+Alt+Backspace` / `Ctrl+Alt+Shift+W` | Open the focused session's delete card. Enter confirms, Escape cancels. |
+| `DeleteAgentSession` | `Cmd+Alt+Backspace` / `Ctrl+Alt+Shift+W` | Open the delete card of the focused session, or of the agent under the sidebar's cursor while the sidebar has the keyboard. Enter confirms, Escape cancels. |
 | `OpenAgentStudio` | `Cmd+Alt+O` / `Ctrl+Alt+O` | Open the [studio](agent-studio.md) for the focused session |
 | `ShowSettings` | `Cmd+,` / `Ctrl+,` | Open settings panel |
 | `OpenSettingsFile` | `Cmd+Alt+,` / `Ctrl+Alt+,` | Open settings JSON file |

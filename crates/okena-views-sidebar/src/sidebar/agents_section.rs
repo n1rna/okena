@@ -23,6 +23,7 @@ use crate::agent_card::{AgentTier, CardEmphasis, CardState, card_state};
 use okena_workspace::state::agent_groups;
 use crate::drag::{AgentDrag, AgentDragView};
 use crate::item_widgets::sidebar_rename_input;
+use okena_core::pr_stage::{PrProgress, PrStage};
 use okena_core::api::ActionRequest;
 use okena_ui::rename_state::is_renaming;
 use okena_workspace::state::AgentRole;
@@ -155,6 +156,11 @@ pub(super) struct SessionRow {
     /// Nothing left to do (`session_cleanup::finished`): its group lists it
     /// in a "Finished" section, to close.
     pub(super) finished: bool,
+    /// Where its pull requests stand; `None` without any.
+    pub(super) pr: Option<PrProgress>,
+    /// Its pull requests are merged, its agent is not at work and nobody else
+    /// is on its tasks: the card offers to delete it in one click.
+    pub(super) landed: bool,
 }
 
 impl SessionRow {
@@ -388,8 +394,26 @@ impl Sidebar {
                 .unwrap_or_default(),
         )
         .is_some();
+        let pr = okena_core::pr_stage::pr_progress(
+            &workspace.session_assets(p),
+            p.agent.as_ref().and_then(|a| a.looped.as_ref()),
+        );
+        let landed = pr.as_ref().is_some_and(|pr| pr.stage == PrStage::Merged)
+            && matches!(
+                card,
+                CardState::Waiting
+                    | CardState::ReadyForReview
+                    | CardState::Done
+                    | CardState::Stopped
+            )
+            && okena_workspace::state::session_cleanup::alone_on_its_tasks(
+                workspace.projects(),
+                p,
+            );
         SessionRow {
             finished,
+            pr,
+            landed,
             info,
             role,
             agent,
@@ -580,6 +604,101 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// The session's pull requests as a mark coloured by how far they are,
+    /// with the number; the stage in words on hover.
+    fn render_pr_chip(&self, row: &SessionRow, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pr = row.pr.as_ref()?;
+        let color = super::look::pr_color(pr.stage, &theme(cx));
+        let id = row.info.id.clone();
+        let numbers: Vec<String> = pr.numbers.iter().map(|n| format!("#{n}")).collect();
+        let tip: SharedString = match numbers.as_slice() {
+            [] => pr.stage.label().to_string(),
+            _ => format!("{} — {}", numbers.join(", "), pr.stage.label()),
+        }
+        .into();
+        let text = match numbers.as_slice() {
+            [] => None,
+            [only] => Some(only.clone()),
+            [first, rest @ ..] => Some(format!("{first} +{}", rest.len())),
+        };
+        let icon = match pr.stage {
+            PrStage::Merged => "icons/check.svg",
+            PrStage::Looping => "icons/refresh.svg",
+            _ => "icons/git-pull-request.svg",
+        };
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("agent-pr-{id}")))
+                .debug_selector(move || format!("agent-pr-{id}"))
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(3.0))
+                .text_size(ui_text_ms(cx))
+                .font_family("monospace")
+                .text_color(rgb(color))
+                .child(svg().path(icon).flex_shrink_0().size(px(10.0)).text_color(rgb(color)))
+                .children(text)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Delete a session whose pull requests are merged, in one click. Its
+    /// worktrees go with it; one with uncommitted changes is kept.
+    fn render_landed_delete(&self, row: &SessionRow, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !row.landed {
+            return None;
+        }
+        let t = theme(cx);
+        let id = row.info.id.clone();
+        let selector = format!("agent-landed-delete-{id}");
+        Some(
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .flex_shrink_0()
+                .cursor_pointer()
+                .size(px(16.0))
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(rgb(t.bg_hover)))
+                .child(
+                    svg()
+                        .path("icons/trash.svg")
+                        .size(px(11.0))
+                        .text_color(rgb(t.text_secondary)),
+                )
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new(
+                        "Merged: delete the session and its worktrees",
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.request_session_delete(&id, false, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Ask the window to delete a session; `ask` shows its delete card first.
+    fn request_session_delete(&mut self, id: &str, ask: bool, cx: &mut Context<Self>) {
+        self.request_broker.update(cx, |broker, cx| {
+            broker.push_overlay_request(
+                okena_workspace::requests::OverlayRequest::DeleteAgentSession {
+                    project_id: id.to_string(),
+                    ask,
+                },
+                cx,
+            );
+        });
+    }
+
     /// Add agent sessions to this window's Agents overview, or take them out.
     pub(super) fn set_agents_in_view(&mut self, ids: &[String], shown: bool, cx: &mut Context<Self>) {
         let window_id = self.window_id;
@@ -686,6 +805,8 @@ impl Sidebar {
                     .as_deref()
                     .map(|agent| render_coding_agent_chip(agent, t.text_muted, cx)),
             )
+            .children(self.render_pr_chip(row, cx))
+            .children(self.render_landed_delete(row, cx))
             .child(
                 div()
                     .flex_shrink_0()
@@ -1026,6 +1147,7 @@ impl Sidebar {
                                 )
                             })
                             .children(machine)
+                            .children(self.render_landed_delete(row, cx))
                             .children(last_active.map(|ago| {
                                 div()
                                     .flex_shrink_0()
@@ -1057,6 +1179,14 @@ impl Sidebar {
                                             .child(render_coding_agent_chip(agent, t.text_muted, cx))
                                     }),
                             )
+                            .children(self.render_pr_chip(row, cx).map(|chip| {
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(dot())
+                                    .child(chip)
+                            }))
                             .children(row.spec.as_ref().map(|change| {
                                 div()
                                     .flex_shrink_1()
@@ -2446,6 +2576,18 @@ impl Sidebar {
                 ),
             );
         }
+        panel = panel.child(
+            okena_ui::menu::menu_item("agent-menu-delete", "icons/trash.svg", "Delete…", &t)
+                .debug_selector(|| "agent-menu-delete".to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.agent_menu = None;
+                        this.request_session_delete(&id, true, cx);
+                        cx.notify();
+                    }),
+                ),
+        );
         // Deferred so it paints over the cards it was opened from, which come
         // later in the sidebar than this does.
         deferred(anchored().position(at).snap_to_window().child(panel))

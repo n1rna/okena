@@ -105,6 +105,20 @@ shown verbatim.
   Every colour is a theme colour with an alpha (`CardEmphasis` in
   `okena-views-sidebar/src/agent_card.rs`), so light and dark themes rank the
   same way.
+- **Pull requests on a card** — an agent with pull requests carries a mark with
+  the number, coloured by how far they are (`okena_core::pr_stage`), the stage
+  in words on hover: green, ready for you (open, checks green, no conflicts,
+  open threads or changes asked for); purple, a loop carries it until merged;
+  orange, in GitHub's merge queue; blue with a check, merged; grey, still
+  something for the agent or CI. Several PRs show the stage of the one with the
+  most left to do. It only indicates: no card moves for it. Read from the same
+  list as the panel's PRODUCED (`Workspace::session_assets`). Once a removed
+  worktree is all that is left of a PR, its queue position is not known.
+  A merged session whose agent is not at work, with no other open session on
+  its tasks, also gets a trash button that deletes it and its worktrees in one
+  click; a worktree with uncommitted changes is kept and named.
+- **Delete…** in an agent's menu opens the agent on its delete card, as
+  `DeleteAgentSession` does; nothing goes until that is confirmed.
 - **Switcher (`Cmd+P`)** — the active space's agent sessions in the Agents
   list's order and headings (`Sidebar::agent_outline`, the same order Next
   Agent steps through), then projects and closed sessions; it opens on the

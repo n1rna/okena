@@ -34,6 +34,14 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// The agent session under the cursor, if that is what it is on.
+    pub fn cursor_agent(&self, cx: &mut Context<Self>) -> Option<String> {
+        match self.build_cursor_items(cx).get(self.cursor_index?)? {
+            SidebarCursorItem::Agent { project_id } => Some(project_id.clone()),
+            _ => None,
+        }
+    }
+
     /// Build a flat list of cursor items matching the visual render order.
     ///
     /// In the activity view the rendered order is tiered and activity-sorted,

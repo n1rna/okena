@@ -1828,7 +1828,7 @@ impl WindowView {
     ///
     /// Drains the overlay request queue and dispatches each request to the
     /// OverlayManager. Requests for already-open overlays are silently dropped.
-    pub(super) fn process_pending_requests(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn process_pending_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Sidebar HARNESS nav clicks arrive here: the sidebar and the window
         // never hold each other's entities, so the broker is the only channel.
         let workbench: Vec<_> = self
@@ -2199,6 +2199,26 @@ impl WindowView {
                         Err(error) => {
                             crate::views::panels::toast::ToastManager::error(error, cx);
                         }
+                    }
+                }
+                OverlayRequest::DeleteAgentSession { project_id, ask: true } => {
+                    self.ask_delete_session(project_id, window, cx);
+                }
+                OverlayRequest::DeleteAgentSession { project_id, ask: false } => {
+                    let params = self
+                        .workspace
+                        .read(cx)
+                        .project(&project_id)
+                        .and_then(|p| p.connection_id.clone())
+                        .and_then(|cid| self.remote_params(&project_id, &cid, cx));
+                    if let Some((client, daemon_id)) = params {
+                        crate::views::agent_session::delete_session(
+                            client,
+                            daemon_id,
+                            Default::default(),
+                            false,
+                            cx,
+                        );
                     }
                 }
                 OverlayRequest::CloseWorktree { project_id } => {

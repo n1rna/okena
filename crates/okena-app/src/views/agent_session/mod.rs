@@ -84,7 +84,7 @@ impl PanelDensity {
 
 /// What the delete card takes down with the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct DeleteChoice {
+pub(crate) struct DeleteChoice {
     /// Off keeps each checkout as an ordinary worktree, terminals closed.
     pub remove_worktrees: bool,
     /// Only offered while worktrees go: git cannot delete a branch a kept
@@ -134,6 +134,66 @@ fn teardown_notes(result: &serde_json::Value) -> Vec<String> {
         ));
     }
     notes
+}
+
+/// Tear down a session on its daemon and say what came of it: what was
+/// discarded, and what was kept and why. `force` removes a worktree with
+/// uncommitted changes too; without it that one stays.
+pub(crate) fn delete_session(
+    client: okena_transport::remote_action::RemoteActionClient,
+    daemon_id: String,
+    choice: DeleteChoice,
+    force: bool,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let result = crate::blocking::unblock(move || {
+            client
+                .post_action(okena_core::api::ActionRequest::TaskDeleteWorkspace {
+                    project_id: daemon_id,
+                    force,
+                    remove_worktrees: choice.remove_worktrees,
+                    delete_branches: choice.remove_worktrees && choice.delete_branches,
+                })
+                .and_then(|v| v.ok_or_else(|| "Missing delete result".to_string()))
+        })
+        .await;
+
+        cx.update(|cx| match result {
+            // Anything that survived must be surfaced: silently leaving it
+            // would look like the workspace was fully torn down.
+            Ok(value) => {
+                let notes = teardown_notes(&value);
+                if !notes.is_empty() {
+                    crate::views::panels::toast::ToastManager::warning(notes.join(" · "), cx);
+                }
+                let failures: Vec<String> = value
+                    .get("failed")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|f| {
+                                let name = f.get("project")?.as_str()?;
+                                let err = f.get("error")?.as_str()?;
+                                Some(format!("{name}: {err}"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !failures.is_empty() {
+                    crate::views::panels::toast::ToastManager::error(
+                        format!("Some parts were kept — {}", failures.join(" · ")),
+                        cx,
+                    );
+                }
+            }
+            Err(error) => crate::views::panels::toast::ToastManager::error(
+                format!("Could not delete the workspace: {error}"),
+                cx,
+            ),
+        });
+    })
+    .detach();
 }
 
 /// What the panel is showing.
@@ -918,54 +978,7 @@ impl AgentSessionPanel {
         self.delete_return_focus = None;
         cx.notify();
 
-        cx.spawn(async move |_this, cx| {
-            let result = crate::blocking::unblock(move || {
-                client
-                    .post_action(okena_core::api::ActionRequest::TaskDeleteWorkspace {
-                        project_id: daemon_id,
-                        force: true,
-                        remove_worktrees: choice.remove_worktrees,
-                        delete_branches: choice.remove_worktrees && choice.delete_branches,
-                    })
-                    .and_then(|v| v.ok_or_else(|| "Missing delete result".to_string()))
-            })
-            .await;
-
-            cx.update(|cx| match result {
-                // Anything that survived must be surfaced: silently leaving it
-                // would look like the workspace was fully torn down.
-                Ok(value) => {
-                    let notes = teardown_notes(&value);
-                    if !notes.is_empty() {
-                        crate::views::panels::toast::ToastManager::warning(notes.join(" · "), cx);
-                    }
-                    let failures: Vec<String> = value
-                        .get("failed")
-                        .and_then(|v| v.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|f| {
-                                    let name = f.get("project")?.as_str()?;
-                                    let err = f.get("error")?.as_str()?;
-                                    Some(format!("{name}: {err}"))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if !failures.is_empty() {
-                        crate::views::panels::toast::ToastManager::error(
-                            format!("Some parts were kept — {}", failures.join(" · ")),
-                            cx,
-                        );
-                    }
-                }
-                Err(error) => crate::views::panels::toast::ToastManager::error(
-                    format!("Could not delete the workspace: {error}"),
-                    cx,
-                ),
-            });
-        })
-        .detach();
+        delete_session(client, daemon_id, choice, true, cx);
     }
 }
 

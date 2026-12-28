@@ -1222,3 +1222,71 @@ fn agents_on_one_curator_topic_are_drawn_together(cx: &mut TestAppContext) {
     assert!(open < heading && heading < older, "the topic under Open");
     assert!(older < rest && rest < recent, "its other agent with it, not in the rest");
 }
+
+/// Every window request the sidebar queued to delete a session.
+fn delete_requests(sidebar: &Entity<Sidebar>, vcx: &mut VisualTestContext) -> Vec<(String, bool)> {
+    use okena_workspace::requests::OverlayRequest;
+    vcx.update(|_, cx| {
+        let broker = sidebar.read(cx).request_broker.clone();
+        broker.update(cx, |broker, _| broker.drain_overlay_requests())
+    })
+    .into_iter()
+    .filter_map(|request| match request {
+        OverlayRequest::DeleteAgentSession { project_id, ask } => Some((project_id, ask)),
+        _ => None,
+    })
+    .collect()
+}
+
+/// `id` on `task`, with one pull request in `state`.
+fn with_pr(id: &str, task: &str, state: &str) -> ProjectData {
+    let mut session = on_task(id, task, None);
+    session.agent = Some(
+        serde_json::from_value(serde_json::json!({ "tracked_prs": [{
+            "project": "api", "repo_path": "/a", "branch": id,
+            "number": 7, "url": format!("https://x/{id}/7"), "state": state,
+        }] }))
+        .unwrap(),
+    );
+    session
+}
+
+#[gpui::test]
+fn an_agents_menu_asks_the_window_to_delete_it(cx: &mut TestAppContext) {
+    let (sidebar, actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
+    right_click(vcx, "agent-card-u1");
+    press(vcx, "agent-menu-delete");
+    assert!(vcx.debug_bounds("agent-menu-delete").is_none(), "the menu closed");
+    assert_eq!(delete_requests(&sidebar, vcx), [("u1".to_string(), true)]);
+    assert_eq!(dispatched(&actions), Vec::<String>::new(), "nothing goes unasked");
+}
+
+#[gpui::test]
+fn only_a_merged_session_alone_on_its_task_deletes_in_one_click(cx: &mut TestAppContext) {
+    let mut data = agents_data();
+    for session in [
+        with_pr("landed", "T-1", "Merged"),
+        with_pr("open", "T-2", "Open"),
+        with_pr("shared", "T-3", "Merged"),
+        on_task("other", "T-3", None),
+    ] {
+        data.project_order.push(session.id.clone());
+        data.projects.push(session);
+    }
+    let (sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    for chip in ["agent-pr-landed", "agent-pr-open", "agent-pr-shared"] {
+        assert!(vcx.debug_bounds(chip).is_some(), "{chip}");
+    }
+    assert!(vcx.debug_bounds("agent-pr-u1").is_none(), "no pull request, no mark");
+    assert!(vcx.debug_bounds("agent-landed-delete-open").is_none());
+    assert!(
+        vcx.debug_bounds("agent-landed-delete-shared").is_none(),
+        "deleting it would take the other session on its task"
+    );
+    press(vcx, "agent-landed-delete-landed");
+    assert_eq!(delete_requests(&sidebar, vcx), [("landed".to_string(), false)]);
+    let opened = vcx.update(|_, cx| {
+        sidebar.read(cx).focus_manager.read(cx).focused_project_id().cloned()
+    });
+    assert_eq!(opened, None, "the click does not open the card under it");
+}

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::*;
+use okena_core::pr_stage::PrStage;
 use okena_ui::theme::theme;
 use okena_ui::tokens::ui_text;
 
@@ -83,6 +84,19 @@ pub fn state_indicator(key: &str, state: CardState, color: u32) -> AnyElement {
                     .border_color(alpha(color, 0.7)),
             )
             .into_any_element(),
+    }
+}
+
+/// The colour a session's pull requests are drawn in: green when they are
+/// yours, purple while a loop carries them, the merge queue's orange, and
+/// once merged the blue a merged PR has elsewhere.
+pub fn pr_color(stage: PrStage, t: &okena_ui::theme::ThemeColors) -> u32 {
+    match stage {
+        PrStage::Open => t.text_muted,
+        PrStage::Ready => t.success,
+        PrStage::Looping => t.term_magenta,
+        PrStage::Queued => t.merge_queue_emphasis,
+        PrStage::Merged => t.button_primary_bg,
     }
 }
 

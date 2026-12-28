@@ -73,6 +73,18 @@ pub fn finished(
     any.then_some(Finished::PrsLanded)
 }
 
+/// Whether no other open session works on any of `session`'s tasks. Deleting
+/// a task session takes every session on its task and the task's worktrees,
+/// so only then does it take nobody else's work.
+pub fn alone_on_its_tasks(projects: &[ProjectData], session: &ProjectData) -> bool {
+    !projects.iter().any(|p| {
+        p.id != session.id
+            && p.is_any_agent_session()
+            && !p.is_closed()
+            && session.linked_tasks().any(|t| p.works_on(&t.id.external_id))
+    })
+}
+
 /// The worktree projects `session` works in: the checkout it runs in, the
 /// worktrees listed under it, and the worktrees cut for its tasks. A
 /// coordinator over picked tasks (`repo_ids`) owns none: those are its

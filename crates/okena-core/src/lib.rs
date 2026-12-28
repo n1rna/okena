@@ -40,6 +40,7 @@ pub mod machines;
 pub mod opencode;
 #[cfg(windows)]
 pub mod owner_only;
+pub mod pr_stage;
 pub mod process;
 pub mod profiles;
 pub mod project_map;
