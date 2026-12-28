@@ -1262,7 +1262,10 @@ fn session_tool_definitions() -> Value {
                 "Start a real agent session in a project, shown in the sidebar like any \
                  other. With `branch`, on a new worktree of that branch (made from the \
                  branch when it exists). The `goal` is its opening prompt: write it so \
-                 it stands alone. Orchestrator only; needs autonomy `act`.",
+                 it stands alone. The session is listed under you, and you may message, \
+                 answer, loop, stop and close it. Use this for work without a task; \
+                 okena_start_work starts agents on tasks. Any session may call it; the \
+                 orchestrator or a run lead needs autonomy `act`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -224,8 +224,8 @@ impl Tool {
     /// of tasks and is briefed to answer their questions, keep the boundaries
     /// it drew, loop their pull requests and close them once they are
     /// finished. The orchestrator's mode limits the orchestrator on sessions
-    /// that are not its own, not this. Starting new sessions stays the
-    /// orchestrator's: a parent starts its children with `okena_start_work`.
+    /// that are not its own, not this. `StartSession` has no session to own
+    /// yet, so [`permit`] allows it to any session itself.
     pub const fn for_own_sessions(self) -> bool {
         matches!(
             self,
@@ -327,6 +327,9 @@ pub fn permit(caller: Caller, tool: Tool) -> Result<(), String> {
             mode.id(),
         )),
         Caller::Session if needed == Mode::Observe => Ok(()),
+        // Any session may start one: it is listed under its starter, which
+        // may then steer and close it. `okena_start_work` needs a task.
+        Caller::Session if tool == Tool::StartSession => Ok(()),
         Caller::Session if tool.for_own_sessions() => Err(format!(
             "okena_{} works on the sessions you started (and the ones they started); this \
              one is not among them. Nothing was done.",
@@ -334,7 +337,7 @@ pub fn permit(caller: Caller, tool: Tool) -> Result<(), String> {
         )),
         Caller::Session => Err(format!(
             "okena_{} is only for this machine's orchestrator session; other sessions may only \
-             list and read sessions, and message, answer, settle, loop, stop and close the \
+             list, read and start sessions, and message, answer, settle, loop, stop and close the \
              sessions they started. Nothing was done.",
             tool.name()
         )),
@@ -476,7 +479,7 @@ mod tests {
         for tool in Tool::ALL {
             assert_eq!(
                 permit(Caller::Session, tool).is_ok(),
-                tool.mode() == Mode::Observe,
+                tool.mode() == Mode::Observe || tool == Tool::StartSession,
                 "{tool:?}"
             );
         }

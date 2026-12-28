@@ -400,7 +400,7 @@ the task tracker.
 Its tools come from okena's MCP (`okena mcp`). Each call carries the
 caller's terminal, and the daemon checks the caller before doing anything:
 the orchestrator session gets the tools its mode allows, every other session
-the read tools (and see below for the sessions it started). A refused call does nothing and says which mode it
+the read tools and `okena_start_session` (and see below for the sessions it started). A refused call does nothing and says which mode it
 needs. The mode is the daemon's to enforce, not the prompt's.
 
 | Mode | Tools |
@@ -414,8 +414,10 @@ Any session, whatever the mode, may also use `okena_message_session`,
 `okena_loop_session`, `okena_stop_session` and `okena_close_sessions` on the
 sessions it started, and on theirs (by `started_by`, as the agents list nests
 them): a parent steers and cleans up the agents it started with
-`okena_start_work`. Starting sessions stays the orchestrator's. The
-orchestrator in a lower mode keeps the same reach over its own.
+`okena_start_work` or `okena_start_session`. Any session may start one with
+`okena_start_session`, for work that has no task; it is listed under its
+starter. The orchestrator still needs `act` for that, and in a lower mode
+keeps the same reach over its own.
 
 **Sessions on other machines.** The daemon talks directly to other daemons
 through the saved remote connections (`remote_connections`, the same connections

@@ -164,7 +164,12 @@ impl Engine {
                     "name": target.name,
                 }))
             }
-            Tool::StartSession => self.start_session(args, caller_session.as_deref()).await,
+            Tool::StartSession => {
+                // Listed under its starter, who alone may steer it, so a
+                // caller okena does not know cannot start one.
+                let me = caller_session.ok_or("no session to start it under")?;
+                self.start_session(args, Some(&me)).await
+            }
             Tool::WakeMe => {
                 let session = caller_session.ok_or("no session to wake")?;
                 let now = now_secs();
@@ -2278,8 +2283,7 @@ pub(super) mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("sessions you started"), "{e}");
-        // A parent stops what it started, whatever the orchestrator's mode,
-        // but starts nothing of its own.
+        // A parent stops what it started, whatever the orchestrator's mode.
         engine
             .orchestrator_tool(
                 &c,
@@ -2299,17 +2303,32 @@ pub(super) mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("sessions you started"), "{e}");
-        let e = engine
-            .orchestrator_tool(
-                &c,
-                "t-lead",
-                "okena_start_session",
-                &json!({ "project": "repo", "goal": "x" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(e.contains("only for this machine's orchestrator"), "{e}");
         assert_eq!(sent.lock().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn any_session_starts_one_but_an_unknown_terminal_does_not() {
+        let (mut engine, rx) = engine();
+        let sent = answer_all(rx);
+        let args = json!({ "project": "repo", "goal": "look into it" });
+        // The orchestrator's mode limits the orchestrator, not a session.
+        let c = config(Mode::Observe);
+        engine
+            .orchestrator_tool(&c, "t-worker", "okena_start_session", &args)
+            .await
+            .unwrap();
+        assert!(matches!(
+            sent.lock().first(),
+            Some(ActionRequest::AgentStartSession { goal, .. }) if goal == "look into it"
+        ));
+        let before = sent.lock().len();
+        for terminal in ["t-orch", "t-nobody"] {
+            engine
+                .orchestrator_tool(&c, terminal, "okena_start_session", &args)
+                .await
+                .unwrap_err();
+        }
+        assert_eq!(sent.lock().len(), before);
     }
 
     /// A lead with three children — one finished, one still working, one
