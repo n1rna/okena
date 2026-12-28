@@ -260,7 +260,7 @@ impl AgentStudio {
             .child(
                 div()
                     .flex_none()
-                    .child(format!("Revision {}", revision.number)),
+                    .child(format!("Spec change {}", revision.number)),
             )
     }
 
@@ -394,7 +394,7 @@ impl AgentStudio {
                     .bg(rgb(card_bg(t)))
                     .text_size(ui_text(12.0, cx))
                     .text_color(rgb(t.text_muted))
-                    .child(format!("revision {}", revision.number)),
+                    .child(format!("spec change {}", revision.number)),
             );
         let heads = h_flex()
             .w_full()

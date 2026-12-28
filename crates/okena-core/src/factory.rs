@@ -300,6 +300,38 @@ impl FactoryState {
     }
 }
 
+/// Which work a builder is opened for. Either the change or the project is
+/// named, or both.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuilderAsk {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// The spec origin the change is in, by Library key, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<BuildProject>,
+    /// The repository to build in, a project on the daemon. Else the one the
+    /// agents on the work are in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// An open session to make the builder, in place of any other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// The Linear project tickets are in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildProject {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// What a person asks (`ActionRequest::Factory`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
@@ -316,6 +348,10 @@ pub enum FactoryCall {
         #[serde(default)]
         message: Option<String>,
     },
+    /// Open the builder of a spec or a Linear project, or start one: the
+    /// orchestrator that gets it built. Replies `{project_id, started}`, with
+    /// `note` when its tickets could not be read.
+    BuilderOpen { ask: BuilderAsk },
     /// Agree to a proposed revision or reject it. Replies the [`Revision`].
     RevisionDecide { id: String, agree: bool },
     /// Answer for a part that needs a person: for a drop, yes stops and

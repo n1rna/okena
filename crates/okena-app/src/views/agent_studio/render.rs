@@ -318,9 +318,9 @@ impl AgentStudio {
                 return None;
             }
             let text = if read {
-                "This revision is gone."
+                "This spec change is gone."
             } else {
-                "Reading the revision"
+                "Reading the spec change"
             };
             let body = v_flex()
                 .debug_selector(|| "revision-missing".into())

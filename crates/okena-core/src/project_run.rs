@@ -1,12 +1,13 @@
-//! A project run: every ticket of one Linear project (an OpenSpec change's
-//! tickets, as `/build` files them) built by agents in dependency order, a
-//! few at a time, with the Verify ticket's QA last.
+//! A build: what okena keeps for the builder of one Linear project (an
+//! OpenSpec change's tickets, as `/build` files them). The builder, an
+//! orchestrator session ([`ProjectRun::lead`]), decides which ticket gets an
+//! agent and when; okena follows each agent, its pull request and QA.
 //!
 //! These are the wire types: what the daemon keeps in
-//! `automations_state.json` and answers `ProjectRunStatus` with. What a run
-//! decides each minute is `okena_automations::project_run`; the daemon's
-//! automations loop does the I/O. See
-//! `docs/reference/automations.md#project-runs`.
+//! `automations_state.json` and answers `ProjectRunStatus` with. They are
+//! named after the project runs builds grew out of (ADR-0018). The rules are
+//! `okena_automations::project_run`; the daemon's automations loop does the
+//! I/O. See `docs/reference/automations.md#builds`.
 
 use crate::agent_loop::{LoopGoal, LoopPhase};
 use crate::tasks::TaskState;
@@ -27,7 +28,7 @@ fn default_qa_rounds() -> u32 {
     DEFAULT_QA_ROUNDS
 }
 
-/// What a person asked for when they started the run.
+/// What a build is of, and with which agents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRunSpec {
     /// The task connection the project lives in (`linear`, or a connection id).
@@ -253,9 +254,12 @@ pub struct RunTicket {
     /// Why it failed or was skipped.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
-    /// A person asked for it now: it ignores its blockers and the worker cap.
+    /// The builder or a person asked for it: it starts with the next pass.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub start_now: bool,
+    /// The builder was told it can start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
     /// Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
@@ -290,6 +294,7 @@ impl RunTicket {
             attempts: 0,
             reason: String::new(),
             start_now: false,
+            told: false,
             started_at: None,
             finished_at: None,
             synced: true,
@@ -369,6 +374,12 @@ pub struct QaState {
     pub fix_filed: bool,
     /// Minutes the failed round has waited for the agent's own fix tickets.
     pub waited: u32,
+    /// The builder or a person asked for the first round.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// The builder was told QA can start.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 /// Where closing the run's OpenSpec change is, once QA passed.
@@ -405,6 +416,12 @@ pub struct CloseState {
     /// its archive pull request may be open, and is updated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// The builder or a person asked to close it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// The builder was told it can be closed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 impl CloseState {
@@ -472,15 +489,12 @@ pub struct ProjectRun {
     /// Closing the change after QA passed. Absent on a run from before it.
     #[serde(default, skip_serializing_if = "CloseState::is_untouched")]
     pub close: CloseState,
-    /// The session every agent of the run is nested under (`started_by`):
-    /// the run's own lead (see [`ProjectRun::lead_opened`]). A run from
-    /// before leads used the first worker it started that was still open.
+    /// The builder: the orchestrator session every agent of the build is
+    /// nested under (`started_by`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
-    /// The run opened its own lead session, an orchestrator scoped to this
-    /// run in the repository's main checkout. Stays set once it was opened:
-    /// a lead a person closed is not opened again, and the run goes on
-    /// without one.
+    /// The builder was opened. Stays set: one a person closed is only opened
+    /// again when they ask, and the agents at work carry on without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lead_opened: bool,
     /// The repository's project on the daemon, and its path.
@@ -512,6 +526,10 @@ pub struct ProjectRun {
     /// What waits on a revision of the spec; refreshed every minute.
     #[serde(default, skip_serializing_if = "RevisionHold::is_empty")]
     pub revision_hold: RevisionHold,
+    /// Sessions on the work that were nested under the builder once. One a
+    /// person moved out since is left where they put it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gathered: Vec<String>,
 }
 
 impl ProjectRun {
@@ -544,6 +562,7 @@ impl ProjectRun {
             wireframe_gate: None,
             spec_root: None,
             revision_hold: RevisionHold::default(),
+            gathered: Vec::new(),
         }
     }
 
@@ -666,10 +685,7 @@ impl ProjectRun {
         }
         match self.qa.phase {
             QaPhase::Abandoned => out.push("QA stopped without a verdict".to_string()),
-            QaPhase::GaveUp => out.push(format!(
-                "QA failed {} times; the run gave up",
-                self.qa.rounds
-            )),
+            QaPhase::GaveUp => out.push(format!("QA failed {} times and gave up", self.qa.rounds)),
             _ => {}
         }
         if self.close.phase == ClosePhase::Failed {
@@ -691,13 +707,13 @@ pub fn shown(runs: Vec<ProjectRun>) -> Option<ProjectRun> {
     }
 }
 
-/// The `AgentPurpose::Automation` job a run's lead session carries:
+/// The `AgentPurpose::Automation` job a builder okena started carries:
 /// `project-run:<run id>`.
 pub fn lead_job(run_id: &str) -> String {
     format!("project-run:{run_id}")
 }
 
-/// What a person does to a run.
+/// What a person does to a build.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RunControl {
@@ -731,6 +747,8 @@ pub enum RunControl {
     },
     /// Run QA again after it stopped, failed or gave up.
     RetryQa,
+    /// Close the OpenSpec change, once QA passed.
+    Close,
 }
 
 #[cfg(test)]

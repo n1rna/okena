@@ -110,6 +110,7 @@ pub fn title_block(
     t: &ThemeColors,
     cx: &App,
 ) -> Div {
+    let detail: SharedString = detail.into();
     v_flex()
         .min_w_0()
         .flex_1()
@@ -121,12 +122,16 @@ pub fn title_block(
                 .text_color(rgb(t.text_primary))
                 .child(title.into()),
         )
-        .child(
-            div()
-                .truncate()
-                .text_size(ui_text(12.0, cx))
-                .text_color(rgb(t.text_muted))
-                .child(detail.into()),
+        .children(
+            Some(detail)
+                .filter(|d: &SharedString| !d.is_empty())
+                .map(|d| {
+                    div()
+                        .truncate()
+                        .text_size(ui_text(12.0, cx))
+                        .text_color(rgb(t.text_muted))
+                        .child(d)
+                }),
         )
 }
 

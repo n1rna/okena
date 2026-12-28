@@ -81,7 +81,7 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
             ActionClientKind::LongMutation
         }
         // A start reads the project from Linear; a control may message an agent.
-        ActionRequest::ProjectRunStart { .. } | ActionRequest::ProjectRunControl { .. } => {
+        ActionRequest::ProjectRunControl { .. } => {
             ActionClientKind::LongMutation
         }
         // Answered by the supervisor loop, which may be in the middle of

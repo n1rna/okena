@@ -3096,17 +3096,11 @@ pub async fn daemon_command_loop(
                 | ActionRequest::Factory { .. }
                 | ActionRequest::FactoryTool { .. }
                 | ActionRequest::FleetCuratorTool { .. }
-                | ActionRequest::ProjectRunStart { .. }
                 | ActionRequest::ProjectRunControl { .. }),
             ) => {
                 runtime.spawn(async move {
                     use crate::automations::{Request, ask};
                     let result = match action {
-                        ActionRequest::ProjectRunStart { spec } => {
-                            ask(|reply| Request::ProjectRunStart { spec, reply })
-                                .await
-                                .and_then(|r| r)
-                        }
                         ActionRequest::ProjectRunControl { run_id, control } => {
                             ask(|reply| Request::ProjectRunControl {
                                 run_id,

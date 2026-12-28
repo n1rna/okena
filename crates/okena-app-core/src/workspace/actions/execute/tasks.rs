@@ -993,6 +993,19 @@ fn start_work_with(
     }
     let several = work.len() > 1;
 
+    // ── An agent a person made a plain one starts none ───────────────────────
+    if let Some(starter) = started_by.as_deref().and_then(|id| ws.project(id))
+        && starter
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.may_not_orchestrate())
+    {
+        return ActionResult::Err(not_started(
+            &task.display_key,
+            okena_core::harness::NOT_AN_ORCHESTRATOR,
+        ));
+    }
+
     // ── A session here already on it: one agent per task ────────────────────
     // An agent's start is checked below, with what it may reuse.
     if started_by.is_none()
@@ -1319,6 +1332,16 @@ fn start_work_with(
                     if shell.is_some() && launch.is_some() {
                         p.agent.get_or_insert_with(Default::default).launch = launch.clone();
                     }
+                }
+                // An agent that starts others runs them.
+                if let Some(starter) = started_by
+                    .as_ref()
+                    .and_then(|id| ws.data.projects.iter_mut().find(|p| &p.id == id))
+                {
+                    let _ = starter
+                        .agent
+                        .get_or_insert_with(Default::default)
+                        .take_orchestrator();
                 }
                 // Set before spawning: the terminal reads the project's default
                 // shell as it starts.

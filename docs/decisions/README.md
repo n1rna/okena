@@ -36,3 +36,4 @@ on either side.
 - 0015 — [Share Claude accounts between machines as long-lived tokens in each AI proxy](0015-share-claude-accounts-as-long-lived-tokens.md) — accepted (2026-12-24)
 - 0016 — [Lines belong to the person, the curator proposes](0016-lines-belong-to-the-person.md) — accepted (2026-12-25)
 - 0017 — [Code delivers revisions, agents judge them](0017-code-delivers-spec-revisions.md) — accepted (2026-12-25)
+- 0018 — [Orchestrator is a role an agent has, and a build is an orchestrator's work](0018-orchestrator-is-a-role.md) — accepted (2026-12-28)

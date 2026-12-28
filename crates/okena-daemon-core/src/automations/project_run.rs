@@ -1,11 +1,11 @@
-//! Project runs, the I/O half (`docs/reference/automations.md#project-runs`):
-//! each minute, per active run, read the project's tickets and blockers off
-//! the loop, follow every worker through its session and loop, write
-//! finished outcomes back to the tickets, then carry out what
-//! `okena_automations::project_run::plan` decided: start tickets through
-//! `task_start_work`, start or re-run QA, file a fix.
+//! Builds, the I/O half (`docs/reference/automations.md#builds`): each
+//! minute, per active build, read the project's tickets and blockers off the
+//! loop, follow every agent through its session and loop, write finished
+//! outcomes back to the tickets, tell the builder what happened, and carry
+//! out what was asked for: start a ticket through `task_start_work`, start
+//! QA, close the spec. What starts is the builder's to decide (`builder`).
 //!
-//! The runs are also published to a snapshot that `ProjectRunStatus` reads
+//! They are also published to a snapshot that `ProjectRunStatus` reads
 //! without waiting on the loop, which may be busy starting worktrees.
 
 use std::sync::OnceLock;
@@ -221,9 +221,9 @@ fn qa_results(run: &okena_core::api::VerificationRun) -> String {
 }
 
 impl Engine {
-    /// Start a run: refused while loops are off here, or while the project
-    /// has an active run.
-    pub async fn project_run_start(
+    /// Follow the tickets of a project for its builder: refused while loops
+    /// are off here, or while they are followed already.
+    pub(super) async fn project_run_start(
         &mut self,
         config: &AutomationsConfig,
         mut spec: ProjectRunSpec,
@@ -241,7 +241,7 @@ impl Engine {
             .find(|r| r.status.is_active() && r.spec.group_id == spec.group_id)
         {
             return Err(format!(
-                "this project already has a run ({})",
+                "this project is being built already ({})",
                 r.status.label()
             ));
         }
@@ -262,16 +262,15 @@ impl Engine {
         spec.max_parallel = spec
             .max_parallel
             .clamp(1, okena_core::project_run::MAX_PARALLEL);
-        // A run always runs an agent, and keeps the one it resolved: a later
-        // change to the default does not change who builds this run.
+        // The agent is kept as resolved: a later change to the default does
+        // not change who builds this.
         let default = self.settings.lock().harness.agent_command.clone();
         spec.agent_command = Some(decide::resolve_agent(
             spec.agent_command.as_deref(),
             default.as_deref(),
         )?);
-        // A project with no tickets yet still runs: its lead breaks it down
-        // into tickets (`project-run-lead-empty`), which the run picks up
-        // the next minute.
+        // A project with no tickets yet is followed all the same: the builder
+        // files them (`builder-empty`).
         let (tasks, blockers) = read_project(&spec, None).await?;
         let repo = if spec.repo.trim().is_empty() {
             let Some(team) = tasks
@@ -306,20 +305,9 @@ impl Engine {
         run.host = self.host();
         decide::merge_tickets(&mut run, &tasks, &blockers, now);
         let (_, total) = run.progress();
-        let tickets = if total == 0 {
-            "no tickets yet (its lead breaks the project down)".to_string()
-        } else {
-            format!("{total} tickets")
-        };
         run.log(
             now,
-            format!(
-                "Started on {}: {tickets}, up to {} at a time, to {}, with {}",
-                run.host,
-                run.spec.max_parallel,
-                run.spec.goal.label(),
-                run.spec.agent_command.as_deref().unwrap_or_default()
-            ),
+            format!("Build opened on {}: {total} tickets", run.host),
         );
         let change = run.change().map(str::to_string);
         self.state.runs.push(run);
@@ -343,7 +331,7 @@ impl Engine {
             .runs
             .iter_mut()
             .find(|r| r.id == run_id)
-            .ok_or_else(|| format!("no run `{run_id}`"))?;
+            .ok_or_else(|| format!("no build `{run_id}`"))?;
         let was_active = run.status.is_active();
         let effect = decide::control(run, control, now_secs())?;
         let run = run.clone();
@@ -449,6 +437,7 @@ impl Engine {
                 self.nest_adopted(&run, &session, &lead).await;
             }
         }
+        self.gather(&mut run).await;
 
         self.write_back(&mut run).await;
         okena_automations::revisions::apply(&mut run, &self.state.factory.revisions);
@@ -461,7 +450,7 @@ impl Engine {
                 crate::wireframe::change_gate(&self.workspace.lock(), change, run.spec.wireframe)
             }
             None if run.spec.wireframe => okena_core::wireframe::Gate::Waiting(
-                "waiting on a wireframe (the run names no change to find it on)".into(),
+                "waiting on a wireframe (the build names no change to find it on)".into(),
             ),
             None => okena_core::wireframe::Gate::Open,
         };
@@ -473,7 +462,7 @@ impl Engine {
             let text = match &waiting {
                 Some(why) => format!("Build tickets wait: {why}"),
                 None if run.wireframe_gate.is_some() => {
-                    "The wireframe is approved: build tickets start".into()
+                    "The wireframe is approved: build tickets can start".into()
                 }
                 None => String::new(),
             };
@@ -484,6 +473,7 @@ impl Engine {
             }
             run.wireframe_gate = waiting;
         }
+        run.updated_at = now;
         let plan = decide::plan(&mut run, &claimed);
         for issue in &plan.start {
             self.start_ticket(config, &mut run, issue).await;
@@ -515,7 +505,7 @@ impl Engine {
             let events = decide::fresh_events(&run, before.as_ref());
             if !events.is_empty() {
                 let vars = okena_knowledge::prompts::Vars::from([("events", events.join("\n"))]);
-                let text = self.render_text("{>project-run-lead-update}", &vars);
+                let text = self.render_text("{>builder-update}", &vars);
                 self.tell_lead(&run, text).await;
             }
         }
@@ -531,20 +521,21 @@ impl Engine {
         run: &mut ProjectRun,
         now: i64,
     ) -> bool {
-        let open = run.lead.as_deref().is_some_and(|l| is_open(self, l));
+        // One a person made a plain agent again is no builder either.
+        let open = run.lead.as_deref().is_some_and(|l| self.can_build(l));
         match decide::lead_step(run, open) {
             decide::LeadStep::Open => match self.open_lead(config, run, now).await {
                 Ok(()) => return true,
                 Err(e) => {
                     log::warn!("[automations] run {}: opening its lead: {e}", run.id);
-                    run.last_error = Some(format!("could not open the run's lead: {e}"));
+                    run.last_error = Some(format!("could not open the builder: {e}"));
                 }
             },
             decide::LeadStep::Gone => {
                 run.lead = None;
                 run.log(
                     now,
-                    "The run's lead was closed: the run carries on without one",
+                    "The builder is gone: nothing new starts until one is opened",
                 );
             }
             decide::LeadStep::Keep | decide::LeadStep::Nothing => {}
@@ -555,13 +546,15 @@ impl Engine {
     /// Say on the run's lead which change and project it is on, unless it is
     /// said: the agents it starts are on them through it, and are listed and
     /// share notes with the others there.
-    async fn link_lead(&mut self, run: &ProjectRun) {
+    pub(super) async fn link_lead(&mut self, run: &ProjectRun) {
         let Some(lead) = run.lead.as_deref() else {
             return;
         };
         let change = run.change().map(str::to_string);
         let page = run.spec.group_url.clone().filter(|u| !u.trim().is_empty());
-        let page = page.or_else(|| Some(run.spec.group_name.clone()).filter(|n| !n.is_empty()));
+        // With no project the build is named after the change.
+        let named = !run.spec.group_id.is_empty() && !run.spec.group_name.is_empty();
+        let page = page.or_else(|| named.then(|| run.spec.group_name.clone()));
         let said = {
             let ws = self.workspace.lock();
             let Some(p) = ws.project(lead) else { return };
@@ -576,7 +569,7 @@ impl Engine {
         let spec = okena_core::spec_work::SpecLink {
             change,
             linear_project: page,
-            source: Some("its run".into()),
+            source: Some("its build".into()),
             ..Default::default()
         };
         let report = serde_json::json!({
@@ -588,7 +581,7 @@ impl Engine {
     }
 
     /// Take along the open sessions on the run's tickets on this machine.
-    fn adopt_sessions(&self, run: &mut ProjectRun, now: i64) -> Vec<String> {
+    pub(super) fn adopt_sessions(&self, run: &mut ProjectRun, now: i64) -> Vec<String> {
         let ws = self.workspace.lock();
         let on = |issue: &str| {
             let on = ws.projects().iter().find(|p| p.is_work_on(issue));
@@ -642,16 +635,12 @@ impl Engine {
             return String::new();
         }
         let vars = okena_knowledge::prompts::Vars::from([("list", list.join("\n"))]);
-        format!(
-            "\n\n{}",
-            self.render_text("{>project-run-lead-others}", &vars)
-        )
+        format!("\n\n{}", self.render_text("{>builder-others}", &vars))
     }
 
-    /// Open the run's lead: an orchestrator scoped to this run, in the
-    /// repository's main checkout, briefed by `project-run-lead`. The run's
-    /// sessions still open are nested under it.
-    async fn open_lead(
+    /// Start the builder in the repository's main checkout, briefed by
+    /// `builder`, with the build's open sessions under it.
+    pub(super) async fn open_lead(
         &mut self,
         config: &AutomationsConfig,
         run: &mut ProjectRun,
@@ -673,11 +662,9 @@ impl Engine {
         let mut start = serde_json::json!({
             "action": "agent_start_session",
             "goal": brief,
-            "name": format!("Run: {name}"),
+            "name": format!("Builder: {name}"),
             "root": run.repo_path,
             "project_ids": [run.repo_id],
-            // An automation's session, not the machine's orchestrator: that
-            // one stays the machine's, and its placeholder stays offered.
             "purpose": { "kind": "automation", "job": okena_core::project_run::lead_job(&run.id) },
             "agent_command": agent,
         });
@@ -688,16 +675,22 @@ impl Engine {
             .action(start)
             .await?
             .and_then(|v| v["project_id"].as_str().map(str::to_string))
-            .ok_or("the lead's session started without an id")?;
+            .ok_or("the builder's session started without an id")?;
         run.lead = Some(lead.clone());
         run.lead_opened = true;
-        run.log(now, "Opened the run's lead");
+        run.log(now, "Opened the builder");
+        self.nest_workers(run, &lead).await;
+        Ok(())
+    }
+
+    /// Nest the build's open sessions under `lead`.
+    pub(super) async fn nest_workers(&mut self, run: &ProjectRun, lead: &str) {
         let mut sessions: Vec<String> = run
             .tickets
             .iter()
             .filter_map(|t| t.session.clone())
             .chain(run.qa.session.clone())
-            .filter(|s| s != &lead && is_open(self, s))
+            .filter(|s| s != lead && is_open(self, s))
             .collect();
         sessions.dedup();
         for session in sessions {
@@ -706,12 +699,11 @@ impl Engine {
                 .iter()
                 .any(|t| t.adopted && t.session.as_ref() == Some(&session))
             {
-                self.nest_adopted(run, &session, &lead).await;
+                self.nest_adopted(run, &session, lead).await;
             } else {
-                self.set_started_by(run, &session, &lead).await;
+                self.set_started_by(run, &session, lead).await;
             }
         }
-        Ok(())
     }
 
     pub(super) fn lead_brief(
@@ -734,8 +726,8 @@ impl Engine {
                 oc.mode.id()
             )
         } else {
-            "you may look at sessions, and message and answer the agents nested under you; \
-             nothing more while the orchestrator is turned off."
+            "you may start agents, and message, answer, loop, stop and close the ones under \
+             you."
                 .to_string()
         };
         let vars = okena_knowledge::prompts::Vars::from([
@@ -751,19 +743,19 @@ impl Engine {
                 self.lead_tickets(run, description) + &self.others_on(run),
             ),
             ("mode_rule", mode_rule),
-            (
-                "spec_rule",
-                self.spec_rule(run, "{>project-run-lead-spec-rule}"),
-            ),
+            ("spec_rule", self.spec_rule(run, "{>builder-spec-rule}")),
         ]);
-        self.render_flow(okena_knowledge::prompts::Flow::ProjectRunLead, &vars)
+        self.render_flow(okena_knowledge::prompts::Flow::Builder, &vars)
     }
 
     /// The run's tickets for its lead's brief; with none yet, what the lead
-    /// does about that (`project-run-lead-empty`).
+    /// does about that (`builder-empty`).
     fn lead_tickets(&self, run: &ProjectRun, description: &str) -> String {
         if !run.tickets.is_empty() {
             return decide::ticket_lines(run);
+        }
+        if run.spec.group_id.is_empty() {
+            return self.no_project_yet();
         }
         let description = description.trim();
         let vars = okena_knowledge::prompts::Vars::from([
@@ -778,7 +770,7 @@ impl Engine {
                 },
             ),
         ]);
-        self.render_text("{>project-run-lead-empty}", &vars)
+        self.render_text("{>builder-empty}", &vars)
     }
 
     /// Send `text` to the run's lead, when it is open.
@@ -790,6 +782,11 @@ impl Engine {
         else {
             return;
         };
+        // A message would answer what it asks the person.
+        if self.on_a_prompt(&lead) {
+            self.keep_message(&lead, text, run.change());
+            return;
+        }
         if let Err(e) = self
             .action(serde_json::json!({
                 "action": "agent_send_instruction", "project_id": lead, "text": text,
@@ -805,7 +802,7 @@ impl Engine {
     async fn tell_lead_the_end(&mut self, run: &ProjectRun) {
         let vars =
             okena_knowledge::prompts::Vars::from([("status", run.status.label().to_string())]);
-        let text = self.render_text("{>project-run-lead-end}", &vars);
+        let text = self.render_text("{>builder-end}", &vars);
         self.tell_lead(run, text).await;
     }
 
@@ -820,7 +817,7 @@ impl Engine {
     }
 
     /// Put `run` back in the state and save it.
-    fn store(&mut self, run: &ProjectRun) {
+    pub(super) fn store(&mut self, run: &ProjectRun) {
         if let Some(slot) = self.state.runs.iter_mut().find(|r| r.id == run.id) {
             *slot = run.clone();
         }
@@ -856,7 +853,7 @@ impl Engine {
             // The run writes the outcome itself, and never starts a ticket
             // claimed elsewhere.
             "claim": "automation",
-            "claim_note": format!("Project run: {}.", run.spec.group_name),
+            "claim_note": format!("Build of {}.", run.spec.group_name),
         });
         if let Some(model) = &run.spec.model {
             action["model"] = model.clone().into();
@@ -924,7 +921,7 @@ impl Engine {
         }
     }
 
-    async fn set_started_by(&mut self, run: &ProjectRun, session: &str, lead: &str) {
+    pub(super) async fn set_started_by(&mut self, run: &ProjectRun, session: &str, lead: &str) {
         if let Err(e) = self
             .action(serde_json::json!({
                 "action": "agent_set_started_by",
@@ -951,23 +948,23 @@ impl Engine {
                 .collect::<Vec<_>>()
                 .join("\n");
             let vars = okena_knowledge::prompts::Vars::from([("list", list)]);
-            format!("\n\n{}", self.render_text("{>project-run-notes}", &vars))
+            format!("\n\n{}", self.render_text("{>build-notes}", &vars))
         };
         let vars = okena_knowledge::prompts::Vars::from([
             ("project", run.spec.group_name.clone()),
             ("change", change),
             ("goal", run.spec.goal.label().to_string()),
-            ("spec_rule", self.spec_rule(run, "{>project-run-spec-rule}")),
+            ("spec_rule", self.spec_rule(run, "{>build-spec-rule}")),
             ("notes", notes),
         ]);
-        self.render_text("{>project-run-note}", &vars)
+        self.render_text("{>build-note}", &vars)
     }
 
     fn change_clause(&self, run: &ProjectRun) -> String {
         match &run.spec.change {
             Some(change) => {
                 let vars = okena_knowledge::prompts::Vars::from([("change", change.clone())]);
-                self.render_text("{>project-run-change}", &vars)
+                self.render_text("{>build-change}", &vars)
             }
             None => String::new(),
         }
@@ -1014,7 +1011,7 @@ impl Engine {
             let comment = match (&t.pr_url, done) {
                 (Some(url), true) => format!("✅ Done: {url}"),
                 (None, true) => "✅ Done.".to_string(),
-                _ => format!("❌ The project run's agent failed: {}.", t.reason),
+                _ => format!("❌ The agent failed: {}.", t.reason),
             };
             let provider = run.spec.provider.clone();
             let id = TaskId::new("linear", t.issue_id.clone());

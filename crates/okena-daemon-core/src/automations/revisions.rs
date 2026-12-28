@@ -1664,6 +1664,9 @@ pub(super) mod tests {
     async fn a_queued_ticket_starts_with_the_revision_and_not_before_its_rewrite() {
         let mut w = world();
         w.run().spec.max_parallel = 12;
+        for t in &mut w.run().tickets {
+            t.start_now = ["Q-1", "X-1"].contains(&t.key.as_str());
+        }
         let r = w
             .propose(json!([
                 { "ticket": "Q-1", "effect": "rebrief", "instruction": "Show names." },

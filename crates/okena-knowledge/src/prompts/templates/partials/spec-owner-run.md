@@ -1,5 +1,5 @@
 ---
-description: The state of the project run building a spec owner's change, by ticket
+description: The state of the build of a spec owner's change, by ticket
 ---
-A project run on {project} builds it ({status}), its parts:
+It is being built in {project} ({status}), its parts:
 {tickets}

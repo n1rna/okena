@@ -145,14 +145,14 @@ which carries Approve while `made_on` is set.
 - A screen with only a `.jsx`: `WireframeOpen` asks the agent that drew it to
   render the component in OpenPencil (`wireframe-open`).
 
-## Spec work and project runs
+## Spec work and builds
 
 `/build`, the `spec-build` brief, reports the change's decision with
 `okena_report_spec { wireframe }`. When the change wants a wireframe, the
 brief has the agent draw it before dispatching any agent, and wait until it is
 approved.
 
-A [project run](automations.md#project-runs) on a change holds its build
+A [build](automations.md#builds) on a change holds its build
 tickets while a wireframe of the change is not approved. This holds when the
 change's link says it wants one, or when `ProjectRunSpec::wireframe` is set.
 The daemon checks each minute (`change_gate`), puts the reason on the run

@@ -503,8 +503,8 @@ mod tests {
             // unlinked session once: the cheapest model.
             SpecDetect => Some("haiku"),
             // The orchestrator runs the model its settings name, else the CLI's.
-            // A run's lead too: it is sent within `agent-session`.
-            AgentSession | Orchestrator | ProjectRunLead | SpecClose | SpecOwner => None,
+            // A builder too: it is sent within `agent-session`.
+            AgentSession | Orchestrator | Builder | SpecClose | SpecOwner => None,
             // Reading and grouping, every few minutes: not the dearest model.
             FleetCurator => Some("sonnet"),
             // Sent into a session already running on its own model.
@@ -1077,9 +1077,9 @@ mod tests {
     }
 
     #[test]
-    fn a_run_lead_is_told_the_run_its_tickets_and_not_to_start_workers() {
+    fn a_builder_is_told_its_tickets_and_that_it_starts_them() {
         let b = brief(
-            Flow::ProjectRunLead,
+            Flow::Builder,
             &[],
             &vars(&[
                 ("project", "Search"),
@@ -1098,16 +1098,16 @@ mod tests {
         for needle in [
             "`devbox`",
             "`acme-web`",
-            "up to 3 at a time",
+            "up to 3 agents at a time",
             "- ENG-1 Data model: queued",
-            "Do not start workers yourself",
+            "okena_build_start",
             "okena_answer_question",
             "okena_wake_me",
             "you may look at sessions.",
         ] {
             assert!(b.text().contains(needle), "missing {needle}: {}", b.text());
         }
-        assert_eq!(Flow::ProjectRunLead.sent_within(), Some(Flow::AgentSession));
+        assert_eq!(Flow::Builder.sent_within(), Some(Flow::AgentSession));
     }
 
     #[test]
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn a_runs_agents_leave_the_change_to_its_owner() {
-        for name in ["project-run-spec-rule", "project-run-lead-spec-rule"] {
+        for name in ["build-spec-rule", "builder-spec-rule"] {
             let out = super::fragment(name, &[], &Vars::new());
             assert!(out.is_complete(), "{name}: {:?}", out.unknown);
             for needle in ["Do not edit the change's files", "okena_ack_revision"] {
@@ -1219,7 +1219,7 @@ mod tests {
             }
         }
         let note = super::fragment(
-            "project-run-note",
+            "build-note",
             &[],
             &vars(&[
                 ("project", "Search"),

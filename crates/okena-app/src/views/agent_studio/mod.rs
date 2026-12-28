@@ -615,7 +615,7 @@ impl AgentStudio {
                         Err(e) => {
                             this.error =
                                 Some(if crate::views::agent_session::is_older_daemon(&e) {
-                                    "This machine's okena predates project runs".to_string()
+                                    "This machine's okena is too old for builds".to_string()
                                 } else {
                                     e
                                 });

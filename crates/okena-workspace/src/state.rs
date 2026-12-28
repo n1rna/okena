@@ -2314,7 +2314,36 @@ impl Workspace {
         if let Some(project) = self.project_mut(project_id)
             && project.started_by != started_by
         {
-            project.started_by = started_by;
+            project.started_by = started_by.clone();
+            // An agent with agents under it runs them.
+            if let Some(parent) = started_by.and_then(|id| self.project_mut(&id)) {
+                let _ = parent
+                    .agent
+                    .get_or_insert_with(Default::default)
+                    .take_orchestrator();
+            }
+            self.notify_data(cx);
+        }
+    }
+
+    /// Set what a session is as an orchestrator. `builds` is kept when the
+    /// role given names none and the session keeps the role.
+    pub fn set_project_orchestrator(
+        &mut self,
+        project_id: &str,
+        role: Option<okena_core::harness::OrchestratorRole>,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        let Some(project) = self.project_mut(project_id) else {
+            return;
+        };
+        let agent = project.agent.get_or_insert_with(Default::default);
+        let mut role = role;
+        if let Some(role) = role.as_mut().filter(|r| r.on && r.builds.is_none()) {
+            role.builds = agent.builds().map(str::to_string);
+        }
+        if agent.orchestrator != role {
+            agent.orchestrator = role;
             self.notify_data(cx);
         }
     }

@@ -2199,6 +2199,12 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             project_id: s(&project_id),
             started_by: started_by.map(|id| s(&id)),
         },
+        ActionRequest::AgentSetOrchestrator { project_id, on } => {
+            ActionRequest::AgentSetOrchestrator {
+                project_id: s(&project_id),
+                on,
+            }
+        }
         ActionRequest::ReorderWorktree {
             parent_id,
             worktree_id,
@@ -2309,11 +2315,6 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         ActionRequest::AgentStudio { project_id } => ActionRequest::AgentStudio {
             project_id: s(&project_id),
         },
-        // A run names its repository as a project of the daemon it runs on.
-        ActionRequest::ProjectRunStart { mut spec } => {
-            spec.repo = s(&spec.repo);
-            ActionRequest::ProjectRunStart { spec }
-        }
         a @ (ActionRequest::ProjectRunStatus { .. } | ActionRequest::ProjectRunControl { .. }) => a,
         ActionRequest::SpecDetect { project_id, again } => ActionRequest::SpecDetect {
             project_id: s(&project_id),

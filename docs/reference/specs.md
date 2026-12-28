@@ -199,7 +199,7 @@ takes the first of these and replies `{project_id, started}`:
    `spec_build_start` started. No other agent is started.
 4. A new session `Spec owner: <change>` in the origin's directory, on the
    [`spec-owner`](knowledge.md#flows) flow: the change's files, its revisions so
-   far, and its project run with every ticket's phase. The record is saved
+   far, and its build with every ticket's phase. The record is saved
    before the start is sent.
 
 `root` is a Library key or a directory (the root or a worktree of it).
@@ -214,7 +214,7 @@ A shaping session owns the change it names now: when it renames its change, its
 record for the old name goes.
 
 A shaping session also becomes the owner by itself, checked each minute: once
-it names its change, or when a [project run](automations.md#project-runs) starts
+it names its change, or when a [build](automations.md#builds) starts
 on the change. Nothing is typed at it then. It is told what an owner does
 (`spec-owner-adopt`) with the next message sent to it through okena; its own
 brief already says that it stays on (`spec-owner-stay`).
@@ -255,7 +255,7 @@ what evidence convinces them), with a recommendation, and write the answer to
 
 - `Agreed: OPEN` is a question nobody answered. It does not hold up building;
   it is asked again before dispatch and at QA, and it blocks acceptance.
-- [QA](automations.md#project-runs) uses the steps as its plan and leaves
+- [QA](automations.md#builds) uses the steps as its plan and leaves
   `By: person` steps to the person.
 - `Result` is written by the agent that
   [closes the change](automations.md#closing-the-change), from the QA run; a
@@ -276,7 +276,7 @@ group and ticket it builds, the Linear project, the Verify ticket, and a phase
 |---|---|
 | `spec_build_start` | At start: the root, the title, phase `shaping`. |
 | Starting work on a ticket | The ticket's description names the change (``Part of OpenSpec change `<id>` `` or `openspec/changes/<id>/`, as `/build`'s agent brief does): the change, the ticket, phase `building`. |
-| `okena_report_spec` (MCP) | The agent, whenever it learns something: only the fields given change, an empty string clears one. `wireframe: true/false` is the change's decision on whether a person sees a [wireframe](wireframes.md) before the UI is built; `/build` reports it, and a project run on a change that wants one holds its build tickets until one is approved. |
+| `okena_report_spec` (MCP) | The agent, whenever it learns something: only the fields given change, an empty string clears one. `wireframe: true/false` is the change's decision on whether a person sees a [wireframe](wireframes.md) before the UI is built; `/build` reports it, and a build of a change that wants one holds its build tickets until one is approved. |
 | A Library **New change** | The scaffolded change (`spec_change`). |
 
 A session with no link of its own is on the change of the session that started
@@ -389,37 +389,22 @@ of a task:
 
 - **Where it stands:** its status, progress (with a bar), lead, start and
   target dates, and **Copy link** / **Open in Linear**.
-- **START:** the project's [run](automations.md#project-runs) when it has
-  one, read from this machine and every connected one: its status and
-  machine, tickets built (or, with none yet, that its lead is breaking the
-  project down), tickets by phase, what failed, the last events, the run's
-  **lead**, and **Pause** / **Resume**, **Stop**, **−** / **+** workers and
-  **Retry QA**. Under it, one launcher (`project_start`) with three tabs:
-  - **Agent** starts one agent session in the project's repository
-    (`AgentStartSession`), briefed with the project's name, page, write-up
-    and open tickets, and told to file any ticket in the project.
-  - **Spec**, offered while the project carries no change, starts a
+- **BUILD:** the project's [build](automations.md#builds) when it has one,
+  read from this machine and every connected one: its status and machine,
+  tickets built and by phase, what failed, the last events, and **Pause** /
+  **Resume**, **Stop**, **−** / **+** agents and **Retry QA**. Under it, one
+  click each (`project_start`), and the agent's terminal opens:
+  - **Start an orchestrator** opens the project's builder; **Open the
+    orchestrator** when it is there.
+  - **Write a spec**, while the project carries no change, starts a
     [spec-work](#spec-work) session (`SpecBuildStart`) titled after the
-    project, told that the project already exists so the change's tickets
-    go in it. It shapes the change in the repository's own spec origin when
-    there is one at its path, else the machine's default origin.
-  - **Run**, offered while no run is active, starts a project run. A project
-    with no tickets runs too: its lead breaks it down first.
+    project, told to file the change's tickets in it. It shapes the change in
+    the repository's own spec origin when there is one at its path, else the
+    machine's default origin.
+  - **Studio** opens the [project studio](agent-studio.md#project-studio).
 
-  Agent and Spec take an optional note ("what should it focus on?") that
-  leads the brief. Both sessions are linked to the project as they start
-  (`AgentReportSpec` with `linear_project`), so they are listed under
-  **AGENTS** at once; the pane stays where it is. The choices read as one
-  line — *in* repository *with* agent, model, *on* machine (shown only with
-  a remote connected), and for a run the workers and *until* merged or
-  reviewed — and a click on one picks the next. The repository defaults to
-  the one the project's change or agents live in, else the machine's first;
-  the agent to Settings › Harness, and with none set it reads **pick an
-  agent** and nothing starts; the model to the brief's. Agent and Spec need
-  a repository; a run without one uses `tickets.projects` by the tickets'
-  team. **Open the project studio** opens the
-  [project studio](agent-studio.md#project-studio). A machine whose okena
-  predates project runs is named, with a note to update it.
+  The repository is the one the project's change or agents live in, else the
+  machine's first. A machine whose okena is too old for builds is named.
 - **AGENTS** (only when there are some): every open agent session started on
   one of the project's tasks, linked to the project or one of its tickets,
   or on its change (`project_sessions`), with who waits on you. A click
@@ -537,7 +522,7 @@ The section's first line, when the change needs a person, most urgent first:
 | Needs your input | An open ticket has `okena:needs-you` or `cmd-twr:needs-you`, or an agent on the change reported `needs_input` or `blocked`. |
 | Agent failed | An open ticket has `okena:failed` or `cmd-twr:failed`. |
 | Ready to test | Every group's ticket is closed (with no ticket state, every task ticked), or the agent reported phase `testing`, and the Verify ticket is not closed. |
-| Tested: run `/build` to archive | The Verify ticket is done and the change is not archived. A [project run](automations.md#closing-the-change) starts an agent for this itself. |
+| Tested: run `/build` to archive | The Verify ticket is done and the change is not archived. A [build](automations.md#closing-the-change) starts an agent for this itself. |
 
 The sidebar and notifications learn the same through the agents themselves: the
 `spec-build` brief tells the agent to report `needs_input` for an interview

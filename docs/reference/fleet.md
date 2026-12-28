@@ -45,7 +45,7 @@ agents**; **Factory** in its toolbar goes back). The switch at the top goes
 between the first two. Each side shows how many it has and, in amber, how many
 of them wait on you. The window remembers the side while the app runs.
 
-**What is what.** A **spec** is work with an OpenSpec change or a project run,
+**What is what.** A **spec** is work with an OpenSpec change or a build,
 one per change. A run and its change are one spec: the run names its change,
 else a curated topic that links both, a session linked to the run's project,
 or one of the run's agents does. On it are the run's sessions, the spec owner,
@@ -284,7 +284,7 @@ starters is followed to its root; in a cycle, the session listed first is the
 root. Only the root's own topic counts, by the first of these rules that
 applies:
 
-1. **Project run** — a project run started it, as the lead or a worker. The
+1. **Build** — it is the builder or an agent of a build. The
    topic is that Linear project; the card shows the run's progress
    (tickets done / total).
 2. **Ticket's project** — one of its tickets belongs to a Linear project.

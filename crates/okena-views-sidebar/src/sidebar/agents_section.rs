@@ -146,6 +146,8 @@ pub(super) struct SessionRow {
     pub(super) repos: Vec<(String, String)>,
     /// Whether it is its machine's orchestrator, which the list keeps on top.
     pub(super) orchestrator: bool,
+    /// Whether it has the orchestrator role: it runs agents of its own.
+    pub(super) leads: bool,
     /// How long ago it was last active ("5 min ago"); set by the Active view,
     /// which is ordered by it.
     pub(super) last_active: Option<String>,
@@ -453,6 +455,7 @@ impl Sidebar {
                 p.purpose(),
                 Some(okena_core::harness::AgentPurpose::Orchestrator)
             ),
+            leads: p.is_orchestrator(),
             last_active: None,
             spec: p
                 .agent
@@ -1266,6 +1269,22 @@ impl Sidebar {
                             .items_center()
                             .gap(px(5.0))
                             .text_size(ui_text_ms(cx))
+                            .children((row.leads && !row.orchestrator).then(|| {
+                                let id = row.info.id.clone();
+                                div()
+                                    .id(SharedString::from(format!("agent-leads-{id}")))
+                                    .debug_selector(move || format!("agent-leads-{id}"))
+                                    .flex_shrink_0()
+                                    .child(
+                                        svg()
+                                            .path("icons/network.svg")
+                                            .size(px(12.0))
+                                            .text_color(rgb(t.term_magenta)),
+                                    )
+                                    .tooltip(|window, cx| {
+                                        gpui_component::tooltip::Tooltip::new("Orchestrator").build(window, cx)
+                                    })
+                            }))
                             .child(self.render_agent_badge(row, kind_color, &shows, cx))
                             .children(
                                 (!Self::badge_is_coding_agent(row) && shows(AgentCardPart::Agent))
@@ -2856,6 +2875,46 @@ impl Sidebar {
                     ),
                 );
             }
+        }
+        // The orchestrator role, given or taken away. The machine's own
+        // orchestrator is one by its job.
+        let leads = self
+            .workspace
+            .read(cx)
+            .project(&id)
+            .filter(|p| !p.is_closed())
+            .filter(|p| p.purpose() != Some(okena_core::harness::AgentPurpose::Orchestrator))
+            .map(|p| p.is_orchestrator());
+        if let Some(leads) = leads {
+            let for_role = id.clone();
+            panel = panel.child(
+                okena_ui::menu::menu_item(
+                    "agent-menu-orchestrator",
+                    "icons/network.svg",
+                    if leads {
+                        "Make a plain agent"
+                    } else {
+                        "Make orchestrator"
+                    },
+                    &t,
+                )
+                .debug_selector(|| "agent-menu-orchestrator".to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.agent_menu = None;
+                        this.dispatch_action_for_project(
+                            &for_role,
+                            ActionRequest::AgentSetOrchestrator {
+                                project_id: for_role.clone(),
+                                on: !leads,
+                            },
+                            cx,
+                        );
+                        cx.notify();
+                    }),
+                ),
+            );
         }
         // Another agent on the same work, grouped with this one.
         let start_label = {

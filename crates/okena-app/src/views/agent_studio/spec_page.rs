@@ -22,19 +22,22 @@ use okena_core::agent_activity::AgentActivity;
 use okena_core::agent_loop::LoopGoal;
 use okena_core::agent_studio::{NodeKind, StudioAction, StudioNode, node_rect};
 use okena_core::api::{ActionRequest, CiStatus, VerificationRun, VerificationStepState};
-use okena_core::factory::{FactoryCall, FactoryState, Revision, RevisionStatus};
+use okena_core::factory::{
+    BuildProject, BuilderAsk, FactoryCall, FactoryState, Revision, RevisionStatus,
+};
 use okena_core::factory_floor::run_sessions;
 use okena_core::fleet::FleetTicket;
+use okena_core::harness::{builds_change, builds_project};
 use okena_core::library::{LibraryOrigin, LibraryOrigins, OriginType};
 use okena_core::lines::place;
 use okena_core::project_run::{
-    ProjectRun, QaPhase, RunControl, RunStatus, RunTicket, TicketPhase, TicketRole,
+    ClosePhase, ProjectRun, QaPhase, RunControl, RunStatus, RunTicket, TicketPhase, TicketRole,
 };
 use okena_core::project_studio::{ProjectStudioInput, SessionFacts, StudioCentre};
 use okena_core::spec_board::{Part, SpecBoard, Stage, Standing, stage_of};
 use okena_core::spec_card::{ChipKind, ChipTarget, chips};
 use okena_core::spec_work::{SpecChangeStatus, SpecLink};
-use okena_core::tasks::{GroupAxis, TaskGroup, TaskGroupDetail};
+use okena_core::tasks::TaskGroupDetail;
 use okena_core::theme::ThemeColors;
 use okena_core::work_facts::{
     RunSource, SessionSource, WorkSource, facts, topic_change, topic_project,
@@ -71,7 +74,6 @@ const LEGEND_WIDE: f32 = 1000.0;
 /// Rows a list shows before it folds.
 const ASKS_SHOWN: usize = 6;
 const NEXT_SHOWN: usize = 3;
-const PAST_SHOWN: usize = 3;
 
 /// The page's own state and what it read. Dropped with the centre.
 #[derive(Default)]
@@ -110,27 +112,20 @@ struct Owner {
     pill: (&'static str, Tone),
     /// What it asks, else what it last said.
     said: Option<String>,
-    /// Nobody owns the spec yet: this is the agent that writes it.
-    shaping: bool,
 }
 
-impl Owner {
-    fn title(&self) -> &'static str {
-        if self.shaping {
-            "Shaping agent"
-        } else {
-            "Spec owner"
-        }
-    }
-
-    fn about(&self) -> &'static str {
-        if self.shaping {
-            "Writes the spec"
-        } else {
-            "Never writes code"
-        }
-    }
+/// The builder, as the page shows it: the orchestrator the spec's agents are
+/// nested under.
+struct Builder {
+    /// Its session (client id) while it is open.
+    session: Option<String>,
+    pill: (&'static str, Tone),
+    said: Option<String>,
 }
+
+/// What stands for an orchestrator, here and in the sidebar.
+const ORCHESTRATOR_ICON: &str = "icons/network.svg";
+const SPEC_AGENT: &str = "Spec agent";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AgentRole {
@@ -146,21 +141,11 @@ struct SpecAgent {
     role: AgentRole,
     icon: &'static str,
     title: String,
-    /// What it asks or last said, else what it is for.
+    /// What it asks or last said.
     detail: String,
     pill: (&'static str, Tone),
     /// Its session (client id) while it is open.
     session: Option<String>,
-}
-
-/// The run's lead while it is open.
-fn builder(input: &ProjectStudioInput) -> Option<&SessionFacts> {
-    input
-        .run
-        .as_ref()
-        .and_then(|r| r.lead.as_ref())
-        .and_then(|l| input.sessions.get(l))
-        .filter(|s| !s.closed)
 }
 
 /// The sessions on the spec's parts and its QA.
@@ -553,7 +538,6 @@ impl AgentStudio {
             (None, None) => self.shaper(cx),
             _ => None,
         };
-        let shaping = shaper.is_some();
         // The newest answer first: a closed owner was just started again.
         let found = [self.spec.opened.clone(), kept]
             .into_iter()
@@ -569,7 +553,6 @@ impl AgentStudio {
                 session: None,
                 pill: ("Not started", Tone::Quiet),
                 said: None,
-                shaping: false,
             };
         };
         Owner {
@@ -579,7 +562,50 @@ impl AgentStudio {
                 .or(info.status)
                 .filter(|s| !s.trim().is_empty()),
             session: Some(info.project_id),
-            shaping,
+        }
+    }
+
+    /// What the page's builder builds, as its session says it.
+    fn builds_key(&self) -> Option<String> {
+        self.change().map(|c| builds_change(&c)).or_else(|| {
+            let centre = self.project.as_ref().filter(|c| c.has_project())?;
+            Some(builds_project(&centre.group_id))
+        })
+    }
+
+    /// The open builder: the one the build names, else the session that says
+    /// it builds this.
+    fn builder(&self, input: &ProjectStudioInput, cx: &App) -> Builder {
+        let ws = self.ctx.workspace.read(cx);
+        let machine = self.ctx.client.connection_id();
+        let named = input
+            .run
+            .as_ref()
+            .and_then(|r| r.lead.as_ref())
+            .and_then(|l| input.sessions.get(l))
+            .filter(|s| !s.closed)
+            .map(|s| s.project_id.clone());
+        let session = named.or_else(|| {
+            let key = self.builds_key()?;
+            ws.projects()
+                .iter()
+                .filter(|p| !p.is_closed())
+                .filter(|p| p.connection_id.as_deref().is_none_or(|c| c == machine))
+                .find(|p| p.agent.as_ref().and_then(|a| a.builds()) == Some(key.as_str()))
+                .map(|p| p.id.clone())
+        });
+        let info = session
+            .as_ref()
+            .and_then(|id| AgentSessionInfo::collect(ws, &self.ctx.terminals, id));
+        Builder {
+            pill: match &session {
+                Some(id) => self.pill_of(id, cx),
+                None => ("Not started", Tone::Quiet),
+            },
+            said: info
+                .and_then(|i| i.question.or(i.status))
+                .filter(|s| !s.trim().is_empty()),
+            session,
         }
     }
 
@@ -622,30 +648,23 @@ impl AgentStudio {
     /// agent on the spec that is not on a part and not its QA.
     fn agents(&self, input: &ProjectStudioInput, owner: &Owner, cx: &App) -> Vec<SpecAgent> {
         let ws = self.ctx.workspace.read(cx);
-        let lead = builder(input);
+        let lead = self.builder(input, cx);
         let mut agents = vec![
             SpecAgent {
                 role: AgentRole::Owner,
                 icon: "icons/edit.svg",
-                title: owner.title().into(),
-                detail: owner.said.clone().unwrap_or_else(|| owner.about().into()),
+                title: SPEC_AGENT.into(),
+                detail: owner.said.clone().unwrap_or_default(),
                 pill: owner.pill,
                 session: owner.session.clone(),
             },
             SpecAgent {
                 role: AgentRole::Builder,
-                icon: "icons/bot.svg",
+                icon: ORCHESTRATOR_ICON,
                 title: "Builder".into(),
-                detail: lead
-                    .and_then(|l| l.question.clone().or_else(|| l.status.clone()))
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Runs the workers".into()),
-                pill: match (lead, &input.run) {
-                    (Some(l), _) => self.pill_of(&l.project_id, cx),
-                    (None, Some(_)) => ("Closed", Tone::Quiet),
-                    (None, None) => ("Not started", Tone::Quiet),
-                },
-                session: lead.map(|l| l.project_id.clone()),
+                detail: lead.said.unwrap_or_else(|| "Orchestrator".into()),
+                pill: lead.pill,
+                session: lead.session,
             },
         ];
         let starters: Vec<&str> = agents.iter().filter_map(|a| a.session.as_deref()).collect();
@@ -665,7 +684,10 @@ impl AgentStudio {
             let said = info.question.or(info.status);
             Some(SpecAgent {
                 role: AgentRole::Other,
-                icon: "icons/terminal.svg",
+                icon: match ws.project(&id) {
+                    Some(p) if p.is_orchestrator() => ORCHESTRATOR_ICON,
+                    _ => "icons/terminal.svg",
+                },
                 title: info.name,
                 detail: match said.filter(|s| !s.trim().is_empty()) {
                     Some(said) => format!("{role}: {said}"),
@@ -807,6 +829,55 @@ impl AgentStudio {
             move |this, reply, _| {
                 if this.project == centre {
                     this.owner_opened(&reply);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Show the builder's terminal, starting one when none is open. With
+    /// `make`, that session (client id) becomes the builder instead.
+    fn open_builder(&mut self, make: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        if make.is_none()
+            && let Some(input) = self.project_input(cx)
+            && let Some(session) = self.builder(&input, cx).session
+        {
+            self.act(StudioAction::FocusSession(session), window, cx);
+            return;
+        }
+        let Some(centre) = self.project.clone() else {
+            return;
+        };
+        let factory = self.factory(cx);
+        let ask = BuilderAsk {
+            change: self.change(),
+            root: self.spec_root(factory.as_deref(), cx).ok(),
+            project: centre.has_project().then(|| BuildProject {
+                provider: centre.provider.clone(),
+                id: centre.group_id.clone(),
+                name: centre.title.clone(),
+                url: centre.url.clone(),
+            }),
+            repo: None,
+            session: make.map(|id| self.daemon_id(&id)),
+        };
+        self.factory_call(
+            FactoryCall::BuilderOpen { ask },
+            move |this, reply, cx| {
+                if this.project.as_ref() != Some(&centre) {
+                    return;
+                }
+                if let Some(id) = reply["project_id"].as_str() {
+                    this.spec.show_next = Some((id.to_string(), Instant::now()));
+                }
+                if let Some(note) = reply["note"].as_str() {
+                    crate::views::panels::toast::ToastManager::warning(
+                        format!("The builder is open, without tickets: {note}"),
+                        cx,
+                    );
                 }
             },
             cx,
@@ -957,26 +1028,6 @@ impl AgentStudio {
         })
     }
 
-    /// Leave for the Tasks view on this project, where a build is started.
-    fn start_build(&mut self, cx: &mut Context<Self>) {
-        let Some(centre) = &self.project else {
-            return;
-        };
-        let mut group = TaskGroup::new(
-            GroupAxis::Project,
-            centre.group_id.clone(),
-            centre.title.clone(),
-        );
-        group.url = centre.url.clone();
-        self.leave_for(
-            okena_workspace::requests::WorkbenchRequest::OpenTaskProject {
-                provider: centre.provider.clone(),
-                group,
-            },
-            cx,
-        );
-    }
-
     /// Hand `request` to the window and close the studio, which covers what
     /// it opens.
     fn leave_for(
@@ -1064,7 +1115,7 @@ impl AgentStudio {
 
         let cards = [
             self.render_agents_card(input, &owner, &revisions, factory, t, cx),
-            self.render_asks_card(input, board, t, cx),
+            self.render_asks_card(board, t, cx),
             self.render_verify_card(input, board, t, cx),
         ];
         let per_row = match width {
@@ -1093,7 +1144,7 @@ impl AgentStudio {
             .pb(px(32.0))
             .gap(px(GAP))
             .child(self.render_crumbs(input, t, cx))
-            .child(self.render_head(input, board, &owner, &revisions, factory, width, t, cx))
+            .child(self.render_head(input, board, &owner, &revisions, width, t, cx))
             .child(lower)
             .when(self.spec.merged_open, |d| {
                 d.child(self.render_merged(input, board, t, cx))
@@ -1169,7 +1220,6 @@ impl AgentStudio {
         board: &SpecBoard,
         owner: &Owner,
         revisions: &[Revision],
-        factory: Option<&FactoryState>,
         width: f32,
         t: &ThemeColors,
         cx: &mut Context<Self>,
@@ -1177,15 +1227,7 @@ impl AgentStudio {
         let run = input.run.as_ref();
         let inner = (width - 2.0 * (PAGE_PAD + CARD_PAD)).max(COLUMN_MIN);
         let change = self.change();
-        let number = match (&change, factory) {
-            (Some(c), Some(f)) => Some(f.revision_number(c)),
-            _ => None,
-        };
-        let detail = match (&change, number) {
-            (Some(c), Some(n)) => format!("{c}, revision {n}"),
-            (Some(c), None) => c.clone(),
-            (None, _) => "No spec linked".to_string(),
-        };
+        let detail = change.unwrap_or_else(|| "No spec linked".to_string());
         let (done, all) = board.progress();
         let word = done_word(run);
 
@@ -1222,14 +1264,14 @@ impl AgentStudio {
         let problem = run.and_then(|r| r.last_error.clone());
         card(t)
             .child(title)
-            .child(self.render_tree(input, board, owner, number, revisions, inner, t, cx))
+            .child(self.render_tree(input, board, owner, revisions, inner, t, cx))
             .children(problem.map(|e| {
                 div()
                     .w_full()
                     .truncate()
                     .text_size(ui_text(12.0, cx))
                     .text_color(rgb(t.warning))
-                    .child(format!("The run hit a problem: {e}"))
+                    .child(format!("The build hit a problem: {e}"))
             }))
             .when(
                 run.is_some_and(ProjectRun::waits_for_wireframe_review),
@@ -1270,13 +1312,14 @@ impl AgentStudio {
         input: &ProjectStudioInput,
         board: &SpecBoard,
         owner: &Owner,
-        revision: Option<u32>,
         revisions: &[Revision],
         inner: f32,
         t: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let run = input.run.as_ref();
+        let factory = self.factory(cx);
+        let why = self.spec_root(factory.as_deref(), cx).err();
         let owner_node = div()
             .id("spec-owner-node")
             .debug_selector(|| "spec-owner-node".into())
@@ -1285,10 +1328,13 @@ impl AgentStudio {
             .child(
                 tree_node(
                     "icons/edit.svg",
-                    owner.title(),
-                    owner.about(),
+                    SPEC_AGENT,
+                    owner.said.clone().unwrap_or_default(),
                     owner.pill.1,
-                    state_pill(owner.pill.0, owner.pill.1, t, cx),
+                    match owner.session {
+                        Some(_) => state_pill(owner.pill.0, owner.pill.1, t, cx).into_any_element(),
+                        None => self.start_owner_button("spec-tree-start-owner", why, t, cx),
+                    },
                     t,
                     cx,
                 )
@@ -1304,34 +1350,26 @@ impl AgentStudio {
                     }))
             });
 
-        let lead = builder(input);
+        let lead = self.builder(input, cx);
         let busy = run.map_or(0, |r| {
             r.tickets.iter().filter(|t| t.phase.is_working()).count()
         });
-        let (state, tone): (String, Tone) = match run {
-            None => ("Not started".into(), Tone::Quiet),
-            Some(_)
-                if lead.is_some_and(|l| {
-                    matches!(
-                        l.activity,
-                        Some(AgentActivity::NeedsInput | AgentActivity::Blocked)
-                    )
-                }) =>
-            {
-                ("Asks you".into(), Tone::NeedsYou)
+        let (state, tone): (String, Tone) = match run.map(|r| r.status) {
+            Some(RunStatus::Paused) => ("Paused".into(), Tone::Quiet),
+            Some(RunStatus::Stopped) => ("Stopped".into(), Tone::Quiet),
+            Some(RunStatus::Done) => ("Done".into(), Tone::Done),
+            Some(RunStatus::Failed) => ("Failed".into(), Tone::Failed),
+            _ if lead.pill.1 != Tone::NeedsYou && busy > 0 => {
+                (count_of(busy, "agent", "agents"), Tone::Running)
             }
-            Some(r) => match r.status {
-                RunStatus::Running if busy > 0 => (
-                    format!("{busy} of {} busy", r.spec.max_parallel.max(busy)),
-                    Tone::Running,
-                ),
-                RunStatus::Running => ("Idle".into(), Tone::Quiet),
-                RunStatus::Paused => ("Paused".into(), Tone::Quiet),
-                RunStatus::Stopped => ("Stopped".into(), Tone::Quiet),
-                RunStatus::Done => ("Done".into(), Tone::Done),
-                RunStatus::Failed => ("Failed".into(), Tone::Failed),
-                RunStatus::Unknown => ("Unknown".into(), Tone::Quiet),
-            },
+            _ => (lead.pill.0.into(), lead.pill.1),
+        };
+        // Always one click away, unless the build is over.
+        let offer = lead.session.is_none() && !run.is_some_and(|r| r.status == RunStatus::Done);
+        let builder_right = if offer {
+            self.start_builder_button("spec-start-builder", t, cx)
+        } else {
+            state_pill(state, tone, t, cx).into_any_element()
         };
         let builder_node = div()
             .id("spec-builder-node")
@@ -1340,18 +1378,18 @@ impl AgentStudio {
             .max_w_full()
             .child(
                 tree_node(
-                    "icons/bot.svg",
+                    ORCHESTRATOR_ICON,
                     "Builder",
-                    "Runs the workers",
+                    lead.said.clone().unwrap_or_else(|| "Orchestrator".into()),
                     tone,
-                    state_pill(state, tone, t, cx),
+                    builder_right,
                     t,
                     cx,
                 )
                 .w(px(300.0))
                 .max_w_full(),
             )
-            .when_some(lead.map(|l| l.project_id.clone()), |d, id| {
+            .when_some(lead.session.clone(), |d, id| {
                 tip(d, "Open its terminal")
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.88))
@@ -1374,30 +1412,10 @@ impl AgentStudio {
                         .min_w_0()
                         .justify_end()
                         .child(owner_node)
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .w(px(if revision.is_some() { 96.0 } else { 32.0 }))
-                                .child(wire())
-                                .children(revision.map(|n| {
-                                    quiet(format!("revision {n}"), t, cx)
-                                        .flex_none()
-                                        .px(px(6.0))
-                                }))
-                                .child(wire()),
-                        ),
+                        .child(h_flex().flex_none().w(px(32.0)).child(wire())),
                 )
                 .child(builder_node)
-                .child(
-                    div().flex_1().min_w_0().pl(px(16.0)).child(
-                        quiet(
-                            "Takes spec changes from the owner and steers the workers below",
-                            t,
-                            cx,
-                        )
-                        .max_w(px(240.0)),
-                    ),
-                )
+                .child(div().flex_1())
         } else {
             v_flex()
                 .w_full()
@@ -1498,12 +1516,10 @@ impl AgentStudio {
             return "Reading the project".into();
         }
         if self.project.as_ref().is_some_and(|c| !c.has_project()) {
-            return "Still being shaped. The parts show here once the spec has a project with \
-                    tickets"
-                .into();
+            return "No tickets yet".into();
         }
         if board.parts.is_empty() {
-            return "The parts show here once their tickets are filed".into();
+            return "No tickets yet".into();
         }
         let held = board.count(Standing::Held);
         if held > 0 {
@@ -1592,13 +1608,13 @@ impl AgentStudio {
                 None,
             ));
         }
-        if let Some(r) = revisions
+        if revisions
             .iter()
-            .find(|r| r.holds_merge(&p.key, p.worker.is_some()))
+            .any(|r| r.holds_merge(&p.key, p.worker.is_some()))
         {
             rows.push((
                 "icons/history.svg",
-                format!("Revision {}", r.number),
+                "Spec change".into(),
                 "holds the merge".into(),
                 String::new(),
                 Tone::Quiet,
@@ -1766,11 +1782,11 @@ impl AgentStudio {
             .cloned()
             .or_else(|| next.first().map(|p| p.key.clone()));
         let detail = match run {
-            None => "No build is running".to_string(),
+            None => String::new(),
             Some(r) => match (&r.wireframe_gate, r.status) {
                 (Some(why), _) => sentence(why),
-                (None, RunStatus::Running) => "When a worker is free".to_string(),
-                (None, s) => format!("The run is {}", s.label()),
+                (None, RunStatus::Running) => String::new(),
+                (None, s) => sentence(s.label()),
             },
         };
         let mut shown: Vec<&Part> = next.iter().take(NEXT_SHOWN).copied().collect();
@@ -1843,7 +1859,7 @@ impl AgentStudio {
                     t,
                     cx,
                 ),
-                "Start it now, past the limit on workers",
+                "Start an agent on it",
             )
             .into_any_element()
         });
@@ -1969,20 +1985,7 @@ impl AgentStudio {
                     t,
                     cx,
                 )
-            }))
-            .when(run.is_none() && self.run.loaded && has_project, |d| {
-                d.child(tip(
-                    self.page_button(
-                        "spec-start-build",
-                        "Start a build",
-                        true,
-                        |this, _, cx| this.start_build(cx),
-                        t,
-                        cx,
-                    ),
-                    "Choose the agent and the repository on the project in Tasks",
-                ))
-            });
+            }));
         v_flex()
             .w_full()
             .gap(px(12.0))
@@ -2038,16 +2041,30 @@ impl AgentStudio {
             .into_any_element()
         };
         let why = self.spec_root(factory, cx).err();
+        let no_builder = !agents
+            .iter()
+            .any(|a| a.role == AgentRole::Builder && a.session.is_some());
         let rows: Vec<AnyElement> = agents
             .iter()
             .enumerate()
-            .map(|(i, a)| self.render_agent_row(i, a, why, t, cx))
+            .map(|(i, a)| {
+                self.render_agent_row(
+                    i,
+                    a,
+                    here.iter().any(|h| h.session == a.session),
+                    no_builder,
+                    why,
+                    t,
+                    cx,
+                )
+            })
             .collect();
 
         let (waiting, past): (Vec<&Revision>, Vec<&Revision>) =
             revisions.iter().partition(|r| r.needs_you());
-        let folded = !self.spec.all_revisions && past.len() > PAST_SHOWN;
-        let shown = if folded { PAST_SHOWN } else { past.len() };
+        // One that waits is news; the rest is history, on request.
+        let folded = !self.spec.all_revisions;
+        let shown = if folded { 0 } else { past.len() };
         let list: Vec<AnyElement> = waiting
             .iter()
             .chain(&past[..shown])
@@ -2056,13 +2073,7 @@ impl AgentStudio {
             .collect();
 
         card(t)
-            .child(card_head(
-                "Agents on this spec",
-                "Talk to one in its terminal",
-                Some(add),
-                t,
-                cx,
-            ))
+            .child(card_head("Agents on this spec", "", Some(add), t, cx))
             .child(v_flex().w_full().mt(px(-6.0)).children(rows))
             .when(!list.is_empty(), |d| {
                 d.child(
@@ -2072,7 +2083,7 @@ impl AgentStudio {
                         .border_t_1()
                         .border_color(rule(t))
                         .child(
-                            quiet("Changes to the spec", t, cx)
+                            quiet("Changes to the spec, by the spec agent", t, cx)
                                 .debug_selector(|| "spec-revisions".into())
                                 .font_weight(FontWeight::MEDIUM),
                         )
@@ -2080,9 +2091,9 @@ impl AgentStudio {
                 )
             })
             .children(self.render_notes(factory, t, cx))
-            .when(past.len() > PAST_SHOWN, |d| {
+            .when(!past.is_empty(), |d| {
                 let label = if folded {
-                    format!("Show all {} revisions", revisions.len())
+                    count_of(past.len(), "earlier spec change", "earlier spec changes")
                 } else {
                     "Show fewer".to_string()
                 };
@@ -2142,10 +2153,13 @@ impl AgentStudio {
 
     /// One agent: a click anywhere on it opens its terminal. `why` is what
     /// keeps an owner from being started.
+    #[allow(clippy::too_many_arguments)]
     fn render_agent_row(
         &self,
         i: usize,
         a: &SpecAgent,
+        here: bool,
+        no_builder: bool,
         why: Option<&'static str>,
         t: &ThemeColors,
         cx: &mut Context<Self>,
@@ -2168,23 +2182,32 @@ impl AgentStudio {
                 )
                 .into_any_element(),
             ),
-            (None, AgentRole::Owner) => Some(if self.sending {
-                off_button("spec-start-owner-off", "Starting", t, cx).into_any_element()
-            } else if let Some(why) = why {
-                tip(off_button("spec-start-owner-off", "Start", t, cx), why).into_any_element()
-            } else {
-                self.page_button(
-                    "spec-start-owner",
-                    "Start",
-                    false,
-                    |this, window, cx| this.open_owner(window, cx),
-                    t,
-                    cx,
-                )
-                .into_any_element()
-            }),
+            (None, AgentRole::Owner) => {
+                Some(self.start_owner_button("spec-start-owner", why, t, cx))
+            }
+            (None, AgentRole::Builder) => {
+                Some(self.start_builder_button("spec-row-start-builder", t, cx))
+            }
             (None, _) => None,
         };
+        // While there is no builder, an agent that is there can be it.
+        let make = a
+            .session
+            .clone()
+            .filter(|_| no_builder && here && a.role == AgentRole::Other && !self.sending)
+            .map(|id| {
+                tip(
+                    self.page_button(
+                        format!("spec-make-builder-{key}"),
+                        "Make builder",
+                        false,
+                        move |this, window, cx| this.open_builder(Some(id.clone()), window, cx),
+                        t,
+                        cx,
+                    ),
+                    "Make it the orchestrator of this spec",
+                )
+            });
         let row = h_flex()
             .id(SharedString::from(format!("spec-agent-{key}")))
             .debug_selector(move || format!("spec-agent-{key}"))
@@ -2195,7 +2218,10 @@ impl AgentStudio {
             .when(i > 0, |d| d.border_t_1().border_color(rule(t)))
             .child(icon_tile(a.icon, a.pill.1.color(t), 36.0, t))
             .child(title_block(a.title.clone(), a.detail.clone(), 13.5, t, cx))
-            .child(state_pill(a.pill.0, a.pill.1, t, cx))
+            .when(a.session.is_some(), |d| {
+                d.child(state_pill(a.pill.0, a.pill.1, t, cx))
+            })
+            .children(make)
             .children(button);
         match a.session.clone() {
             Some(id) => tip(row, format!("{}\n{}\nOpen its terminal", a.title, a.detail))
@@ -2206,6 +2232,51 @@ impl AgentStudio {
                 .into_any_element(),
             None => row.into_any_element(),
         }
+    }
+
+    /// Starts the spec's agent; `why` is what keeps it from being started.
+    fn start_owner_button(
+        &self,
+        id: &'static str,
+        why: Option<&'static str>,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.sending {
+            return off_button("spec-start-owner-off", "Starting", t, cx).into_any_element();
+        }
+        if let Some(why) = why {
+            return tip(off_button("spec-start-owner-off", "Start", t, cx), why).into_any_element();
+        }
+        self.page_button(
+            id,
+            "Start",
+            false,
+            |this, window, cx| this.open_owner(window, cx),
+            t,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn start_builder_button(
+        &self,
+        id: &'static str,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.sending {
+            return off_button("spec-start-builder-off", "Starting", t, cx).into_any_element();
+        }
+        self.page_button(
+            id,
+            "Start",
+            true,
+            |this, window, cx| this.open_builder(None, window, cx),
+            t,
+            cx,
+        )
+        .into_any_element()
     }
 
     fn render_revision_row(
@@ -2239,7 +2310,7 @@ impl AgentStudio {
         check_row(
             mark,
             r.summary.clone(),
-            format!("Revision {}, {state}", r.number),
+            sentence(&state),
             Some(button.into_any_element()),
             first,
             t,
@@ -2248,13 +2319,7 @@ impl AgentStudio {
         .into_any_element()
     }
 
-    fn render_asks_card(
-        &self,
-        input: &ProjectStudioInput,
-        board: &SpecBoard,
-        t: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn render_asks_card(&self, board: &SpecBoard, t: &ThemeColors, cx: &mut Context<Self>) -> Div {
         let asks = asks(self.spec.status.as_ref(), board);
         let done = asks.iter().filter(|a| a.mark == Mark::Done).count();
         let shown: Vec<usize> = if self.spec.all_asks {
@@ -2288,11 +2353,10 @@ impl AgentStudio {
                 .into_any_element()
             })
             .collect();
-        let word = done_word(input.run.as_ref());
         card(t)
             .child(card_head(
                 "What the spec asks for",
-                format!("Ticked once its part is {word}"),
+                "",
                 (!asks.is_empty()).then(|| {
                     state_pill(format!("{done} of {}", asks.len()), Tone::Quiet, t, cx)
                         .into_any_element()
@@ -2362,6 +2426,29 @@ impl AgentStudio {
                 }
             }
         };
+        let built = run.is_some_and(|r| {
+            r.status == RunStatus::Running
+                && r.verify().is_some()
+                && r.tickets
+                    .iter()
+                    .all(|t| t.role == TicketRole::Verify || t.phase.unblocks())
+        });
+        // What the builder does by itself, for whoever does not wait for it.
+        let start_qa = verify
+            .filter(|_| built && run.is_some_and(|r| r.qa.phase == QaPhase::Waiting && !r.qa.asked))
+            .map(|v| {
+                self.act_button(
+                    "spec-run-qa",
+                    "Run QA",
+                    true,
+                    StudioAction::Run(RunControl::StartNow {
+                        ticket: v.key.clone(),
+                    }),
+                    t,
+                    cx,
+                )
+                .into_any_element()
+            });
         let retry = run
             .is_some_and(|r| matches!(r.qa.phase, QaPhase::Abandoned | QaPhase::GaveUp))
             .then(|| {
@@ -2407,7 +2494,7 @@ impl AgentStudio {
                     mark,
                     "QA tests every step in the spec",
                     detail,
-                    retry.or(watch),
+                    retry.or(start_qa).or(watch),
                     true,
                     t,
                     cx,
@@ -2443,15 +2530,12 @@ impl AgentStudio {
 
         // ── What it found ──
         let fixes: Vec<&Part> = board.parts.iter().filter(|p| p.from_qa).collect();
-        if !no_qa {
+        if !no_qa && !fixes.is_empty() {
             let fixed = fixes
                 .iter()
                 .filter(|p| p.standing == Standing::Done)
                 .count();
-            let passed = run.is_some_and(|r| r.qa.phase == QaPhase::Passed);
             let (mark, detail) = match fixes.len() {
-                0 if passed => (Mark::Done, "It found nothing to fix".to_string()),
-                0 => (Mark::Open, "Then QA runs again".to_string()),
                 n if fixed == n => (
                     Mark::Done,
                     format!("{} fixed", count_of(n, "part", "parts")),
@@ -2459,16 +2543,7 @@ impl AgentStudio {
                 n => (Mark::Running, format!("{fixed} of {n} fixed")),
             };
             rows.push(
-                check_row(
-                    mark,
-                    "What it finds becomes a new part",
-                    detail,
-                    None,
-                    false,
-                    t,
-                    cx,
-                )
-                .into_any_element(),
+                check_row(mark, "What QA found", detail, None, false, t, cx).into_any_element(),
             );
         }
 
@@ -2484,7 +2559,7 @@ impl AgentStudio {
                     .unwrap_or_else(|| "Every part is done and tested".into()),
             )
         } else {
-            (Mark::Open, "Then the spec is archived".to_string())
+            (Mark::Open, String::new())
         };
         let close_out = close.filter(|s| !s.closed && !archived).map(|s| {
             self.act_button(
@@ -2497,8 +2572,36 @@ impl AgentStudio {
             )
             .into_any_element()
         });
+        let close_now = run
+            .is_some_and(|r| {
+                r.status == RunStatus::Running
+                    && r.change().is_some()
+                    && r.qa.phase == QaPhase::Passed
+                    && r.close.phase == ClosePhase::Waiting
+                    && !r.close.asked
+            })
+            .then(|| {
+                self.act_button(
+                    "spec-close-out",
+                    "Close the spec",
+                    true,
+                    StudioAction::Run(RunControl::Close),
+                    t,
+                    cx,
+                )
+                .into_any_element()
+            });
         rows.push(
-            check_row(mark, "You accept", detail, close_out, false, t, cx).into_any_element(),
+            check_row(
+                mark,
+                "You accept",
+                detail,
+                close_out.or(close_now),
+                false,
+                t,
+                cx,
+            )
+            .into_any_element(),
         );
 
         let steps = plan.map(|p| {
@@ -2537,13 +2640,7 @@ impl AgentStudio {
         let done = board.count(Standing::Done);
         let word = done_word(run);
         card(t)
-            .child(card_head(
-                "Verify",
-                steps.unwrap_or_else(|| "QA starts after the last part".into()),
-                right,
-                t,
-                cx,
-            ))
+            .child(card_head("Verify", steps.unwrap_or_default(), right, t, cx))
             .child(v_flex().w_full().mt(px(-6.0)).children(rows))
             .when(done > 0, |d| {
                 let label = if self.spec.merged_open {
@@ -2717,7 +2814,7 @@ mod tests {
     use okena_core::spec_board::{self, Stage};
     use okena_core::spec_work::{SpecChangeStatus, SpecGroup};
     use okena_workspace::request_broker::RequestBroker;
-    use okena_workspace::requests::{OverlayRequest, WorkbenchRequest};
+    use okena_workspace::requests::OverlayRequest;
     use serde_json::json;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -2961,12 +3058,12 @@ mod tests {
         });
         p.cx.run_until_parked();
         assert!(p.shows("spec-page") && p.shows("spec-nothing"));
-        assert!(!p.shows("spec-start-build"), "there is no project to build");
+        assert!(p.shows("spec-start-builder"), "one can always be opened");
         let owner = p.studio.read_with(p.cx, |s, cx| {
             let o = s.owner(None, cx);
-            (o.title(), o.session)
+            o.session
         });
-        assert_eq!(owner, ("Shaping agent", Some(on_page("shape"))));
+        assert_eq!(owner, Some(on_page("shape")));
         assert!(p.shows("spec-agent-other-0"), "the helper is listed too");
         // Its map is its writer's, and Back returns here.
         p.click("spec-map");
@@ -3101,11 +3198,11 @@ mod tests {
         let row = |title: &str, detail: &str, id: Option<&str>| {
             (title.to_string(), detail.to_string(), id.map(on_page))
         };
-        let builder = row("Builder", "Runs the workers", Some("lead"));
+        let builder = row("Builder", "Orchestrator", Some("lead"));
         assert_eq!(
             rows(&p),
             [
-                row("Spec owner", "Never writes code", None),
+                row("Spec agent", "", None),
                 builder.clone(),
                 row("Login build #2", "Agent", Some("peer")),
                 row("Look at logs", "Agent", Some("helper")),
@@ -3118,7 +3215,7 @@ mod tests {
         p.change(|s| s.spec.opened = Some("own".into()));
         assert_eq!(
             rows(&p)[..2],
-            [row("Spec owner", "Keep EUR?", Some("own")), builder]
+            [row("Spec agent", "Keep EUR?", Some("own")), builder]
         );
 
         // Each opens its terminal, from the card and from the tree.
@@ -3382,18 +3479,46 @@ mod tests {
     }
 
     #[gpui::test]
-    fn without_a_run_the_page_offers_to_start_one(cx: &mut TestAppContext) {
+    fn the_builder_is_started_on_the_page_and_shown(cx: &mut TestAppContext) {
         let mut p = open(None, 1440.0, cx);
         p.change(|s| s.run.tickets = vec![ticket("ENG-1", TicketPhase::Waiting)]);
         assert!(p.shows("spec-next-up") && !p.shows("spec-start-now"));
-        p.click("spec-start-build");
-        let asked = p.broker.update(p.cx, |b, _| b.drain_workbench_requests());
-        assert!(matches!(
-            asked.as_slice(),
-            [WorkbenchRequest::OpenTaskProject { provider, group }]
-                if provider == "linear" && group.id == "p1"
-        ));
-        assert_eq!(*p.left.borrow(), 1);
+        let asked = answer_once(&mut p, json!({ "project_id": "lead", "started": true }));
+        p.click("spec-start-builder");
+        let asked = asked.join().unwrap();
+        assert_eq!(asked["call"]["call"], "builder_open");
+        assert_eq!(asked["call"]["ask"]["project"]["id"], "p1");
+        assert_eq!(*p.left.borrow(), 0, "the page stays");
+        // It says itself what it builds, before there is a build.
+        let builds = json!({ "agent": { "orchestrator": { "on": true, "builds": "project:p1" } } });
+        add_session(&mut p, "lead", "Builder: Login", builds);
+        assert_eq!(typing_to(&mut p), Some(on_page("lead")));
+        assert!(p.shows("spec-open-builder") && !p.shows("spec-start-builder"));
+    }
+
+    #[gpui::test]
+    fn an_agent_on_the_spec_can_be_made_its_builder(cx: &mut TestAppContext) {
+        let mut p = open(Some(run()), 1440.0, cx);
+        let on = json!({ "agent": { "spec": { "change": "add-login" } } });
+        add_session(&mut p, "peer", "Login build", on);
+        let asked = answer_once(&mut p, json!({ "project_id": "peer", "started": false }));
+        p.click("spec-make-builder-other-0");
+        assert_eq!(asked.join().unwrap()["call"]["ask"]["session"], "peer");
+    }
+
+    #[gpui::test]
+    fn qa_and_closing_are_offered_once_they_can_start(cx: &mut TestAppContext) {
+        let mut r = run();
+        let mut verify = ticket("ENG-9", TicketPhase::Waiting);
+        verify.role = TicketRole::Verify;
+        r.tickets = vec![ticket("ENG-5", TicketPhase::Done), verify];
+        let mut p = open(Some(r), 1440.0, cx);
+        assert!(p.shows("spec-run-qa") && !p.shows("spec-close-out"));
+        p.change(|s| {
+            let run = s.run.run.as_mut().unwrap();
+            run.qa.phase = okena_core::project_run::QaPhase::Passed;
+        });
+        assert!(!p.shows("spec-run-qa") && p.shows("spec-close-out"));
     }
 
     #[gpui::test]

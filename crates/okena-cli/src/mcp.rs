@@ -1461,6 +1461,46 @@ fn session_tool_definitions() -> Value {
             }
         },
         {
+            "name": "okena_become_orchestrator",
+            "description":
+                "Take the orchestrator role: agents you start are nested under you, and you may \
+                 message, answer, loop, stop and close them. Take it when you are about to split \
+                 work over agents of your own; okena_start_session does it for you. The person \
+                 sees it on you and can take it away.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "okena_build_status",
+            "description":
+                "The work you are the builder of, read now: every ticket with its phase, what \
+                 blocks it and what can start, the agents on them, QA, and what needs the \
+                 person. Builder of a spec or project only.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "okena_build_start",
+            "description":
+                "Start an agent on a ticket of your build, in its own worktree, nested under \
+                 you and carried to its pull request's goal by okena. On the Verify ticket it \
+                 starts QA. Refused, with the reason, while the ticket is blocked, claimed \
+                 elsewhere or on hold, or while enough agents are at work. Builder only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ticket": { "type": "string", "description": "Its key, such as ENG-12." }
+                },
+                "required": ["ticket"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_build_close",
+            "description":
+                "Have your spec closed once QA passed: an agent drafts the archive pull request \
+                 for the person to accept. Builder only.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
             "name": "okena_fleet_snapshot",
             "description":
                 "The fleet to sort: every agent session the person's desktop sees in the \
@@ -1583,7 +1623,11 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         "okena_propose_revision"
         | "okena_ack_revision"
         | "okena_teammates"
-        | "okena_share_note" => factory_tool(name, &args),
+        | "okena_share_note"
+        | "okena_become_orchestrator"
+        | "okena_build_status"
+        | "okena_build_start"
+        | "okena_build_close" => factory_tool(name, &args),
         other => {
             return Err(rpc_error(
                 METHOD_NOT_FOUND,
@@ -3679,6 +3723,10 @@ mod tests {
             [
                 "okena_ack_revision",
                 "okena_answer_question",
+                "okena_become_orchestrator",
+                "okena_build_close",
+                "okena_build_start",
+                "okena_build_status",
                 "okena_close_sessions",
                 "okena_comment_task",
                 "okena_context_read",

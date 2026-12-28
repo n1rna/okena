@@ -27,6 +27,7 @@ impl Engine {
                 self.spec_owner_open(config, &root, &change, message.as_deref())
                     .await
             }
+            FactoryCall::BuilderOpen { ask } => self.builder_open(config, ask).await,
             FactoryCall::RevisionDecide { id, agree } => {
                 self.revision_decide(config, &id, agree).await
             }
@@ -51,6 +52,13 @@ impl Engine {
         match tool.trim().trim_start_matches("okena_") {
             "propose_revision" => self.revision_propose(&session, args).await,
             "ack_revision" => self.revision_ack(config, &session, args).await,
+            "become_orchestrator" => {
+                let new = self.promote_itself(config, &session)?;
+                Ok(serde_json::json!({ "orchestrator": true, "changed": new }))
+            }
+            "build_status" => self.build_status(config, &session).await,
+            "build_start" => self.build_start(config, &session, &args).await,
+            "build_close" => self.build_close(config, &session).await,
             "teammates" => self.teammates(&session),
             "share_note" => self.share_note(&session, &args).await,
             other => Err(format!("unknown factory tool `{other}`")),

@@ -1,7 +1,7 @@
 ---
-description: What the lead of a project run is told once about an agreed revision of the spec
+description: What a builder is told once about an agreed revision of the spec
 ---
-[okena run] The person agreed to revision {number} of the spec: {summary}
+[okena build] The person agreed to revision {number} of the spec: {summary}
 
 What it asks of each ticket:
 {parts}

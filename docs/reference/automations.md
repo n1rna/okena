@@ -4,7 +4,7 @@ The daemon keeps coding agents moving with no client connected: it carries
 a session's pull request through CI, review and merge ([loops](#loops)), runs
 one [orchestrator](#orchestrator) per machine that sees and steers the other
 sessions, keeps the [fleet map](#fleet-curator) sorted, runs every ticket of a
-project ([project runs](#project-runs)), follows every [ticket
+project ([builds](#builds)), follows every [ticket
 claim](#ticket-claims) to its end, and answers Claude's
 [Fable-limit dialog](#fable-limit-fallback). On a devbox that is the point:
 the laptop sleeps, the devbox does not.
@@ -25,7 +25,7 @@ plus `tickets` for claims. Code: the pure part (config, decisions, state) is
 One loop, the supervisor, wakes a second past every minute boundary. It
 follows the [ticket claims](#ticket-claims) this machine holds, asks the
 fleet curator when a sort is due, answers the Fable-limit dialog, ticks every
-loop and project run, and sends due wakes. It starts and tells agents through
+loop and build, and sends due wakes. It starts and tells agents through
 the same actions a client sends (`agent_start_session`, `task_start_work`,
 `agent_send_instruction`, `agent_close`), over the daemon's own bridge, so a
 session it starts is like one you started: it shows in the sidebar and the
@@ -35,7 +35,7 @@ Agents list, with hooks, resume and status. Each part has its own switch
 
 What it remembers between minutes and restarts is
 `<profile>/automations_state.json`: loops, the reviewer rotation, the
-orchestrator's session and wakes, the fleet curator's map and project runs.
+orchestrator's session and wakes, the fleet curator's map and builds.
 Minutes that pass while the daemon is down are not replayed.
 
 `supervisor_status` answers `{loops, orchestrator, runs}` at once, as
@@ -130,7 +130,7 @@ the task connection claims fall back to are `tickets` settings:
 "tickets": {
   "label_prefix": "okena",          // <prefix>:running / :done / :failed
   "connection": "",                 // a task connection id; empty: the first Linear one
-  "projects": { "NAN": "nance", "*": "okena" }  // team key → project, for project runs
+  "projects": { "NAN": "nance", "*": "okena" }  // team key → project, for builds
 }
 ```
 
@@ -159,8 +159,8 @@ loop and the workspace lock). The step reads the ticket and its comments:
 |---|---|---|
 | `check` (default: Tasks pane, launcher, an agent's `okena_start_work`) | refused: `claimed elsewhere: ENG-123 is being worked on on `devbox` by session `ENG-123`` | claimed |
 | `override` (a person's **Start anyway**) | claimed over the old claim | claimed |
-| `automation` (project runs; cmd-twr's starts) | refused | claimed |
-| `keep` (a project run's QA on its Verify ticket) | started, nothing claimed | started, nothing claimed |
+| `automation` (builds; cmd-twr's starts) | refused | claimed |
+| `keep` (a build's QA on its Verify ticket) | started, nothing claimed | started, nothing claimed |
 
 A start claims its task and every task in `also`; a coordinator over picked
 tasks claims none (each agent it starts claims its own). The start also
@@ -203,8 +203,8 @@ open: what the agent reports does not end the claim.
 
 *Done* writes `<prefix>:done` in place of `<prefix>:running` and a comment
 with the PR. *Freed* takes the label and the claim comment off, so the
-ticket can be picked up again; a project run writes `<prefix>:failed` instead.
-Project runs end their own claims; every other start's claim, cmd-twr's
+ticket can be picked up again; a build writes `<prefix>:failed` instead.
+Builds end their own claims; every other start's claim, cmd-twr's
 included, is kept in `<profile>/ticket_claims.json` and followed each minute
 by the supervisor loop. A machine only ever ends the claims it made; a ticket
 claimed elsewhere is never released here. cmd-twr reads the outcome off the
@@ -219,7 +219,7 @@ the sender's label behind.
 break-down agents, **New agent on this task** (`AgentStartInGroup`), a
 free-form session started with `okena_start_session`, and `spec_build_start`
 neither check nor claim. Work they lead to starts through `task_start_work`
-(cmd-twr, a project run or `okena_start_work`) and claims there.
+(cmd-twr, a build or `okena_start_work`) and claims there.
 
 **Clients.** The Tasks pane and the launcher check the sessions the desktop
 shows, its own and every connected machine's, before sending a start: a task
@@ -261,8 +261,8 @@ agent, and wakes the agent with a nudge when there is something new for it.
 - **Setting one.** Any of these sets the goal; `off` (or **Stop loop**) ends the loop:
   - the agent panel's **Loop until merged** button (it raises a loop running to `reviewed`, too);
   - `okena project loop <session> --goal reviewed|merged|on|off`, or the `loop_set` action (what cmd-twr sends after it starts work);
-  - a [project run](#project-runs), which loops every ticket it starts and knows the ticket's branch.
-- **Finding the PR.** The supervisor takes the first it finds: a PR the agent registered or a removed worktree left (tracked), then the newest open PR of a branch the session works on (a project run's branch, branches the agent pushed, worktrees of its tasks, its own checkout). Until one exists the phase is `implementing`.
+  - a [build](#builds), which loops every ticket it starts and knows the ticket's branch.
+- **Finding the PR.** The supervisor takes the first it finds: a PR the agent registered or a removed worktree left (tracked), then the newest open PR of a branch the session works on (a build's branch, branches the agent pushed, worktrees of its tasks, its own checkout). Until one exists the phase is `implementing`.
 - **Phases.** `implementing` → `pr_open` (CI not reported yet) → `ci_and_reviews` → `done` (reviewed) or `merged`. A loop also ends `failed` (budget spent, PR closed unmerged) or `cancelled` (stopped, session closed). The agent panel shows the phase, the nudges used and who the loop waits on.
 
 ### What wakes the agent
@@ -440,6 +440,7 @@ the task tracker.
   "orchestrator": {
     "enabled": true,
     "mode": "act",              // observe | nudge | act
+    "self_promote": true,       // an agent may take the orchestrator role itself
     "remote_access": "observe", // off | observe | nudge | act (what other machines' agents may do here)
     "model": "fable",           // optional; else the agent CLI's default
     "agent_command": null,      // optional; else harness.agent_command, else claude
@@ -470,6 +471,26 @@ them): a parent steers and cleans up the agents it started with
 starter. The orchestrator still needs `act` for that, and in a lower mode
 keeps the same reach over its own.
 
+### The orchestrator role
+
+Any agent can be an orchestrator of its own agents
+([ADR-0018](../decisions/0018-orchestrator-is-a-role.md)). The role is on its
+session (`AgentSessionState::orchestrator`), shown by the network icon in the
+sidebar and on a spec's page, and adds `okena_wake_me` and `okena_notify` to
+the tools above. It reaches the agents under the session
+and no others, in every mode.
+
+- **A person** gives or takes it: **Make orchestrator** / **Make a plain
+  agent** in the agent's menu (`AgentSetOrchestrator { project_id, on }`).
+- **The agent** takes it with `okena_become_orchestrator`, or by starting an
+  agent (`okena_start_session`, `okena_start_work`). It does not get it when a
+  person made it a plain agent, or when `self_promote` is `false` (Settings →
+  Automations → **Agents may become orchestrators**); it may still use
+  `okena_start_session`, as any session may. One a person made plain may not
+  start work on tickets.
+- The **builder** of a spec or project is an orchestrator with
+  `builds: "change:<id>"` or `"project:<id>"` ([builds](#builds)).
+
 **Sessions on other machines.** The daemon talks directly to other daemons
 through the saved remote connections (`remote_connections`, the same connections
 [handover](handover.md) uses), so it works even with the desktop closed. A
@@ -494,8 +515,7 @@ A `machine` argument takes a machine's full host name or its short one.
   read only), `nudge` (plus message and `okena_start_agent`) or `act` (plus
   answer and loop). Starting new sessions, stopping and closing remain
   local-only.
-- A project run's lead may steer only sessions working on tickets of its own
-  run — enforced on the receiving machine as well as locally. Messages and
+- A builder may steer only sessions working on tickets of its own build — enforced on the receiving machine as well as locally. Messages and
   answers delivered from another machine are prefixed `[from <agent> on <machine>]`.
 
 **Finished sessions and closing them.** A session is *finished*
@@ -573,73 +593,60 @@ does not validate is refused whole and says why; a session no longer in the
 snapshot is dropped from its topic (`dropped` in the reply). Its brief is the
 `fleet-curator` flow ([knowledge.md](knowledge.md#flows)).
 
-## Project runs
+## Builds
 
-A project run builds a whole Linear project with agents: each ticket in
-blocked-by order, up to N at a time, each carried by a [loop](#loops) to its
-PR goal, then QA on the Verify ticket. Code dispatches; agents only build,
-test and file fixes. Start one from the **Run** tab of a project in the Tasks
-view (`docs/reference/specs.md#a-linear-project-in-the-tasks-view`) and watch
-or steer it there or in the project studio
-(`docs/reference/agent-studio.md#project-studio`).
+A build is what okena follows for the **builder** of a spec or a Linear
+project: the project's tickets, the agents on them, their pull requests, QA
+and the closing of the spec. The builder is an [orchestrator](#the-orchestrator-role)
+and decides what starts; okena says what can start, refuses what cannot, and
+carries each pull request to its goal with a [loop](#loops). In code a build
+is a `ProjectRun`.
 
-```jsonc
-// ActionRequest::ProjectRunStart { spec }
-{
-  "provider": "linear",          // the task connection; a name this machine lacks falls back to its Linear one
-  "group_id": "<project id>",
-  "repo": "",                    // the repository's project; empty: tickets.projects by the tickets' team (refused when the project has no tickets yet)
-  "max_parallel": 3,             // 1..12
-  "goal": "merged",              // or "reviewed"
-  "agent_command": "claude",     // null: this machine's default; neither refuses the start
-  "model": null,
-  "verify": null,                // the Verify ticket's key; null: told apart by title or label
-  "max_qa_rounds": 3,
-  "wireframe": false             // hold build tickets until a wireframe of the change is approved
-}
-```
+**Opening the builder.** **Start** on the builder of a
+[spec's page](agent-studio.md#spec-page), or **Start an orchestrator** on a
+project in the Tasks view, sends `FactoryCall::BuilderOpen { ask }`:
 
-A project with no tickets runs too: its lead is briefed to break the project
-down (`project-run-lead-empty`, with the project's write-up) and files the
-tickets in the project with `okena_create_task`; the run reads them the next
-minute and builds them like any others. Until then the run has nothing to
-start and does not end.
+| `ask` | Means |
+|---|---|
+| `change`, `root` | The OpenSpec change, and its spec origin when known |
+| `project` | The Linear project (`provider`, `id`, `name`, `url`); left out, the one the agents on the change name |
+| `repo` | Where to build; left out, the repository most agents on the work have or work in, else the spec's own, `tickets.projects` for `*`, or the only one there is |
+| `session` | An open agent to make the builder, in place of any other |
 
-Starting needs `automations.loops.enabled`, no
-other active run on the same project, and an agent: the spec's
-`agent_command`, else `settings.harness.agent_command`. With neither the start
-is refused ("pick an agent for the run, or set a default agent in Settings ›
-Harness"); a run never starts workers with no agent. The agent it resolved is
-kept on the run (`spec.agent_command`), so a later change to the default does
-not change who builds it. A run kept from before this rule resolves its agent
-the same way at its next start of anything, and fails that ticket with the
-same message when there is none. A run is kept in
-`automations_state.json` (`runs`, the last ten finished ones too) and goes on
-after a restart.
+It replies `{ project_id, started, note }`. There is one builder per change
+or project: an open one is handed back (its agent resumed), and a second is
+not started. A new one is a session `Builder: <project>` in the repository's
+main checkout, with the `builder` flow as its brief. The other open agents on
+the work are nested under it, each once, so one a person moves out stays out;
+the spec's own agent is nested under nobody.
+
+A builder opened before the work has a Linear project has no build yet: it
+gets one when `okena_build_status` finds the project its change names. A
+build needs `automations.loops.enabled`; when it cannot be opened the builder
+is there all the same and `note` says why. Builds are kept in
+`automations_state.json` (`runs`, the last ten finished ones too).
+
+**The builder's tools** (refused to any other session):
+
+| Tool | Does |
+|---|---|
+| `okena_build_status` | Reads the project now: each ticket with its phase, blockers and what can start, the agents, QA |
+| `okena_build_start { ticket }` | Starts an agent on a ticket, or QA on the Verify ticket. Refused while the build is paused, the ticket is blocked, claimed elsewhere, waits on a wireframe or a revision, or `max_parallel` agents are at work |
+| `okena_build_close` | Has the spec closed, once QA passed |
+
+A person has the same on the spec's page (**Start**, **Run QA**, **Close the
+spec**); their Start ignores blockers and the limit.
 
 Each minute, and right after any control, an active run:
 
-0. **Keeps its lead.** A run opens one lead session of its own before it
-   starts anything: an orchestrator scoped to this run, in the repository's
-   main checkout (no worktree), named `Run: <project>`, with the run's agent
-   and model, `AgentPurpose::Automation { job: "project-run:<run id>" }` (not
-   the machine's orchestrator, which stays its own) and the
-   `project-run-lead` flow as its brief. It is told the run, its tickets and
-   their order, and that okena dispatches: its job is to watch the workers,
-   answer and unblock them, steer them and keep the person told, and to start
-   no worker itself. With `automations.orchestrator.enabled` its tool calls
-   are held to the orchestrator's mode, as the orchestrator's are; otherwise
-   it has the read tools and the parent's tools over the agents nested under
-   it (above).
-   After any minute in which events were logged it is sent them
-   (`project-run-lead-update`); when the run is stopped, done or failed it is
-   told to write the person a summary (`project-run-lead-end`) and is left
-   open. Opening it nests the run's sessions still open under it, so a run
-   kept from before leads gets one too (`ProjectRun::lead_opened`). A lead
-   that cannot be opened is retried each minute (`last_error`), and workers
-   meanwhile nest under the first of them, as before. A lead a person closed
-   is not opened again: the run goes on, driven by the daemon, and agents it
-   starts after that nest under nothing.
+0. **Keeps its builder.** After any minute in which something happened the
+   builder is told (`builder-update`), once per event: what can start
+   ("Can start: …"), an agent that started, asked, failed or finished, that QA
+   can start, that the spec can be closed. When it is asking the person
+   something, the message waits. When the build is stopped, done or failed it
+   is told to write a summary (`builder-end`) and stays open. A builder that
+   was closed, or made a plain agent, is not replaced by itself: nothing new
+   starts until one is opened.
 1. **Reads the project** — its tickets (`task_group_detail`), their blocked-by
    relations (`group_blockers`: Linear's `inverseRelations` of type `blocks`,
    one request) and the Verify ticket's sub-issues.
@@ -651,10 +658,10 @@ Each minute, and right after any control, an active run:
    - An open session on this machine already working on a build or fix ticket
      nobody was started for **keeps it** (`decide::adopt`): the run follows it
      and starts no second agent, sets no loop on it, and nests it under the
-     lead unless another session started it. When it closes before the ticket
-     is done, the ticket waits for its turn again. The lead's brief lists the
-     agents that were on the work before it (`project-run-lead-others`).
-   - The lead is linked to the run's change and Linear project, so the agents
+     builder unless another session started it. When it closes before the ticket
+     is done, the ticket waits for its turn again. The builder's brief lists the
+     agents that were on the work before it (`builder-others`).
+   - The builder is linked to the build's change and Linear project, so the agents
      it starts are [on the same work](fleet.md#agents-on-the-same-work).
 2. **Follows each started ticket** through its session:
    - the loop's `merged`, or `done` for `reviewed`, makes it **done**;
@@ -664,12 +671,13 @@ Each minute, and right after any control, an active run:
 
    The outcome is written to the ticket: `<prefix>:done` / `:failed` in
    place of the claim label, and a comment.
-3. **Starts what is ready**, while it is running.
+3. **Starts what was asked for**, while it is running, and says what else
+   could start.
    - A build or fix ticket waits until every blocker in the run is done or
      skipped, and every blocker outside the run is closed.
-   - Tickets marked **Start now** go first and ignore both the blockers and
-     the cap; the rest go in key order, up to `max_parallel` working at once.
-   - While the run's change wants a [wireframe](wireframes.md#spec-work-and-project-runs)
+   - What can start is told in key order, up to `max_parallel` working at
+     once.
+   - While the run's change wants a [wireframe](wireframes.md#spec-work-and-builds)
      nobody approved yet — a session on the change reported
      `wireframe: true`, or the run's spec sets `"wireframe": true` — no
      queued ticket starts but those marked **Start now**. The reason is on
@@ -682,7 +690,7 @@ Each minute, and right after any control, an active run:
      without the ticket being closed, it waits for its turn again.
    - A start is `task_start_work` in the run's repository, as an
      automation's start, with the run's agent and model and the
-     `project-run-note` partial as the note (the project, its change, the
+     `build-note` partial as the note (the project, its change, the
      goal, every note added so far). The start claims the ticket (label and
      a comment naming the run); a start refused for a claim leaves the
      ticket `elsewhere` rather than failed. An automation's start (the run's,
@@ -699,11 +707,10 @@ Each minute, and right after any control, an active run:
      agent" cuts the worktree only, and a branch already checked out is an
      error. The ticket's loop is then set on
      the goal, and the ticket moves to In Progress.
-   - Every worker, QA agent and fix is nested under the run's **lead**
-     (`agent_set_started_by`), so the run is one group in the Agents list:
-     the lead with its workers.
-4. **Runs QA last.** When every build ticket is done or skipped, the Verify
-   ticket's agent starts with the `project-verify` flow as its brief. The
+   - Every worker, QA agent and fix is nested under the **builder**
+     (`agent_set_started_by`), so the build is one group in the Agents list.
+4. **Runs QA when asked**, once every build ticket is done or skipped: the
+   Verify ticket's agent starts with the `project-verify` flow as its brief. The
    Verify ticket is the run's own: its start neither checks nor claims it
    (`claim: "keep"`). The run also starts a test environment for that
    session.
@@ -715,13 +722,13 @@ Each minute, and right after any control, an active run:
      The agent never passes a step marked `By: person`: it records it
      `skipped` ("left to a person").
    - **Passed** means every step passed except those left to a person. It
-     [closes the change](#closing-the-change) when the run has one, then ends
-     the run as done. With no step left to a person the agent also moves the
+     lets the change be [closed](#closing-the-change) when there is one, and
+     else ends the build as done. With no step left to a person the agent also moves the
      Verify ticket to Done; with one left it leaves the ticket open and lists
      those steps on it. A pass is therefore not an acceptance: the person
      accepts on the archive PR. Closing the Verify ticket by hand counts as a
      pass.
-   - **Failed** waits for the agent's fix tickets, which the run dispatches.
+   - **Failed** waits for the agent's fix tickets, which the builder starts.
      When none comes within two minutes, the run files one itself with the
      failed steps. Once the fixes are done, the QA session is told to test
      again (`project-verify-again`), or a new one starts when it was closed.
@@ -732,7 +739,8 @@ Each minute, and right after any control, an active run:
 
 ### Closing the change
 
-A run whose spec has a `change` has it closed once QA passed, before it ends.
+A build whose spec has a `change` has it closed once QA passed and the builder
+or the person asked for it, before it ends.
 When the change's [spec owner](specs.md#the-spec-owner) is open, the
 `spec-close` brief is sent to it (`spec-owner-close`) and `session` below is
 the owner's. While the owner asks you something the run waits with it. When
@@ -740,7 +748,7 @@ none is open, or its agent cannot be reached, the run starts one more agent: a s
 agent and model, in the repository's main checkout. The brief has it cut its
 own worktree from the base branch, so neither that checkout nor QA's leftovers
 get into the pull request. It is told QA's steps with their outcomes and
-evidence. It is not nested under the run's lead: the person answers it.
+evidence. It is not nested under the builder: the person answers it.
 
 The agent works on the branch `spec/<change>-archive`. It runs
 `/build <change> close` when the repository has a `/build` skill (and
@@ -775,9 +783,10 @@ Controls (`ActionRequest::ProjectRunControl { run_id, control }`):
 | Control | Effect |
 |---|---|
 | `pause` / `resume` | Stop or go on starting tickets. Running agents carry on. Resume also reopens a stopped or failed run. |
-| `stop` | End the run. Its agents and loops are left as they are; its lead is told to summarise and stays open. |
+| `stop` | End the run. Its agents and loops are left as they are; its builder is told to summarise and stays open. |
 | `set_parallel` | Change how many work at once (1–12). |
-| `retry` / `skip` / `start_now` | Per ticket: start a failed one again with a new agent (no limit on attempts; it works in the worktree a failed attempt left), leave one out (it unblocks what it blocks), or start one now. |
+| `retry` / `skip` / `start_now` | Per ticket: start a failed one again with a new agent (no limit on attempts; it works in the worktree a failed attempt left), leave one out (it unblocks what it blocks), or start one now, past its blockers and the limit. `start_now` on the Verify ticket starts QA. |
+| `close` | Close the spec, once QA passed. |
 | `note` | A line every worker started from now on is told. |
 | `message` | Send text to the agent on a ticket (`agent_send_instruction`). |
 | `retry_qa` | Run QA again after it stopped or gave up, with one more round when the limit was reached. |

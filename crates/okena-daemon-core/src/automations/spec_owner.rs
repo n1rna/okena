@@ -853,7 +853,7 @@ mod tests {
             "Can we drop filters?",
             "- `proposal.md`",
             "- `specs/search/spec.md`",
-            "A project run on Search",
+            "It is being built in Search",
         ] {
             assert!(
                 started[0].contains(needle),

@@ -230,6 +230,16 @@ impl ProjectData {
         self.snoozed_until.is_some_and(|until| until > now)
     }
 
+    /// An agent that runs others: it was given the role or took it, or is
+    /// this machine's own orchestrator.
+    pub fn is_orchestrator(&self) -> bool {
+        self.agent.as_ref().is_some_and(|a| a.is_orchestrator())
+            || matches!(
+                self.agent_purpose,
+                Some(okena_core::harness::AgentPurpose::Orchestrator)
+            )
+    }
+
     /// Whether this project is any kind of agent session.
     ///
     /// Both kinds are rooted above the repos rather than in one, so anything

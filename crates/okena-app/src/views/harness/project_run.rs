@@ -1,11 +1,11 @@
-//! A project run from the Tasks view's project pane: the runs read from
-//! every machine, the run's card with its state and controls. What starts a
-//! run (or an agent, or a spec) is `project_start`.
+//! A project's build in the Tasks view's project pane: read from every
+//! machine, its card with its state and controls. What starts one is
+//! `project_start`.
 //!
-//! A run lives on the machine that runs it — this one or a connected remote
+//! A build lives on the machine of its builder — this one or a connected remote
 //! — so the section asks every connected machine for the project's runs
 //! (`ProjectRunStatus`) and sends a control to the one that answered with
-//! it. See `docs/reference/automations.md#project-runs`.
+//! it. See `docs/reference/automations.md#builds`.
 
 use super::HarnessPane;
 use crate::theme::theme;
@@ -25,7 +25,7 @@ use std::time::Duration;
 /// How often the section reads the runs again while a project is shown.
 const POLL: Duration = Duration::from_secs(5);
 
-/// The RUN section's state.
+/// The section's state.
 #[derive(Default)]
 pub(crate) struct RunPane {
     /// The selected project's runs, with the machine (connection id) each is on.
@@ -34,34 +34,10 @@ pub(crate) struct RunPane {
     pub(super) loaded_for: Option<String>,
     loading: bool,
     polling: bool,
-    /// What starts work on the shown project: an agent, a spec, a run.
-    pub(super) launcher: Option<super::project_start::Launcher>,
-    /// The machines that answered they are older than project runs.
+    /// While an agent is being started on the shown project.
+    pub(super) starting: bool,
+    /// The machines that answered they are older than builds.
     pub(super) older: Vec<String>,
-}
-
-/// The agents the form offers, the default first: the default agent (which
-/// may be a path), then each one okena knows.
-pub(super) fn agent_choices(default: Option<&str>) -> Vec<String> {
-    let default = default.map(str::trim).filter(|d| !d.is_empty());
-    let mut out: Vec<String> = default.map(str::to_string).into_iter().collect();
-    for known in okena_core::agents::AGENT_COMMANDS {
-        let same = default.is_some_and(|d| okena_core::agents::command_name(d) == *known);
-        if !same {
-            out.push((*known).to_string());
-        }
-    }
-    out
-}
-
-/// The agent after `current` in `choices`, wrapping; the first when none is
-/// picked yet.
-pub(super) fn next_agent(choices: &[String], current: Option<&str>) -> Option<String> {
-    let at = current.and_then(|c| choices.iter().position(|a| a == c));
-    match at {
-        Some(i) => choices.get((i + 1) % choices.len()).cloned(),
-        None => choices.first().cloned(),
-    }
 }
 
 /// The run a project's section shows: the active one, else the newest.
@@ -76,7 +52,7 @@ pub(crate) fn summary(run: &ProjectRun) -> String {
     let (done, total) = run.progress();
     if total == 0 {
         return if run.status.is_active() {
-            "No tickets yet: the lead is breaking the project down".to_string()
+            "No tickets yet".to_string()
         } else {
             "No tickets were built".to_string()
         };
@@ -394,16 +370,6 @@ impl HarnessPane {
                 ),
             );
         }
-        // The run's lead, the orchestrator its workers are nested under.
-        if let Some(lead) = &run.lead {
-            let ws = self.workspace.read(cx);
-            let prefixed = okena_transport::client::make_prefixed_id(machine, lead);
-            let found = ws.project(&prefixed).or_else(|| ws.project(lead));
-            if let Some(p) = found {
-                let state = if p.is_closed() { " (closed)" } else { "" };
-                card = card.child(muted(format!("Lead: {}{state}", p.name)));
-            }
-        }
         for line in run.attention() {
             card = card.child(
                 div()
@@ -462,7 +428,7 @@ impl HarnessPane {
                     },
                     cx,
                 ))
-                .child(muted(format!("{n} workers")))
+                .child(muted(format!("{n} agents at a time")))
                 .child(self.control_button(
                     id("more"),
                     "+",
@@ -512,36 +478,7 @@ pub(super) fn pick_repo(repos: &[(String, String)], hints: &[String]) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_choices, current, next_agent, pick_repo, summary};
-
-    #[test]
-    fn the_agent_picker_starts_on_the_default_and_offers_every_known_agent() {
-        let choices = agent_choices(Some("/opt/bin/codex"));
-        assert_eq!(
-            choices,
-            [
-                "/opt/bin/codex",
-                "claude",
-                "copilot",
-                "opencode",
-                "agy",
-                "cursor-agent"
-            ]
-        );
-        let choices = agent_choices(None);
-        assert_eq!(choices.first().map(String::as_str), Some("claude"));
-        // Nothing picked yet: the first click picks the first.
-        assert_eq!(next_agent(&choices, None).as_deref(), Some("claude"));
-        assert_eq!(
-            next_agent(&choices, Some("claude")).as_deref(),
-            Some("copilot")
-        );
-        let last = choices.last().cloned();
-        assert_eq!(
-            next_agent(&choices, last.as_deref()).as_deref(),
-            Some("claude")
-        );
-    }
+    use super::{current, pick_repo, summary};
 
     fn repos() -> Vec<(String, String)> {
         vec![
@@ -612,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_with_no_tickets_says_its_lead_is_breaking_the_project_down() {
+    fn a_build_with_no_tickets_says_so() {
         let run = ProjectRun::new("r", ProjectRunSpec::new("linear", "p"), 0);
         assert!(summary(&run).starts_with("No tickets yet"));
     }

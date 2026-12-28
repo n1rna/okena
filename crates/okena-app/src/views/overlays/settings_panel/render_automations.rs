@@ -688,6 +688,14 @@ impl SettingsPanel {
                     on_mode,
                 )),
             )
+            .child(self.toggle_row(
+                "automations-orchestrator-self-promote",
+                "Agents may become orchestrators",
+                "Off: only you make an agent an orchestrator, in its menu.",
+                config.orchestrator.self_promote,
+                |c| c.orchestrator.self_promote = !c.orchestrator.self_promote,
+                cx,
+            ))
             .child(
                 settings_row_with_desc(
                     "automations-orchestrator-remote-access",

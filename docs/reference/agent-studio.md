@@ -231,22 +231,23 @@ works on it. `okena_core::spec_board::build` sorts the parts;
 [revision's](#a-revisions-page).
 
 A spec with no task project yet has the same page (`StudioCentre::change`): no
-parts and no **Start a build**, and until it has an owner the agent that writes
-it stands in the owner's place as **Shaping agent**. **Map** is that agent's
+parts yet, and until it has an owner the agent that writes it stands in the
+owner's place. **Map** is that agent's
 canvas, with **Back** to the page.
 
-- **The head card** has the spec's title, its change and revision, the stage
+- **The head card** has the spec's title, its change, the stage
   (Shape, Build, Verify, Done) and how many parts are finished. Parts are
   called *merged* only when the run's goal is Merged and none was skipped,
   else *done*. While the build waits for you to approve a wireframe it says so,
   and **Review the wireframe** shows that wireframe's card on the Map.
-- **The tree** has the spec owner, the builder (the run's lead, with how many
-  workers are busy) and a column for each part at work, at most four beside
+- **The tree** has the **spec agent** (the [spec owner](specs.md#the-spec-owner)),
+  the **builder** with the orchestrator's icon, each with **Start** when it is
+  not open, and a column for each part at work, at most four beside
   each other, those that need you first. The owner and the builder open their
   terminals on a click. **Show N more parts at work** opens the rest. A part has what it is doing, its PR, CI and what it asks. The
   button at its foot opens the worker's terminal in the drawer (**Answer** when
   it asks a question, else **Terminal**), or is **Retry** when the part failed.
-- **Next up** lists the parts that wait for a free worker. Click one to pick
+- **Next up** lists the parts that can start. Click one to pick
   it; **Start now** starts it.
 - **The bar** has a stretch for each standing, with its count. Beside it are
   **Map**, **Read the spec** (when a change is linked) and **Pause** or
@@ -256,8 +257,8 @@ canvas, with **Back** to the page.
   agent that is on the change or was started by one of those two. The workers on
   the parts and QA are not in it: they are in the tree and under **Verify**. A
   row has the agent's state and what it asks or last said; a click opens its
-  terminal in the drawer. The owner's row has **Start** when none is open. It is
-  off, with the reason on hover, when no spec is linked or its repository is not
+  terminal in the drawer. While there is no builder, each has **Make builder**.
+  The spec agent's **Start** is off, with the reason on hover, when no spec is linked or its repository is not
   in the Library of the machine the run is on.
 - **New agent**, on that card, starts another agent in the same place: beside
   the builder, else the owner, else any open agent on the spec
@@ -265,16 +266,16 @@ canvas, with **Back** to the page.
   for you, and its terminal opens once it is there. With no agent open on the
   spec the New agent dialog opens instead, filled in with the change and the
   run's repository.
-- **Changes to the spec**, under the agents, is there once the owner proposed
-  one. A proposed revision has **Review**, which opens the revision's page;
-  earlier ones have **View**.
+- **Changes to the spec**, under the agents, lists the revisions the spec agent
+  proposed that wait for you, with **Review**. Earlier ones are behind a
+  button, with **View**.
 - **What the spec asks for** lists the change's task groups, each ticked once
   its part is finished, or the parts themselves when the change was not found.
 - **Verify** has the QA steps and their results, and the finished parts folded
-  behind **Show**.
+  behind **Show**. **Run QA** and **Close the spec** are there once each can
+  start; the builder does both by itself.
 
-With no run the page is drawn from the project's tickets, and **Start a
-build** opens the project in the Tasks view, where a run is started.
+With no build the page is drawn from the project's tickets.
 
 Esc steps back one thing at a time: a large wireframe, the drawer, a revision's
 page, then the studio. Moving the studio to another centre
@@ -303,20 +304,20 @@ and at 3 says that it is gone.
 
 ## Project studio
 
-The same canvas centred on a Linear project and its [project
-run](automations.md#project-runs), built by `okena_core::project_studio`.
+The same canvas centred on a Linear project and its
+[build](automations.md#builds), built by `okena_core::project_studio`.
 
-- **Opening it:** **Open the project studio** in the RUN section of a project
+- **Opening it:** **Studio** in the BUILD section of a project
   in the Tasks view, or the network icon on a task's detail, which opens the
   studio of the task's project. It opens on the [spec page](#spec-page);
   **Map** there shows this canvas, and **Spec** on the canvas's toolbar goes
   back. The studio reads the machine the run is on.
-- **The run** is in the middle: status, progress, its lead (the session its
+- **The run** is in the middle: status, progress, its builder (the session its
   workers are nested under, with what it is doing; a click shows it), workers
   busy against the cap, the goal, QA's round, the notes and the last events.
-  Its buttons are **Pause** / **Resume**, **Lead** (while the lead is open),
+  Its buttons are **Pause** / **Resume**, **Builder** (its terminal, while it is open),
   **Stop** and **−** / **+** workers. What later workers should
-  know, tell the lead. The card opens the project in Linear. To its left is the repository
+  know, tell the builder. The card opens the project in Linear. To its left is the repository
   the run works in, and under it the workers' checkouts as one
   [Worktrees](#worktrees) card.
 - **Tickets** stand in bands left to right by how deep they sit in the
@@ -344,7 +345,7 @@ With no run the studio shows the project's tickets with their Linear state
 only, read with `task_group_detail`, and nothing to steer. A finished run
 keeps its cards; only **Resume** is offered. The studio reads
 `project_run_status` every few seconds while open. Sessions come from the
-workspace mirror, as in the agent studio. A daemon without project runs says
+workspace mirror, as in the agent studio. A daemon without builds says
 so on the toolbar.
 
 ## Where the data comes from

@@ -113,11 +113,11 @@ pub enum Flow {
     SessionToSpec,
     /// Turning a session's work into one Linear ticket, its PRs attached.
     SessionToTask,
-    /// QA at the end of a project run: test the project's built work as a
+    /// QA at the end of a build: test the project's built work as a
     /// whole on its Verify ticket, and file a fix ticket for each failure.
     /// Rendered into `task-start`'s note, like [`Flow::TaskVerify`].
     ProjectVerify,
-    /// Closing the OpenSpec change of a project run whose QA passed: a draft
+    /// Closing the OpenSpec change of a build whose QA passed: a draft
     /// archive PR with the evidence, for a person to accept. Rendered into
     /// `agent-session`'s goal.
     SpecClose,
@@ -125,11 +125,10 @@ pub enum Flow {
     /// and edits it until it is archived, and builds nothing. Rendered into
     /// `agent-session`'s goal.
     SpecOwner,
-    /// The lead of a project run: an orchestrator scoped to one run, opened
-    /// in the repository's main checkout, that watches the workers the run
-    /// starts, answers and unblocks them and keeps the person told. Rendered
-    /// into `agent-session`'s goal.
-    ProjectRunLead,
+    /// The builder of a spec or a project: the orchestrator that starts an
+    /// agent per ticket, answers and unblocks them and keeps the person told.
+    /// Rendered into `agent-session`'s goal.
+    Builder,
     /// Drawing a wireframe of a UI change and getting it reviewed in okena
     /// before the UI is built (`docs/reference/wireframes.md`): sent to the
     /// session's own agent, or the brief of a wireframe agent started for it.
@@ -177,7 +176,7 @@ impl Flow {
             Flow::ProjectVerify => "project-verify",
             Flow::SpecClose => "spec-close",
             Flow::SpecOwner => "spec-owner",
-            Flow::ProjectRunLead => "project-run-lead",
+            Flow::Builder => "builder",
             Flow::WireframeCreate => "wireframe-create",
         }
     }
@@ -216,10 +215,10 @@ impl Flow {
             Flow::SpecDetect => "Find a session's spec work",
             Flow::SessionToSpec => "Turn a session into a spec",
             Flow::SessionToTask => "Turn a session into a task",
-            Flow::ProjectVerify => "Project run: QA",
-            Flow::SpecClose => "Project run: close the change",
+            Flow::ProjectVerify => "Build: QA",
+            Flow::SpecClose => "Build: close the spec",
             Flow::SpecOwner => "Spec owner",
-            Flow::ProjectRunLead => "Project run: lead",
+            Flow::Builder => "Builder",
             Flow::WireframeCreate => "Draw a wireframe",
         }
     }
@@ -463,32 +462,32 @@ impl Flow {
                 // The revisions it had: `spec-owner-revisions`, else
                 // `spec-owner-no-revisions`.
                 "revisions",
-                // Its project run with every ticket's phase:
+                // Its build with every ticket's phase:
                 // `spec-owner-run`, else `spec-owner-no-run`.
                 "run",
                 // What the person asked when opening it, as a block; usually
                 // empty.
                 "message",
             ],
-            Flow::ProjectRunLead => &[
+            Flow::Builder => &[
                 // The Linear project, its page, and the OpenSpec change it
-                // carries (the `project-run-change` partial, or empty).
+                // carries (the `build-change` partial, or empty).
                 "project",
                 "url",
                 "change",
-                // This machine, the repository the run builds in.
+                // This machine, the repository it is built in.
                 "machine",
                 "repo",
                 // The PR goal each worker's loop carries it to, and how many
                 // work at once.
                 "goal",
                 "max_parallel",
-                // Every ticket of the run with its phase, one line each.
+                // Every ticket with its phase, one line each.
                 "tickets",
-                // What the lead may do with the orchestrator tools, in words.
+                // What the builder may do with the orchestrator tools, in words.
                 "mode_rule",
                 // How it treats the change it carries and the spec's owner:
-                // `project-run-lead-spec-rule`, or empty with no change.
+                // `builder-spec-rule`, or empty with no change.
                 "spec_rule",
             ],
             Flow::WireframeCreate => &[
@@ -545,7 +544,7 @@ impl Flow {
             Flow::ProjectVerify,
             Flow::SpecClose,
             Flow::SpecOwner,
-            Flow::ProjectRunLead,
+            Flow::Builder,
             Flow::WireframeCreate,
         ]
     }
@@ -556,7 +555,7 @@ impl Flow {
     pub const fn sent_within(self) -> Option<Flow> {
         match self {
             Flow::TaskVerify | Flow::ProjectVerify => Some(Flow::TaskStart),
-            Flow::ProjectRunLead | Flow::SpecClose | Flow::SpecOwner => Some(Flow::AgentSession),
+            Flow::Builder | Flow::SpecClose | Flow::SpecOwner => Some(Flow::AgentSession),
             _ => None,
         }
     }

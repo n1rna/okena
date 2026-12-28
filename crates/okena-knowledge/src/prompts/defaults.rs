@@ -45,7 +45,7 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::ProjectVerify => include_str!("templates/briefs/project-verify.md"),
         Flow::SpecClose => include_str!("templates/briefs/spec-close.md"),
         Flow::SpecOwner => include_str!("templates/briefs/spec-owner.md"),
-        Flow::ProjectRunLead => include_str!("templates/briefs/project-run-lead.md"),
+        Flow::Builder => include_str!("templates/briefs/builder.md"),
         Flow::WireframeCreate => include_str!("templates/briefs/wireframe-create.md"),
     }
 }
@@ -203,8 +203,8 @@ pub const PARTIALS: &[(&str, &str)] = &[
         include_str!("templates/partials/fleet-sort.md"),
     ),
     (
-        "project-run-change",
-        include_str!("templates/partials/project-run-change.md"),
+        "build-change",
+        include_str!("templates/partials/build-change.md"),
     ),
     (
         "revision-steer",
@@ -259,33 +259,37 @@ pub const PARTIALS: &[(&str, &str)] = &[
         include_str!("templates/partials/project-verify-previous.md"),
     ),
     (
-        "project-run-note",
-        include_str!("templates/partials/project-run-note.md"),
+        "build-note",
+        include_str!("templates/partials/build-note.md"),
     ),
     ("team-note", include_str!("templates/partials/team-note.md")),
     (
-        "project-run-lead-others",
-        include_str!("templates/partials/project-run-lead-others.md"),
+        "builder-others",
+        include_str!("templates/partials/builder-others.md"),
     ),
     (
-        "project-run-notes",
-        include_str!("templates/partials/project-run-notes.md"),
+        "build-notes",
+        include_str!("templates/partials/build-notes.md"),
     ),
     (
         "project-verify-again",
         include_str!("templates/partials/project-verify-again.md"),
     ),
     (
-        "project-run-lead-update",
-        include_str!("templates/partials/project-run-lead-update.md"),
+        "builder-update",
+        include_str!("templates/partials/builder-update.md"),
     ),
     (
-        "project-run-lead-end",
-        include_str!("templates/partials/project-run-lead-end.md"),
+        "builder-end",
+        include_str!("templates/partials/builder-end.md"),
     ),
     (
-        "project-run-lead-empty",
-        include_str!("templates/partials/project-run-lead-empty.md"),
+        "builder-no-project",
+        include_str!("templates/partials/builder-no-project.md"),
+    ),
+    (
+        "builder-empty",
+        include_str!("templates/partials/builder-empty.md"),
     ),
     (
         "spec-sources",
@@ -368,12 +372,12 @@ pub const PARTIALS: &[(&str, &str)] = &[
         include_str!("templates/partials/spec-owner-close.md"),
     ),
     (
-        "project-run-spec-rule",
-        include_str!("templates/partials/project-run-spec-rule.md"),
+        "build-spec-rule",
+        include_str!("templates/partials/build-spec-rule.md"),
     ),
     (
-        "project-run-lead-spec-rule",
-        include_str!("templates/partials/project-run-lead-spec-rule.md"),
+        "builder-spec-rule",
+        include_str!("templates/partials/builder-spec-rule.md"),
     ),
 ];
 

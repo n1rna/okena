@@ -3259,6 +3259,12 @@ pub enum ActionRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_by: Option<String>,
     },
+    /// A person makes an agent session an orchestrator, or a plain agent
+    /// again: one they made plain cannot start agents of its own.
+    AgentSetOrchestrator {
+        project_id: String,
+        on: bool,
+    },
     /// Reorder a worktree within its parent project's `worktree_ids`.
     ReorderWorktree {
         parent_id: String,
@@ -3997,26 +4003,16 @@ pub enum ActionRequest {
         goal: String,
     },
 
-    // ─── Project runs (docs/reference/automations.md#project-runs) ───
-    /// Run every ticket of one project (a Linear project, as `/build` files
-    /// an OpenSpec change): agents in blocked-by order, up to
-    /// `spec.max_parallel` at a time, each looped to `spec.goal`, then QA on
-    /// the Verify ticket. Run by the daemon's supervisor loop, so it goes on
-    /// with no client connected. Refused while loops are off
-    /// on this machine, or while another run on the same project is active.
-    /// Replies the [`crate::project_run::ProjectRun`].
-    ProjectRunStart {
-        spec: crate::project_run::ProjectRunSpec,
-    },
-    /// The runs on this machine, active first, then the newest that ended:
+    // ─── Builds (docs/reference/automations.md#builds) ───
+    /// The builds on this machine, active first, then the newest that ended:
     /// `{runs: [ProjectRun]}`. With `group_id`, only that project's.
     ProjectRunStatus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group_id: Option<String>,
     },
-    /// Steer a run: pause, resume, stop, change its parallelism, retry, skip
-    /// or start a ticket now, add a note for later workers, message a
-    /// worker, run QA again. Replies the run as it now is.
+    /// Steer a build: pause, resume, stop, change its parallelism, retry,
+    /// skip or start a ticket, run QA, close the spec, add a note for later
+    /// agents, message one. Replies the build as it now is.
     ProjectRunControl {
         run_id: String,
         control: crate::project_run::RunControl,
@@ -5526,6 +5522,10 @@ mod tests {
             ActionRequest::AgentSetStartedBy {
                 project_id: "p1".into(),
                 started_by: Some("p2".into()),
+            },
+            ActionRequest::AgentSetOrchestrator {
+                project_id: "p1".into(),
+                on: true,
             },
             ActionRequest::ReorderWorktree {
                 parent_id: "p1".into(),

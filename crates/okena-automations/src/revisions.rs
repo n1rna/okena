@@ -776,7 +776,7 @@ mod tests {
         assert!(run.revision_hold.is_empty(), "nothing before agreement");
         r.status = RevisionStatus::Agreed;
         apply(&mut run, std::slice::from_ref(&r));
-        let started = crate::project_run::plan(&mut run, &[]).start;
+        let started = crate::project_run::plan(&mut run, &[]).ready;
         assert_eq!(started, ["a-2"]);
 
         for t in &mut run.tickets {

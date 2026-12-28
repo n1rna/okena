@@ -16,6 +16,7 @@
 //! Schedules and triggers are not here: cmd-twr runs them and starts work
 //! through `task_start_work` and `agent_start_session` (ADR-0014).
 
+mod builder;
 mod fable;
 mod factory;
 mod fleet;
@@ -140,12 +141,7 @@ pub enum Request {
         args: serde_json::Value,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
-    /// Start a project run; replies with it, then runs its first minute.
-    ProjectRunStart {
-        spec: okena_core::project_run::ProjectRunSpec,
-        reply: oneshot::Sender<Result<serde_json::Value, String>>,
-    },
-    /// Steer a project run; replies with it, then runs a minute of it.
+    /// Steer a build; replies with it, then runs a minute of it.
     ProjectRunControl {
         run_id: String,
         control: okena_core::project_run::RunControl,
@@ -180,6 +176,8 @@ pub struct Engine {
     hook_runner: Option<HookRunner>,
     pub state: AutomationsState,
     state_path: Option<PathBuf>,
+    /// The build whose minute runs once a tool call is answered.
+    build_due: Option<String>,
 }
 
 impl Engine {
@@ -252,6 +250,7 @@ pub async fn run_supervisor(
         hook_runner,
         state,
         state_path,
+        build_due: None,
     };
     // Let the daemon restore its sessions before the first look at them.
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -428,19 +427,9 @@ impl Engine {
             } => {
                 let result = self.factory_tool(&config, &terminal_id, &tool, args).await;
                 let _ = reply.send(result);
-            }
-            Request::ProjectRunStart { spec, reply } => {
-                match self.project_run_start(&config, spec).await {
-                    Ok(id) => {
-                        let run = self.project_run(&id);
-                        let _ = reply.send(Ok(serde_json::to_value(run).unwrap_or_default()));
-                        // The first minute now, after the answer: starting
-                        // worktrees takes a while.
-                        self.project_run_tick(&config, &id).await;
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                    }
+                // After the answer: starting a worktree takes a while.
+                if let Some(id) = self.build_due.take() {
+                    self.project_run_tick(&config, &id).await;
                 }
             }
             Request::ProjectRunControl {

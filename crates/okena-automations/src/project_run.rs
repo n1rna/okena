@@ -1,10 +1,10 @@
-//! What a project run decides each minute: which tickets the provider has
-//! and what blocks them, where each agent got to, what to start next, when
-//! QA runs and when the run is over. Pure: the daemon's automations loop
-//! reads the provider and the sessions, calls these, and carries out the
-//! [`Plan`]. Types are `okena_core::project_run`.
+//! The rules of a build: which tickets the provider has and what blocks them,
+//! where each agent got to, what its builder may start and is told, and when
+//! it is over. Pure: the daemon's automations loop reads the provider and the
+//! sessions, calls these, and carries out the [`Plan`]. Types are
+//! `okena_core::project_run`.
 //!
-//! See `docs/reference/automations.md#project-runs`.
+//! See `docs/reference/automations.md#builds`.
 
 use okena_core::agent_loop::{AgentLoop, LoopGoal, LoopPhase};
 use okena_core::api::VerificationVerdict;
@@ -90,7 +90,7 @@ pub fn merge_tickets(run: &mut ProjectRun, tasks: &[Task], blockers: &[TaskBlock
                 t.finished_at = Some(now);
             }
             if t.role == TicketRole::Fix && !t.phase.is_finished() {
-                events.push(format!("Fix {} joined the run", task.display_key));
+                events.push(format!("Fix {} was filed", task.display_key));
             }
             run.tickets.push(t);
         }
@@ -336,8 +336,11 @@ fn sync_verify(run: &mut ProjectRun) {
 /// What the daemon should do this minute.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Tickets to start, by issue id, in order.
+    /// Tickets somebody asked for, to start now, by issue id, in order.
     pub start: Vec<String>,
+    /// Tickets the builder may start now, by issue id, in order: nothing
+    /// blocks them and there is room for another agent.
+    pub ready: Vec<String>,
     /// Start the QA agent on the Verify ticket.
     pub start_qa: bool,
     /// Tell the QA agent to test again (or start it again).
@@ -362,6 +365,19 @@ fn close_step(run: &mut ProjectRun) -> bool {
         return false;
     }
     match run.close.phase {
+        ClosePhase::Waiting if !run.close.asked => {
+            if !run.close.told {
+                run.close.told = true;
+                run.events.insert(
+                    0,
+                    RunEvent {
+                        at: run.updated_at,
+                        text: "QA passed: the spec can be closed (okena_build_close)".into(),
+                    },
+                );
+            }
+            false
+        }
         ClosePhase::Waiting => true,
         ClosePhase::Starting => {
             close_failed(
@@ -392,9 +408,11 @@ pub fn end_text(run: &ProjectRun, status: RunStatus) -> String {
     }
 }
 
-/// Decide what to start. `claimed` are the issue ids whose ticket carries the
+/// What to do this minute. Nothing starts unless the builder or a person
+/// asked for it; what could start is told to the builder once, in the log.
+/// `claimed` are the issue ids whose ticket carries the
 /// claim label (another machine, a session started by hand or from outside
-/// okena): the run leaves them alone. A ticket left for its claim comes back
+/// okena): they are left alone. A ticket left for its claim comes back
 /// once the claim is gone.
 pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
     let mut out = Plan::default();
@@ -442,8 +460,8 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
     queued.sort_by(|a, b| {
         (!a.start_now, key_number(&a.key), &a.key).cmp(&(!b.start_now, key_number(&b.key), &b.key))
     });
-    // A change that wants a wireframe nobody approved yet starts no build
-    // ticket on its own; a person's Start now still does.
+    // Nothing is ready while the change waits for its wireframe; a person's
+    // Start now still goes through.
     let gated = run.wireframe_gate.is_some();
     for t in queued {
         // Not even Start now: its text is about to change.
@@ -456,8 +474,21 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
             continue;
         } else if slots > 0 {
             slots -= 1;
-            out.start.push(t.issue_id.clone());
+            out.ready.push(t.issue_id.clone());
         }
+    }
+    let now = run.updated_at;
+    let mut news = Vec::new();
+    for t in run
+        .tickets
+        .iter_mut()
+        .filter(|t| !t.told && out.ready.contains(&t.issue_id))
+    {
+        t.told = true;
+        news.push(t.key.clone());
+    }
+    if !news.is_empty() {
+        run.log(now, format!("Can start: {}", news.join(", ")));
     }
 
     let builds: Vec<&RunTicket> = run
@@ -476,11 +507,22 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
     match run.qa.phase {
         // A round a revision made void: the same agent tests again.
         QaPhase::Waiting if run.qa.session.is_some() => out.rerun_qa = true,
-        QaPhase::Waiting => out.start_qa = true,
+        QaPhase::Waiting if run.qa.asked => out.start_qa = true,
+        QaPhase::Waiting => {
+            if !run.qa.told {
+                run.qa.told = true;
+                let key = run.verify().map(|v| v.key.clone()).unwrap_or_default();
+                run.log(
+                    now,
+                    format!("Every build ticket is done: QA can start ({key})"),
+                );
+            }
+        }
         QaPhase::Passed => {
-            // The run ends on the tick after the close-out was tried.
+            // It ends on the tick after the close-out was tried.
             out.close = close_step(run);
-            if !out.close {
+            let open = run.change().is_some() && run.close.phase == ClosePhase::Waiting;
+            if !open {
                 out.finished = Some(RunStatus::Done);
             }
         }
@@ -524,29 +566,29 @@ pub fn control(
     let find = |run: &ProjectRun, key: &str| {
         run.ticket(key)
             .map(|t| t.issue_id.clone())
-            .ok_or_else(|| format!("no ticket `{key}` in this run"))
+            .ok_or_else(|| format!("no ticket `{key}` in this build"))
     };
     match control {
         RunControl::Pause => {
             if run.status != RunStatus::Running {
-                return Err(format!("the run is {}", run.status.label()));
+                return Err(format!("the build is {}", run.status.label()));
             }
             run.status = RunStatus::Paused;
             run.log(now, "Paused");
         }
         RunControl::Resume => {
             if run.status == RunStatus::Running {
-                return Err("the run is already running".into());
+                return Err("the build is already going".into());
             }
             if run.status == RunStatus::Done {
-                return Err("the run is done".into());
+                return Err("the build is done".into());
             }
             run.status = RunStatus::Running;
             run.log(now, "Resumed");
         }
         RunControl::Stop => {
             if !run.status.is_active() {
-                return Err(format!("the run is {}", run.status.label()));
+                return Err(format!("the build is {}", run.status.label()));
             }
             run.status = RunStatus::Stopped;
             run.log(now, "Stopped: nothing new starts; agents at work carry on");
@@ -572,6 +614,7 @@ pub fn control(
                 return Err(format!("{} is {}, not failed", t.key, t.phase.label()));
             }
             t.phase = TicketPhase::Waiting;
+            t.start_now = true;
             t.reason.clear();
             t.session = None;
             t.pr_url = None;
@@ -587,7 +630,7 @@ pub fn control(
             let id = find(run, &ticket)?;
             let t = run.ticket_mut(&id).expect("found above");
             if t.role == TicketRole::Verify {
-                return Err("QA cannot be skipped; stop the run instead".into());
+                return Err("QA cannot be skipped; stop the build instead".into());
             }
             if t.phase == TicketPhase::Done {
                 return Err(format!("{} is done", t.key));
@@ -600,10 +643,13 @@ pub fn control(
         }
         RunControl::StartNow { ticket } => {
             let id = find(run, &ticket)?;
-            let t = run.ticket_mut(&id).expect("found above");
-            if t.role == TicketRole::Verify {
-                return Err("QA starts once every build is done".into());
+            if run
+                .ticket(&id)
+                .is_some_and(|t| t.role == TicketRole::Verify)
+            {
+                return self::ask_qa(run, now);
             }
+            let t = run.ticket_mut(&id).expect("found above");
             if !matches!(t.phase, TicketPhase::Waiting | TicketPhase::Queued) {
                 return Err(format!("{} is {}", t.key, t.phase.label()));
             }
@@ -650,6 +696,7 @@ pub fn control(
                 run.spec.max_qa_rounds = run.qa.rounds + 1;
             }
             run.qa.phase = QaPhase::Waiting;
+            run.qa.asked = true;
             run.qa.session = None;
             if matches!(run.status, RunStatus::Failed | RunStatus::Stopped) {
                 run.status = RunStatus::Running;
@@ -657,9 +704,117 @@ pub fn control(
             sync_verify(run);
             run.log(now, "QA will run again");
         }
+        RunControl::Close => {
+            if run.change().is_none() {
+                return Err("there is no spec to close".into());
+            }
+            if run.qa.phase != QaPhase::Passed {
+                return Err(format!(
+                    "the spec is closed once QA passed; QA is {}",
+                    run.qa.phase.label()
+                ));
+            }
+            if run.close.phase != ClosePhase::Waiting {
+                return Err(run
+                    .close_line()
+                    .unwrap_or_else(|| "it is being closed".into()));
+            }
+            run.close.asked = true;
+        }
     }
     run.updated_at = now;
     Ok(ControlEffect::None)
+}
+
+/// Ask for QA's first round.
+fn ask_qa(run: &mut ProjectRun, now: i64) -> Result<ControlEffect, String> {
+    let open: Vec<&str> = run
+        .tickets
+        .iter()
+        .filter(|t| t.role != TicketRole::Verify && !t.phase.unblocks())
+        .map(|t| t.key.as_str())
+        .collect();
+    if !open.is_empty() {
+        return Err(format!(
+            "QA starts once every build is done; still open: {}",
+            open.join(", ")
+        ));
+    }
+    if let Some(why) = &run.revision_hold.qa {
+        return Err(format!("QA waits: {why}"));
+    }
+    if run.qa.phase != QaPhase::Waiting {
+        return Err(format!("QA is {}", run.qa.phase.label()));
+    }
+    run.qa.asked = true;
+    run.updated_at = now;
+    Ok(ControlEffect::None)
+}
+
+/// The builder asks for the agent on a ticket. Unlike a person's Start now it
+/// is held to the blockers, the wireframe, revisions and the room there is; a
+/// refusal says what it waits for.
+pub fn builder_start(run: &mut ProjectRun, key: &str, now: i64) -> Result<(), String> {
+    match run.status {
+        RunStatus::Running => {}
+        RunStatus::Paused => {
+            return Err(
+                "the person paused the build: nothing new starts until they resume it".into(),
+            );
+        }
+        s => return Err(format!("the build is {}", s.label())),
+    }
+    let Some(t) = run.ticket(key).cloned() else {
+        return Err(format!(
+            "no ticket `{key}` in this build; okena_build_status lists them, a minute after \
+             they are filed in the project"
+        ));
+    };
+    if t.role == TicketRole::Verify {
+        let again = matches!(
+            run.qa.phase,
+            QaPhase::Abandoned | QaPhase::GaveUp | QaPhase::Failed
+        );
+        if again {
+            return Err(format!(
+                "QA is {}; the person decides whether it runs again",
+                run.qa.phase.label()
+            ));
+        }
+        return ask_qa(run, now).map(|_| ());
+    }
+    if run.revision_hold.holds(&t.key) {
+        return Err(format!("{} waits on a revision of the spec", t.key));
+    }
+    let retry = t.phase == TicketPhase::Failed;
+    if !retry && !matches!(t.phase, TicketPhase::Waiting | TicketPhase::Queued) {
+        return Err(format!("{} is {}", t.key, t.phase.label()));
+    }
+    let blockers = t.open_blockers(&run.tickets);
+    if !blockers.is_empty() {
+        return Err(format!("{} waits on {}", t.key, blockers.join(", ")));
+    }
+    if let Some(why) = &run.wireframe_gate {
+        return Err(format!("{} waits: {why}", t.key));
+    }
+    let asked = |t: &&RunTicket| t.phase.is_working() || t.start_now;
+    let busy = run.tickets.iter().filter(asked).count();
+    let room = run.spec.max_parallel.clamp(1, MAX_PARALLEL);
+    if t.start_now {
+        return Err(format!("{} is starting", t.key));
+    }
+    if busy >= room {
+        return Err(format!(
+            "{busy} agents are at work and the limit is {room}: start {} when one is done",
+            t.key
+        ));
+    }
+    let what = if retry {
+        RunControl::Retry { ticket: t.key }
+    } else {
+        RunControl::StartNow { ticket: t.key }
+    };
+    control(run, what, now).map(|_| ())
 }
 
 /// Drop all but the newest [`FINISHED_KEPT`] finished runs.
@@ -699,8 +854,7 @@ pub fn fix_description(run: &ProjectRun) -> String {
 }
 
 /// Why a run cannot start, or a ticket of it cannot: no agent to run.
-pub const NO_AGENT: &str =
-    "pick an agent for the run, or set a default agent in Settings › Harness";
+pub const NO_AGENT: &str = "set a default agent in Settings › Harness";
 
 /// The agent a run's sessions launch: the run's own, else this machine's
 /// default (`settings.harness.agent_command`). A run always runs an agent:
@@ -771,7 +925,12 @@ pub fn ticket_lines(run: &ProjectRun) -> String {
                 TicketRole::Fix => " (fix)",
                 TicketRole::Build => "",
             };
-            let mut line = format!("- {} {}{role}: {}", t.key, t.title, t.phase.label());
+            let phase = match t.phase {
+                TicketPhase::Queued if t.start_now => "starting",
+                TicketPhase::Queued => "can start",
+                p => p.label(),
+            };
+            let mut line = format!("- {} {}{role}: {phase}", t.key, t.title);
             let blockers = t.open_blockers(&run.tickets);
             if t.phase == TicketPhase::Waiting && !blockers.is_empty() {
                 line.push_str(&format!(" (blocked by {})", blockers.join(", ")));
@@ -878,7 +1037,8 @@ mod tests {
     fn a_run_waiting_on_a_wireframe_starts_nothing_but_start_now() {
         let mut r = run();
         r.wireframe_gate = Some("waiting on wireframe review".into());
-        assert!(plan(&mut r, &[]).start.is_empty());
+        assert!(plan(&mut r, &[]).ready.is_empty());
+        assert!(builder_start(&mut r, "ENG-1", 1).is_err());
         assert_eq!(
             phase(&r, "ENG-1"),
             TicketPhase::Queued,
@@ -887,7 +1047,7 @@ mod tests {
         r.ticket_mut("ENG-2").unwrap().start_now = true;
         assert_eq!(plan(&mut r, &[]).start, vec!["b"]);
         r.wireframe_gate = None;
-        assert!(plan(&mut r, &[]).start.contains(&"a".to_string()));
+        assert!(plan(&mut r, &[]).ready.contains(&"a".to_string()));
     }
 
     #[test]
@@ -907,14 +1067,14 @@ mod tests {
         let mut r = run();
         assert_eq!(r.verify().unwrap().key, "ENG-4");
         let p = plan(&mut r, &[]);
-        assert_eq!(p.start, vec!["a", "b"]);
+        assert_eq!(p.ready, vec!["a", "b"]);
         assert_eq!(phase(&r, "ENG-3"), TicketPhase::Waiting);
         assert!(!p.start_qa);
 
         started(&mut r, "ENG-1", "s1");
         started(&mut r, "ENG-2", "s2");
         // Both slots taken: nothing more.
-        assert!(plan(&mut r, &[]).start.is_empty());
+        assert!(plan(&mut r, &[]).ready.is_empty());
 
         // One merges: ENG-3 still waits on ENG-2.
         follow(
@@ -924,7 +1084,7 @@ mod tests {
             5,
         );
         assert_eq!(phase(&r, "ENG-1"), TicketPhase::Done);
-        assert!(plan(&mut r, &[]).start.is_empty());
+        assert!(plan(&mut r, &[]).ready.is_empty());
         assert_eq!(phase(&r, "ENG-3"), TicketPhase::Waiting);
 
         follow(
@@ -933,7 +1093,39 @@ mod tests {
             LoopGoal::Merged,
             6,
         );
-        assert_eq!(plan(&mut r, &[]).start, vec!["c"]);
+        assert_eq!(plan(&mut r, &[]).ready, vec!["c"]);
+    }
+
+    #[test]
+    fn nothing_starts_until_the_builder_asks_and_it_is_held_to_what_waits() {
+        let mut r = run();
+        let p = plan(&mut r, &[]);
+        assert!(p.start.is_empty());
+        assert_eq!(r.events[0].text, "Can start: ENG-1, ENG-2");
+        let said = r.events.len();
+        plan(&mut r, &[]);
+        assert_eq!(r.events.len(), said, "said once");
+
+        let refused = |r: &mut ProjectRun, key: &str| builder_start(r, key, 1).unwrap_err();
+        assert_eq!(refused(&mut r, "ENG-3"), "ENG-3 waits on ENG-1, ENG-2");
+        assert!(refused(&mut r, "ENG-4").contains("still open: ENG-1"));
+        assert!(refused(&mut r, "ENG-9").contains("no ticket"));
+
+        r.spec.max_parallel = 1;
+        builder_start(&mut r, "eng-1", 1).unwrap();
+        assert_eq!(refused(&mut r, "ENG-1"), "ENG-1 is starting");
+        assert!(refused(&mut r, "ENG-2").contains("the limit is 1"));
+        assert_eq!(plan(&mut r, &[]).start, vec!["a"]);
+
+        // A failed one may be tried again.
+        let t = r.ticket_mut("ENG-1").unwrap();
+        t.phase = TicketPhase::Failed;
+        t.start_now = false;
+        builder_start(&mut r, "ENG-1", 2).unwrap();
+        assert_eq!(plan(&mut r, &[]).start, vec!["a"]);
+
+        control(&mut r, RunControl::Pause, 3).unwrap();
+        assert!(refused(&mut r, "ENG-2").contains("paused"));
     }
 
     #[test]
@@ -942,10 +1134,10 @@ mod tests {
         let tasks = vec![task("a", "ENG-1", "One", TaskState::Todo)];
         let mut outside = blocks("x", "OPS-9", "a");
         merge_tickets(&mut r, &tasks, std::slice::from_ref(&outside), 0);
-        assert!(plan(&mut r, &[]).start.is_empty());
+        assert!(plan(&mut r, &[]).ready.is_empty());
         outside.blocker_state = TaskState::Done;
         merge_tickets(&mut r, &tasks, &[outside], 1);
-        assert_eq!(plan(&mut r, &[]).start, vec!["a"]);
+        assert_eq!(plan(&mut r, &[]).ready, vec!["a"]);
     }
 
     #[test]
@@ -953,13 +1145,13 @@ mod tests {
         let mut r = run();
         let claimed = vec!["a".to_string()];
         let p = plan(&mut r, &claimed);
-        assert_eq!(p.start, vec!["b"]);
+        assert_eq!(p.ready, vec!["b"]);
         assert_eq!(phase(&r, "ENG-1"), TicketPhase::External);
         assert_eq!(r.ticket_mut("ENG-1").unwrap().reason, CLAIMED_ELSEWHERE);
         // Still claimed: still left alone.
-        assert!(!plan(&mut r, &claimed).start.contains(&"a".to_string()));
+        assert!(!plan(&mut r, &claimed).ready.contains(&"a".to_string()));
         // The claim was released without the work done: the run takes it.
-        assert!(plan(&mut r, &[]).start.contains(&"a".to_string()));
+        assert!(plan(&mut r, &[]).ready.contains(&"a".to_string()));
     }
 
     #[test]
@@ -1006,6 +1198,10 @@ mod tests {
             );
         }
         let p = plan(&mut r, &[]);
+        assert!(!p.start_qa, "nobody asked yet");
+        assert!(r.events[0].text.contains("QA can start (ENG-4)"));
+        builder_start(&mut r, "ENG-4", 2).unwrap();
+        let p = plan(&mut r, &[]);
         assert!(p.start_qa);
         // The daemon started it.
         r.qa.phase = QaPhase::Testing;
@@ -1049,7 +1245,7 @@ mod tests {
         merge_tickets(&mut r, &tasks, &[], 5);
         assert_eq!(r.ticket("ENG-5").unwrap().role, TicketRole::Fix);
         let p = plan(&mut r, &[]);
-        assert_eq!(p.start, vec!["f"]);
+        assert_eq!(p.ready, vec!["f"]);
         assert!(!p.rerun_qa);
         started(&mut r, "ENG-5", "s5");
         follow(
@@ -1106,6 +1302,7 @@ mod tests {
             3,
         )
         .unwrap();
+        builder_start(&mut r, "ENG-4", 3).unwrap();
         assert!(plan(&mut r, &[]).start_qa);
         r.qa.phase = QaPhase::Testing;
         r.qa.rounds = 1;
@@ -1396,6 +1593,10 @@ mod tests {
     fn a_passed_run_closes_its_change_once_and_then_ends() {
         let mut r = passed(Some("add-search"));
         let p = plan(&mut r, &[]);
+        assert!(!p.close && p.finished.is_none(), "the builder asks for it");
+        assert!(r.events[0].text.contains("can be closed"));
+        control(&mut r, RunControl::Close, 1).unwrap();
+        let p = plan(&mut r, &[]);
         assert!(p.close);
         assert_eq!(p.finished, None, "not over until the close-out was tried");
         r.close.phase = ClosePhase::Started;
@@ -1427,6 +1628,7 @@ mod tests {
         );
         merge_tickets(&mut r, &[done], &[], 9);
         assert_eq!(r.qa.phase, QaPhase::Passed);
+        control(&mut r, RunControl::Close, 10).unwrap();
         assert!(plan(&mut r, &[]).close);
     }
 
@@ -1455,6 +1657,7 @@ mod tests {
     fn a_paused_or_stopped_run_does_not_close_its_change() {
         for status in [RunStatus::Paused, RunStatus::Stopped] {
             let mut r = passed(Some("add-search"));
+            r.close.asked = true;
             r.status = status;
             assert!(!plan(&mut r, &[]).close);
         }
@@ -1467,7 +1670,7 @@ mod tests {
         assert_eq!(adopt(&mut r, on, 1), ["mine"]);
         assert!(adopt(&mut r, on, 1).is_empty(), "once");
         let claimed = ["a".to_string()];
-        assert!(!plan(&mut r, &claimed).start.contains(&"a".to_string()));
+        assert!(!plan(&mut r, &claimed).ready.contains(&"a".to_string()));
         assert_eq!(phase(&r, "ENG-1"), TicketPhase::Building);
         let closed = SessionView {
             closed: true,
