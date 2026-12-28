@@ -586,7 +586,7 @@ impl TerminalContent {
         self.autoscroll_task = Some(cx.spawn_in(window, async move |this, cx| {
             let interval = Duration::from_millis(33);
             loop {
-                smol::Timer::after(interval).await;
+                cx.background_executor().timer(interval).await;
                 match this.update_in(cx, |this, window, cx| this.autoscroll_tick(window, cx)) {
                     Ok(true) => {}
                     _ => break,

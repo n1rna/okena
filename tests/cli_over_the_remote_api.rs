@@ -326,13 +326,14 @@ fn a_null_puts_a_setting_back_to_its_default() {
 /// bin target as a test harness, never as a plain binary. CI runs
 /// `cargo build -p okena-tui` for it; locally, so must you.
 fn tui_binary() -> Option<PathBuf> {
-    let mut dir = std::env::current_exe().ok()?;
-    dir.pop();
-    if dir.ends_with("deps") {
-        dir.pop();
-    }
-    let binary = dir.join("okena-tui");
-    binary.exists().then_some(binary)
+    // Next to `deps/` or, on a newer cargo, some levels above this test's own
+    // `build/<package>/<hash>/out/`. A file: `build/okena-tui` is a directory.
+    std::env::current_exe()
+        .ok()?
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("okena-tui"))
+        .find(|path| path.is_file())
 }
 
 /// `TerminalGuard` owns every host terminal mode the TUI changes, and it is

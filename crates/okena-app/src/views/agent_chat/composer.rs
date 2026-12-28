@@ -888,7 +888,14 @@ mod tests {
         vcx.simulate_input("a");
         vcx.simulate_keystrokes("shift-enter");
         vcx.simulate_input("b");
-        let above = if cfg!(target_os = "macos") { "cmd-alt-up" } else { "ctrl-alt-up" };
+        // The textarea's own keys: Linux desktops reserve ctrl-alt-arrows.
+        let above = if cfg!(target_os = "macos") {
+            "cmd-alt-up"
+        } else if cfg!(target_os = "windows") {
+            "ctrl-alt-up"
+        } else {
+            "shift-alt-up"
+        };
         vcx.simulate_keystrokes(above);
         vcx.simulate_input("!");
         assert_eq!(text(&composer, vcx), "a!\nb!");

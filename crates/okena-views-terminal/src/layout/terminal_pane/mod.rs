@@ -222,7 +222,7 @@ impl<D: ActionDispatch + Send + Sync> TerminalPane<D> {
         cx.spawn(async move |this: WeakEntity<TerminalPane<D>>, cx| {
             let interval = Duration::from_millis(500);
             loop {
-                smol::Timer::after(interval).await;
+                cx.background_executor().timer(interval).await;
 
                 let result = this.update(cx, |pane, cx| {
                     // App-set DECSCUSR blinking wins over the user setting.
@@ -269,7 +269,7 @@ impl<D: ActionDispatch + Send + Sync> TerminalPane<D> {
             let interval = Duration::from_secs(2);
             let mut was_waiting = false;
             loop {
-                smol::Timer::after(interval).await;
+                cx.background_executor().timer(interval).await;
 
                 let check_info = this.update(cx, |pane, cx| {
                     let idle_timeout = crate::terminal_view_settings(cx).idle_timeout_secs;
