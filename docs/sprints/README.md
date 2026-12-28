@@ -24,3 +24,4 @@ Lifecycle (full detail in [`../CLAUDE.md`](../CLAUDE.md)):
 - [Knowledge stores in the harness](sprint-2026-09-10-knowledge-stores.md) — git-backed knowledge stores: format, clone/sync, harness view, settings, agent authoring.
 - [Native terminal view (iOS + Android)](sprint-2026-10-17-native-terminal-view.md) — replace the JS/Skia renderer with Swift/Kotlin views over a Rust C ABI
 - [Devbox onboarding](sprint-2026-12-07-devbox-onboarding.md) — open okena from cmd-twr already paired, join a devbox by name, a Setup checklist in the web client, per-repo worktree setup, import from cmd-twr
+- [Software factory](sprint-2026-12-25-software-factory.md) — lines, specs by stage, a spec owner and a builder per spec, and spec changes that reach every agent

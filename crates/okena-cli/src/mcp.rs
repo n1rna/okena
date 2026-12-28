@@ -34,6 +34,58 @@ away when you were given a goal, after the first message when you were \
 started without one. Use 3 to 6 words about the work, not the repository. \
 Rename it when the work changes course.";
 
+/// How long starting may wait to hear who is on the same work.
+const TEAM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Who is on this session's work, when okena says so in time. The agent waits
+/// for this server to start, so a busy daemon is not waited for.
+fn team_now() -> Option<Value> {
+    session_terminal(std::env::var("OKENA_TERMINAL_ID").ok()).ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(factory_tool("okena_teammates", &json!({})));
+    });
+    rx.recv_timeout(TEAM_WAIT).ok()?.ok()
+}
+
+/// What every agent is told of okena, and who it works with.
+fn instructions(team: Option<Value>) -> String {
+    let mut out = format!(
+        "{INSTRUCTIONS}\n\nOther agents may be on the same spec, project or ticket. \
+         okena_teammates says who and what they shared; share what they need with \
+         okena_share_note."
+    );
+    let Some(team) = team else { return out };
+    let names: Vec<String> = team["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let name = a["name"].as_str()?;
+            let tickets: Vec<&str> = a["tickets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let about: Vec<&str> = a["role"].as_str().into_iter().chain(tickets).collect();
+            Some(match about.is_empty() {
+                true => format!("- {name}"),
+                false => format!("- {name} ({})", about.join(", ")),
+            })
+        })
+        .take(12)
+        .collect();
+    if !names.is_empty() {
+        out.push_str(&format!(
+            "\n\nOn {} with you now:\n{}\nCall okena_teammates before you start.",
+            team["work"].as_str().unwrap_or("the same work"),
+            names.join("\n")
+        ));
+    }
+    out
+}
+
 /// The longest title `okena_set_title` keeps, in characters: past this a
 /// sidebar row truncates it anyway.
 const TITLE_MAX: usize = 60;
@@ -98,7 +150,7 @@ fn dispatch(method: &str, params: &Value) -> Result<Value, Value> {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "okena", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(team_now()),
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": listed_tools(
@@ -1311,11 +1363,111 @@ fn session_tool_definitions() -> Value {
             }
         },
         {
+            "name": "okena_propose_revision",
+            "description":
+                "Propose a change of your spec to the person, with what it asks of each part \
+                 it affects. Nothing reaches a worker before they agree; then okena delivers \
+                 it. Edit the spec's files first. Spec owner only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": { "type": "string", "description": "What changes, in one sentence." },
+                    "commit": { "type": "string", "description": "The commit the spec change is in." },
+                    "diff": {
+                        "type": "array",
+                        "description": "The requirement lines that changed, in plain words.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "added": { "type": "boolean" },
+                                "text": { "type": "string" }
+                            },
+                            "required": ["added", "text"]
+                        }
+                    },
+                    "parts": {
+                        "type": "array",
+                        "description": "Only the tickets it affects.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "ticket": { "type": "string" },
+                                "effect": {
+                                    "type": "string",
+                                    "enum": ["steer", "rebrief", "follow_up", "drop"],
+                                    "description": "steer: a worker is on it. rebrief: not started. \
+                                         follow_up: already merged. drop: no longer needed."
+                                },
+                                "instruction": {
+                                    "type": "string",
+                                    "description": "What to do differently, complete on its own."
+                                }
+                            },
+                            "required": ["ticket", "effect", "instruction"]
+                        }
+                    }
+                },
+                "required": ["summary", "diff", "parts"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_ack_revision",
+            "description":
+                "Answer a spec revision okena told you about: confirm that your work follows it, \
+                 or say why it cannot. Confirm only after the change is pushed: your pull request \
+                 is held until you confirm and okena sees a new commit on it, or until you say \
+                 with `no_change` that none is needed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "revision": { "type": "string", "description": "The id you were given." },
+                    "objection": { "type": "string", "description": "Why you cannot. Left out: you confirm." },
+                    "no_change": {
+                        "type": "boolean",
+                        "description": "Your work follows it already: no code change is needed."
+                    }
+                },
+                "required": ["revision"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "okena_teammates",
+            "description":
+                "Who else is on your work right now (the same spec, project or ticket): each \
+                 agent's name, role, tickets and what it is doing, and the notes they shared. \
+                 Look before you start, and before you settle something others depend on.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "okena_share_note",
+            "description":
+                "Tell the agents on your work something they need: a decision, an interface or \
+                 name they build on, a trap you found, which part you take. It is kept for \
+                 everyone on the work, who read it with okena_teammates. With `to` it is also \
+                 sent to that agent now, which interrupts it: only when it cannot wait.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Short and complete on its own." },
+                    "to": {
+                        "type": "string",
+                        "description": "A teammate's id or name, or `all`. Left out: nobody is interrupted."
+                    }
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "okena_fleet_snapshot",
             "description":
                 "The fleet to sort: every agent session the person's desktop sees in the \
                  active space, on every machine (`snapshot`), the map you published last \
-                 (`map`) and why you are asked (`reason`). Fleet curator only.",
+                 (`map`), why you are asked (`reason`), the person's `lines` (id, title, \
+                 summary, rules), which are the map's areas once there are any, and what \
+                 they `rejected` (work, line). Fleet curator only.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
@@ -1324,14 +1476,18 @@ fn session_tool_definitions() -> Value {
                 "Publish the whole fleet map: `areas` (id, title, summary?), `topics` (id, \
                  area, title, summary, state: needs_you | in_progress | blocked | waiting | \
                  to_finish | done, next?, sessions: snapshot ids, links) and `headline`. \
-                 Replaces the last map; a mistake is refused with what to fix. Fleet \
-                 curator only.",
+                 With `lines` in the snapshot, a topic's area is a line's id, \
+                 `unsorted`, or the id of a line you suggest in `new_lines` (id, title, \
+                 summary, rules: projects, changes, tickets, labels, words, repos); okena fills in the areas itself and says which topics a \
+                 pin, a rule or a no `moved`. Replaces the last map; a mistake is \
+                 refused with what to fix. Fleet curator only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "headline": { "type": "string" },
                     "areas": { "type": "array", "items": { "type": "object" } },
-                    "topics": { "type": "array", "items": { "type": "object" } }
+                    "topics": { "type": "array", "items": { "type": "object" } },
+                    "new_lines": { "type": "array", "items": { "type": "object" } }
                 },
                 "required": ["areas", "topics"]
             }
@@ -1344,8 +1500,7 @@ const SESSION_ARG: &str =
     "The session's id (from okena_list_sessions), its name, its task key or its branch.";
 
 /// Optional machine disambiguator for cross-machine session tools.
-const MACHINE_ARG: &str =
-    "Machine name, to target a specific machine when the same name or branch exists on more than one.";
+const MACHINE_ARG: &str = "Machine name, to target a specific machine when the same name or branch exists on more than one.";
 
 /// Wrap a payload in MCP's tool-result envelope.
 ///
@@ -1425,6 +1580,10 @@ fn call_tool(params: &Value) -> Result<Value, Value> {
         | "okena_start_session"
         | "okena_loop_session" => orchestrator_tool(name, &args),
         "okena_fleet_snapshot" | "okena_fleet_publish" => fleet_tool(name, &args),
+        "okena_propose_revision"
+        | "okena_ack_revision"
+        | "okena_teammates"
+        | "okena_share_note" => factory_tool(name, &args),
         other => {
             return Err(rpc_error(
                 METHOD_NOT_FOUND,
@@ -1460,6 +1619,16 @@ fn orchestrator_tool(name: &str, args: &Value) -> Result<Value, String> {
 }
 
 /// A fleet curator tool: the daemon checks the caller is the curator.
+fn factory_tool(name: &str, args: &Value) -> Result<Value, String> {
+    let terminal_id = session_terminal(std::env::var("OKENA_TERMINAL_ID").ok())?;
+    action(&json!({
+        "action": "factory_tool",
+        "terminal_id": terminal_id,
+        "tool": name,
+        "args": args,
+    }))
+}
+
 fn fleet_tool(name: &str, args: &Value) -> Result<Value, String> {
     let terminal_id = session_terminal(std::env::var("OKENA_TERMINAL_ID").ok())?;
     action(&json!({
@@ -1641,7 +1810,14 @@ fn report_spec(args: &Value) -> Result<Value, String> {
 /// The `okena_report_spec` arguments as a `SpecLink`, checked.
 fn spec_args(args: &Value) -> Result<Value, String> {
     let mut spec = serde_json::Map::new();
-    for key in ["change", "root", "title", "ticket", "linear_project", "verify_ticket"] {
+    for key in [
+        "change",
+        "root",
+        "title",
+        "ticket",
+        "linear_project",
+        "verify_ticket",
+    ] {
         if let Some(v) = args.get(key) {
             let v = v.as_str().ok_or(format!("`{key}` must be a string"))?;
             spec.insert(key.into(), json!(v.trim()));
@@ -2144,7 +2320,11 @@ mod repo_ids_tests {
                 .contains("not linked")
         );
         let bare = project(json!({ "id": "s1", "task_ref": task("u1") }));
-        assert!(repo_ids_of(&bare, &[]).unwrap_err().contains("no worktrees"));
+        assert!(
+            repo_ids_of(&bare, &[])
+                .unwrap_err()
+                .contains("no worktrees")
+        );
     }
 
     // ---- where `okena_start_work` starts (QBL-439) ----
@@ -2770,7 +2950,9 @@ fn test_env_body(action: &str, args: &Value, project_id: &str) -> Result<Value, 
                 return Err("`target` is machine or preview".to_string());
             }
             body["target"] = json!(target);
-            if action == "test_env_stop" && args.get("remove").and_then(|v| v.as_bool()) == Some(true) {
+            if action == "test_env_stop"
+                && args.get("remove").and_then(|v| v.as_bool()) == Some(true)
+            {
                 body["remove"] = json!(true);
             }
             if action == "test_env_start"
@@ -2813,7 +2995,11 @@ fn test_env_body(action: &str, args: &Value, project_id: &str) -> Result<Value, 
             }
         }
         "test_env_status" => {
-            body["refresh"] = json!(args.get("refresh").and_then(Value::as_bool).unwrap_or(false));
+            body["refresh"] = json!(
+                args.get("refresh")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            );
         }
         other => return Err(format!("unknown test-env action {other}")),
     }
@@ -2929,7 +3115,10 @@ mod test_env_tests {
         );
         // It decodes as the daemon's action.
         let action: okena_core::api::ActionRequest = serde_json::from_value(body).unwrap();
-        assert!(matches!(action, okena_core::api::ActionRequest::TestEnvStart { .. }));
+        assert!(matches!(
+            action,
+            okena_core::api::ActionRequest::TestEnvStart { .. }
+        ));
     }
 
     #[test]
@@ -2938,10 +3127,20 @@ mod test_env_tests {
         assert!(test_env_body("test_env_report", &json!({}), "s1").is_err());
         let report = test_env_body("test_env_report", &json!({"url": "http://x:1"}), "s1").unwrap();
         let action: okena_core::api::ActionRequest = serde_json::from_value(report).unwrap();
-        assert!(matches!(action, okena_core::api::ActionRequest::TestEnvReport { .. }));
+        assert!(matches!(
+            action,
+            okena_core::api::ActionRequest::TestEnvReport { .. }
+        ));
         let status = test_env_body("test_env_status", &json!({}), "s1").unwrap();
         assert_eq!(status["refresh"], json!(false));
-        assert!(test_env_body("test_env_report", &json!({"url": "http://x:1", "tags": "dev"}), "s1").is_err());
+        assert!(
+            test_env_body(
+                "test_env_report",
+                &json!({"url": "http://x:1", "tags": "dev"}),
+                "s1"
+            )
+            .is_err()
+        );
         assert!(test_env_body("test_env_propose", &json!({}), "s1").is_err());
     }
 
@@ -2954,7 +3153,12 @@ mod test_env_tests {
         )
         .unwrap();
         let action: okena_core::api::ActionRequest = serde_json::from_value(body).unwrap();
-        let okena_core::api::ActionRequest::TestEnvReport { role, tags, description, .. } = action
+        let okena_core::api::ActionRequest::TestEnvReport {
+            role,
+            tags,
+            description,
+            ..
+        } = action
         else {
             panic!("a report");
         };
@@ -2981,7 +3185,11 @@ mod test_env_tests {
         let action: okena_core::api::ActionRequest = serde_json::from_value(body).unwrap();
         assert!(matches!(
             action,
-            okena_core::api::ActionRequest::TestEnvPropose { config: None, done: true, .. }
+            okena_core::api::ActionRequest::TestEnvPropose {
+                config: None,
+                done: true,
+                ..
+            }
         ));
     }
 
@@ -3052,7 +3260,8 @@ fn extension_tools() -> Result<Value, String> {
 
 /// The daemon action behind `okena_extension_query`.
 fn extension_query_body(args: &Value, terminal_id: &str) -> Result<Value, String> {
-    let query = str_arg(args, "query").ok_or("`query` is required — a query id from okena_extension_tools")?;
+    let query = str_arg(args, "query")
+        .ok_or("`query` is required — a query id from okena_extension_tools")?;
     Ok(json!({
         "action": "extension_agent_call",
         "terminal_id": terminal_id,
@@ -3066,18 +3275,28 @@ fn extension_query_body(args: &Value, terminal_id: &str) -> Result<Value, String
 
 /// The daemon action behind `okena_extension_action`.
 fn extension_action_body(args: &Value, terminal_id: &str) -> Result<Value, String> {
-    let action_id = str_arg(args, "action").ok_or("`action` is required — an action id from okena_extension_tools")?;
+    let action_id = str_arg(args, "action")
+        .ok_or("`action` is required — an action id from okena_extension_tools")?;
     let items: Vec<String> = args
         .get("items")
         .and_then(|i| i.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let inputs: Vec<(String, String)> = args
         .get("inputs")
         .and_then(|i| i.as_object())
         .map(|o| {
             o.iter()
-                .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string)))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.as_str().map_or_else(|| v.to_string(), str::to_string),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -3101,9 +3320,8 @@ fn extension_action(args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        extension_action_body, extension_query_body,
-        INVALID_PARAMS, METHOD_NOT_FOUND, PROTOCOL_VERSION, dispatch, layout_has_terminal,
-        tool_definitions, tool_error, tool_result,
+        INVALID_PARAMS, METHOD_NOT_FOUND, PROTOCOL_VERSION, dispatch, extension_action_body,
+        extension_query_body, layout_has_terminal, tool_definitions, tool_error, tool_result,
     };
     use okena_core::api::ApiLayoutNode;
     use okena_core::shell::ShellType;
@@ -3180,7 +3398,10 @@ mod tests {
             "azure_devops"
         );
         // A daemon from before the setting only ever had Linear.
-        assert_eq!(connection_from_settings(&json!({ "harness": {} }), None), "linear");
+        assert_eq!(
+            connection_from_settings(&json!({ "harness": {} }), None),
+            "linear"
+        );
         assert_eq!(connection_from_settings(&json!({}), None), "linear");
     }
 
@@ -3205,7 +3426,10 @@ mod tests {
             connection_from_settings(&settings, Some("client-a")),
             "linear-2"
         );
-        assert_eq!(connection_from_settings(&settings, Some("default")), "linear");
+        assert_eq!(
+            connection_from_settings(&settings, Some("default")),
+            "linear"
+        );
         // No session: the space showing is what a person at the keyboard means.
         assert_eq!(connection_from_settings(&settings, None), "linear");
     }
@@ -3453,6 +3677,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "okena_ack_revision",
                 "okena_answer_question",
                 "okena_close_sessions",
                 "okena_comment_task",
@@ -3474,6 +3699,7 @@ mod tests {
                 "okena_message_session",
                 "okena_move_to_space",
                 "okena_notify",
+                "okena_propose_revision",
                 "okena_publish_artifact",
                 "okena_read_session",
                 "okena_register_asset",
@@ -3482,10 +3708,12 @@ mod tests {
                 "okena_set_task_state",
                 "okena_set_title",
                 "okena_settle_session",
+                "okena_share_note",
                 "okena_start_agent",
                 "okena_start_session",
                 "okena_start_work",
                 "okena_stop_session",
+                "okena_teammates",
                 "okena_test_env_propose",
                 "okena_test_env_report",
                 "okena_test_env_start",
@@ -3514,9 +3742,13 @@ mod tests {
 
     #[test]
     fn spec_args_send_only_what_was_said() {
-        let spec = super::spec_args(&json!({ "change": " add-x ", "phase": "Archived", "group": 2 }))
-            .expect("valid");
-        assert_eq!(spec, json!({ "change": "add-x", "phase": "done", "group": 2 }));
+        let spec =
+            super::spec_args(&json!({ "change": " add-x ", "phase": "Archived", "group": 2 }))
+                .expect("valid");
+        assert_eq!(
+            spec,
+            json!({ "change": "add-x", "phase": "done", "group": 2 })
+        );
         // What the daemon receives is a SpecLink.
         let link: okena_core::spec_work::SpecLink = serde_json::from_value(spec).expect("link");
         assert_eq!(link.group, Some(2));
@@ -3540,7 +3772,23 @@ mod tests {
     #[test]
     fn initialize_tells_agents_to_name_their_session() {
         let r = dispatch("initialize", &json!({})).expect("initialize must succeed");
-        assert!(r["instructions"].as_str().is_some_and(|i| i.contains("okena_set_title")));
+        assert!(
+            r["instructions"]
+                .as_str()
+                .is_some_and(|i| i.contains("okena_set_title"))
+        );
+    }
+
+    #[test]
+    fn an_agent_is_told_at_the_start_who_it_works_with() {
+        let team = json!({ "work": "the spec `add-lab`", "agents": [
+            { "name": "Build the lab", "role": "builder", "tickets": [] },
+            { "name": "Screens", "role": null, "tickets": ["NAN-1"] },
+        ]});
+        let told = super::instructions(Some(team));
+        assert!(told.contains("On the spec `add-lab` with you now"));
+        assert!(told.contains("- Build the lab (builder)\n- Screens (NAN-1)"));
+        assert!(!super::instructions(None).contains("with you now"));
     }
 
     #[test]
@@ -3650,8 +3898,11 @@ mod tests {
 
     #[test]
     fn extension_calls_parse_as_the_daemon_action() {
-        let query = extension_query_body(&json!({ "query": "get_job", "args": { "id": "job-7" } }), "t1")
-            .expect("query");
+        let query = extension_query_body(
+            &json!({ "query": "get_job", "args": { "id": "job-7" } }),
+            "t1",
+        )
+        .expect("query");
         let action: okena_core::api::ActionRequest = serde_json::from_value(query).expect("parses");
         assert!(matches!(
             action,
@@ -3666,7 +3917,12 @@ mod tests {
         .expect("action");
         let action: okena_core::api::ActionRequest = serde_json::from_value(body).expect("parses");
         let okena_core::api::ActionRequest::ExtensionAgentCall {
-            call: okena_core::extension::ExtAgentCall::Action { action_id, items, inputs },
+            call:
+                okena_core::extension::ExtAgentCall::Action {
+                    action_id,
+                    items,
+                    inputs,
+                },
             ..
         } = action
         else {

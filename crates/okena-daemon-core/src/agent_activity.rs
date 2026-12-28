@@ -96,6 +96,14 @@ impl AgentActivityTracker {
         self.published.lock().clone()
     }
 
+    /// Put `terminal_id` at `activity`, for tests with no terminal to read.
+    #[cfg(test)]
+    pub fn publish(&self, terminal_id: &str, activity: AgentActivity) {
+        self.published
+            .lock()
+            .insert(terminal_id.to_string(), activity);
+    }
+
     /// Terminal id → activity as clients show it: settled agents waiting.
     pub fn shown_activities(&self) -> HashMap<String, AgentActivity> {
         self.shown.lock().clone()
@@ -526,7 +534,10 @@ fn probe_pane_foregrounds(
         .iter()
         .filter_map(|t| {
             let pid = backend.get_foreground_shell_pid(t)?;
-            Some((t.clone(), okena_terminal::terminal::foreground_command(pid)?))
+            Some((
+                t.clone(),
+                okena_terminal::terminal::foreground_command(pid)?,
+            ))
         })
         .collect()
 }
@@ -964,7 +975,11 @@ mod tests {
             f.tracker.activities().get("t2").copied(),
             Some(AgentActivity::NeedsInput)
         );
-        assert_ne!(f.refresh(), Some(AgentActivity::NeedsInput), "not the session's");
+        assert_ne!(
+            f.refresh(),
+            Some(AgentActivity::NeedsInput),
+            "not the session's"
+        );
 
         tick();
         split.send_input("yes\r");
@@ -983,9 +998,10 @@ mod tests {
     fn a_closed_panes_report_is_dropped() {
         let mut project = session("claude");
         let mut agent = AgentSessionState::default();
-        agent
-            .panes
-            .insert("gone".into(), okena_core::harness::PaneAgentReport::default());
+        agent.panes.insert(
+            "gone".into(),
+            okena_core::harness::PaneAgentReport::default(),
+        );
         project.agent = Some(agent);
         let f = Fixture::new(project);
         f.refresh();

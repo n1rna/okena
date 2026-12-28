@@ -92,8 +92,10 @@ pub enum AgentProjectSort {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentListView {
-    /// Grouped under each agent's project. Default.
+    /// Grouped under each agent's project. Default. Also what a window saved
+    /// in the "by line" view, which is gone, loads as.
     #[default]
+    #[serde(alias = "by_line")]
     ByProject,
     /// One flat list: what needs you in a strip on top, then the working,
     /// then the most recently active.
@@ -618,7 +620,10 @@ mod tests {
             assert_eq!(back.harness_section, Some(HarnessSection::Library), "{old}");
             // And it is saved back under the name it has now.
             let json = serde_json::to_string(&back).expect("encode");
-            assert!(json.contains(r#""harness_section":"library""#), "got {json}");
+            assert!(
+                json.contains(r#""harness_section":"library""#),
+                "got {json}"
+            );
         }
         // A section a newer okena wrote must not cost the whole layout file.
         let back: WindowState =
@@ -801,6 +806,12 @@ mod tests {
         };
         let json = serde_json::to_value(&active).unwrap();
         assert_eq!(json["agent_list_view"], "active");
+    }
+
+    #[test]
+    fn a_window_saved_in_the_by_line_view_loads_by_project() {
+        let s: WindowState = serde_json::from_str(r#"{"agent_list_view":"by_line"}"#).unwrap();
+        assert_eq!(s.agent_list_view, AgentListView::ByProject);
     }
 
     #[test]

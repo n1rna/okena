@@ -24,6 +24,15 @@ pub const TITLE_MAX: usize = 80;
 /// Longest summary or next step, in characters.
 pub const TEXT_MAX: usize = 400;
 
+/// The area for work on none of the person's lines, once there are lines
+/// (`crate::lines`).
+pub const UNSORTED: &str = "unsorted";
+
+/// Whether an area id means [`UNSORTED`], however it is written.
+pub fn is_unsorted(id: &str) -> bool {
+    id.trim_start_matches('_').eq_ignore_ascii_case(UNSORTED)
+}
+
 /// Where a piece of work stands, as the curator judges it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -156,6 +165,11 @@ pub struct FleetMap {
     /// One line on the whole fleet, for the top of the view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headline: Option<String>,
+    /// Lines the curator thinks are missing. A topic it puts on one names
+    /// its id as the `area`; the daemon turns them into suggestions
+    /// ([`crate::lines::LineIdea`]) and keeps none here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_lines: Vec<crate::lines::Line>,
     /// Unix millis the daemon received it. Set by the daemon.
     #[serde(default)]
     pub published_at: u64,
@@ -172,6 +186,12 @@ impl FleetMap {
                 self.areas.len()
             ));
         }
+        self.validate_content()
+    }
+
+    /// [`Self::validate`] without the limit on areas, for a map whose areas
+    /// are the person's lines: how many those are is not the curator's to fix.
+    pub fn validate_content(&self) -> Result<(), String> {
         if self.topics.len() > MAX_TOPICS {
             return Err(format!(
                 "{} topics; keep it to {MAX_TOPICS} or fewer: drop old done ones, merge small ones",
@@ -224,7 +244,7 @@ impl FleetMap {
     }
 }
 
-fn check_id(what: &str, id: &str) -> Result<(), String> {
+pub(crate) fn check_id(what: &str, id: &str) -> Result<(), String> {
     let ok = !id.is_empty()
         && id.len() <= 64
         && id
@@ -239,7 +259,7 @@ fn check_id(what: &str, id: &str) -> Result<(), String> {
     }
 }
 
-fn check_text(what: &str, text: &str, max: usize) -> Result<(), String> {
+pub(crate) fn check_text(what: &str, text: &str, max: usize) -> Result<(), String> {
     let n = text.trim().chars().count();
     if n == 0 {
         Err(format!("{what} is empty"))
@@ -266,6 +286,8 @@ pub struct SnapshotTicket {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<SnapshotProject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +414,7 @@ mod tests {
             }],
             topics,
             headline: None,
+            new_lines: Vec::new(),
             published_at: 0,
         }
     }

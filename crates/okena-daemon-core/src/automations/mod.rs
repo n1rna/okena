@@ -17,10 +17,16 @@
 //! through `task_start_work` and `agent_start_session` (ADR-0014).
 
 mod fable;
+mod factory;
 mod fleet;
+mod lines;
 mod loops;
+mod messages;
 mod orchestrator;
 pub mod project_run;
+mod revisions;
+mod spec_owner;
+mod team;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -119,6 +125,16 @@ pub enum Request {
     FleetMapGet(oneshot::Sender<serde_json::Value>),
     /// A tool call from the agent in `terminal_id`, the curator's only.
     FleetCuratorTool {
+        terminal_id: String,
+        tool: String,
+        args: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    Factory {
+        call: okena_core::factory::FactoryCall,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    FactoryTool {
         terminal_id: String,
         tool: String,
         args: serde_json::Value,
@@ -293,8 +309,11 @@ impl Engine {
             fable::fable(self).await;
         }
         loops::tick(self, &config).await;
+        self.adopt_shaping_sessions().await;
         // After the loops, so each worker's loop phase is this minute's.
         self.project_runs_tick(&config).await;
+        // After the runs, so each part is judged by where its ticket is now.
+        self.revisions_tick(&config).await;
         self.deliver_wakes().await;
         self.save();
     }
@@ -391,6 +410,24 @@ impl Engine {
                 reply,
             } => {
                 let _ = reply.send(self.fleet_curator_tool(&terminal_id, &tool, &args));
+            }
+            Request::Factory { call, reply } => {
+                let read_only = matches!(call, okena_core::factory::FactoryCall::Get);
+                let _ = reply.send(self.factory(&config, call).await);
+                // Delivered after the answer: it talks to the tracker and
+                // GitHub, and the click should not wait for them.
+                if !read_only {
+                    self.revisions_tick(&config).await;
+                }
+            }
+            Request::FactoryTool {
+                terminal_id,
+                tool,
+                args,
+                reply,
+            } => {
+                let result = self.factory_tool(&config, &terminal_id, &tool, args).await;
+                let _ = reply.send(result);
             }
             Request::ProjectRunStart { spec, reply } => {
                 match self.project_run_start(&config, spec).await {

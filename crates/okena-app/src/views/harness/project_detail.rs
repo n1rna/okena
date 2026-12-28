@@ -71,6 +71,19 @@ impl SpecSummary {
 impl HarnessPane {
     // ─── Data ────────────────────────────────────────────────────────────────
 
+    /// Open `group` from elsewhere, on the provider it is from.
+    pub(crate) fn open_project(
+        &mut self,
+        provider: String,
+        group: TaskGroup,
+        cx: &mut Context<Self>,
+    ) {
+        if provider != self.tasks.provider {
+            self.switch_provider(provider, cx);
+        }
+        self.select_project(group, cx);
+    }
+
     /// Select a project's heading: its detail takes the pane, in place of a
     /// task's.
     pub(super) fn select_project(&mut self, group: TaskGroup, cx: &mut Context<Self>) {
@@ -184,7 +197,9 @@ impl HarnessPane {
         // For a daemon that cannot look a change up: a session on it can.
         let via_session = sessions_on_change(self.workspace.read(cx).projects(), &change)
             .first()
-            .map(|s| okena_transport::client::strip_prefix(&s.project_id, self.client.connection_id()));
+            .map(|s| {
+                okena_transport::client::strip_prefix(&s.project_id, self.client.connection_id())
+            });
         let locate = !self.tasks.projects.locate_unsupported;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
@@ -251,8 +266,17 @@ impl HarnessPane {
         self.tasks
             .tasks
             .iter()
-            .chain(self.tasks.project_issues.get(&group.id).into_iter().flatten())
-            .filter(|t| t.group(&GroupAxis::Project).is_some_and(|g| g.id == group.id))
+            .chain(
+                self.tasks
+                    .project_issues
+                    .get(&group.id)
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter(|t| {
+                t.group(&GroupAxis::Project)
+                    .is_some_and(|g| g.id == group.id)
+            })
             .filter(|t| seen.insert(t.id.external_id.clone()))
             .cloned()
             .collect()
@@ -328,9 +352,10 @@ impl HarnessPane {
         )
         .into_iter()
         .find(|c| c.kind == ChipKind::Change);
-        let (target, mut tooltip) = chip
-            .map(|c| (c.target, c.tooltip))
-            .unwrap_or((ChipTarget::Nothing, format!("OpenSpec change {}", found.change)));
+        let (target, mut tooltip) = chip.map(|c| (c.target, c.tooltip)).unwrap_or((
+            ChipTarget::Nothing,
+            format!("OpenSpec change {}", found.change),
+        ));
         if status.is_none() {
             tooltip.push_str("\nnot found on this machine yet");
         }
@@ -394,7 +419,11 @@ impl HarnessPane {
             text.push_str(&format!(" · {done}/{total}"));
         }
         if !sessions.is_empty() {
-            text.push_str(&format!(" · {} agent{}", sessions.len(), plural(sessions.len())));
+            text.push_str(&format!(
+                " · {} agent{}",
+                sessions.len(),
+                plural(sessions.len())
+            ));
         }
         let color = if waiting { t.warning } else { t.term_cyan };
         let tooltip: SharedString = summary.tooltip.clone().into();
@@ -563,7 +592,13 @@ impl HarnessPane {
             let mut row = h_flex().gap(px(4.0)).flex_wrap().children(
                 counts
                     .iter()
-                    .map(|c| self.chip(format!("{} {}", c.count, c.name), state_color(c.state, &t), cx))
+                    .map(|c| {
+                        self.chip(
+                            format!("{} {}", c.count, c.name),
+                            state_color(c.state, &t),
+                            cx,
+                        )
+                    })
                     .collect::<Vec<_>>(),
             );
             if detail.as_ref().is_some_and(|d| d.truncated) {
@@ -618,7 +653,11 @@ impl HarnessPane {
             .map(str::trim)
             .filter(|d| !d.is_empty())
         {
-            let doc = self.tasks.projects.description.get(description, t.is_dark());
+            let doc = self
+                .tasks
+                .projects
+                .description
+                .get(description, t.is_dark());
             body = body.child(self.detail_label("DESCRIPTION", cx)).child(
                 v_flex()
                     .w_full()
@@ -648,7 +687,11 @@ impl HarnessPane {
         let t = theme(cx);
         let progress = spec.progress();
         let title = spec.status.as_ref().and_then(|s| s.title.clone());
-        let phase = spec.status.as_ref().filter(|s| s.found()).map(|s| s.phase());
+        let phase = spec
+            .status
+            .as_ref()
+            .filter(|s| s.found())
+            .map(|s| s.phase());
         let opens = spec.target != ChipTarget::Nothing;
         let target = spec.target.clone();
         let tooltip: SharedString = spec.tooltip.clone().into();
@@ -661,7 +704,9 @@ impl HarnessPane {
             .py(px(6.0))
             .rounded(px(4.0))
             .bg(rgb(t.bg_secondary))
-            .when(opens, |d| d.cursor_pointer().hover(|s| s.bg(rgb(t.bg_hover))))
+            .when(opens, |d| {
+                d.cursor_pointer().hover(|s| s.bg(rgb(t.bg_hover)))
+            })
             .child(
                 h_flex()
                     .gap(px(6.0))
@@ -697,7 +742,11 @@ impl HarnessPane {
     }
 
     /// One agent on the project; a click focuses its session.
-    fn render_project_session(&self, session: &ChangeSession, cx: &mut Context<Self>) -> AnyElement {
+    fn render_project_session(
+        &self,
+        session: &ChangeSession,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let id = session.project_id.clone();
         let part = session
@@ -706,7 +755,10 @@ impl HarnessPane {
             .clone()
             .or_else(|| session.link.change.clone().map(|c| format!("spec {c}")));
         h_flex()
-            .id(SharedString::from(format!("project-agent-{}", session.project_id)))
+            .id(SharedString::from(format!(
+                "project-agent-{}",
+                session.project_id
+            )))
             .cursor_pointer()
             .w_full()
             .min_w_0()

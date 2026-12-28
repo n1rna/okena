@@ -3,8 +3,8 @@ pub(crate) use agents_picker::session_activity;
 mod extension_views;
 mod grid_layout;
 mod handlers;
-mod overview_bar;
 mod harness_columns;
+mod overview_bar;
 mod pane_switcher;
 mod project_cards;
 mod render;
@@ -273,7 +273,8 @@ pub struct WindowView {
     /// pane needs; a view the user picks first replaces it.
     pending_harness_restore: Option<okena_core::harness::HarnessSection>,
     /// Extensions' own views, by extension key, kept like the harness panes.
-    extension_panes: std::collections::HashMap<String, Entity<okena_views_extensions::ExtensionPane>>,
+    extension_panes:
+        std::collections::HashMap<String, Entity<okena_views_extensions::ExtensionPane>>,
     /// The Extensions page, once opened. Kept like the panes, so an install
     /// form half filled in survives switching away.
     extensions_page: Option<Entity<crate::views::extensions_page::ExtensionsPage>>,
@@ -352,12 +353,16 @@ impl WindowView {
     /// Go to the next or previous agent session, or with `waiting_only` the
     /// next one waiting on you, saying so when there is none.
     pub(crate) fn step_agent(&mut self, delta: isize, waiting_only: bool, cx: &mut Context<Self>) {
-        let moved = self
-            .sidebar
-            .update(cx, |sidebar, cx| sidebar.step_agent(delta, waiting_only, cx));
+        let moved = self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.step_agent(delta, waiting_only, cx)
+        });
         if !moved {
             crate::views::panels::toast::ToastManager::info(
-                if waiting_only { "No agent is waiting on you" } else { "No agent sessions" },
+                if waiting_only {
+                    "No agent is waiting on you"
+                } else {
+                    "No agent sessions"
+                },
                 cx,
             );
         }
@@ -365,10 +370,16 @@ impl WindowView {
 
     /// Settle the agent on screen and go to the next one waiting on you.
     pub(crate) fn settle_and_next_agent(&mut self, cx: &mut Context<Self>) {
-        let (settled, moved) = self.sidebar.update(cx, |sidebar, cx| sidebar.settle_and_step(cx));
+        let (settled, moved) = self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.settle_and_step(cx));
         if !moved {
             crate::views::panels::toast::ToastManager::info(
-                if settled { "Settled. No other agent is waiting on you" } else { "No agent is waiting on you" },
+                if settled {
+                    "Settled. No other agent is waiting on you"
+                } else {
+                    "No agent is waiting on you"
+                },
                 cx,
             );
         }
@@ -377,7 +388,9 @@ impl WindowView {
     /// Snooze the agent on screen for an hour and go to the next one waiting
     /// on you.
     pub(crate) fn snooze_and_next_agent(&mut self, cx: &mut Context<Self>) {
-        let (snoozed, moved) = self.sidebar.update(cx, |sidebar, cx| sidebar.snooze_and_step(cx));
+        let (snoozed, moved) = self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.snooze_and_step(cx));
         let message = match (snoozed, moved) {
             (true, true) => Some("Snoozed for an hour"),
             (true, false) => Some("Snoozed for an hour. No other agent is waiting on you"),
@@ -898,6 +911,7 @@ impl WindowView {
         // window's sidebar draws its topics from.
         if window_id == WindowId::Main {
             view.read_fleet_map(cx);
+            view.read_factory(cx);
         }
 
         view
@@ -1407,17 +1421,18 @@ impl WindowView {
             .map(|(client, _)| client)
             .ok_or(())
             .or_else(|_| self.local_daemon_action_client(cx).map_err(|_| ()));
-        let info_panel_ctx = info_panel_client.ok().map(|client| {
-            crate::views::agent_session::InfoPanelContext {
-                client,
-                request_broker: self.request_broker.clone(),
-                workspace: self.workspace.clone(),
-                focus_manager: self.focus_manager.clone(),
-                window_id,
-                terminals: self.terminals.clone(),
-                remote_manager: self.remote_manager.clone(),
-            }
-        });
+        let info_panel_ctx =
+            info_panel_client
+                .ok()
+                .map(|client| crate::views::agent_session::InfoPanelContext {
+                    client,
+                    request_broker: self.request_broker.clone(),
+                    workspace: self.workspace.clone(),
+                    focus_manager: self.focus_manager.clone(),
+                    window_id,
+                    terminals: self.terminals.clone(),
+                    remote_manager: self.remote_manager.clone(),
+                });
         let ws_for_observe = self.workspace.clone();
 
         let git_provider = self.build_git_provider(project_id, cx)?;

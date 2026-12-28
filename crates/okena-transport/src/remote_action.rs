@@ -93,6 +93,8 @@ fn client_kind_for(action: &ActionRequest) -> ActionClientKind {
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }
         | ActionRequest::FleetMapGet
+        | ActionRequest::Factory { .. }
+        | ActionRequest::FactoryTool { .. }
         | ActionRequest::FleetCuratorTool { .. } => ActionClientKind::LongMutation,
         // A handover pushes and fetches a snapshot of the checkout and cuts a
         // worktree on the other machine, hooks and all.

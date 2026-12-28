@@ -87,7 +87,12 @@ impl AgentStudio {
         .size_full();
 
         let mut sections: Vec<AnyElement> = Vec::new();
-        for rank in [RowRank::NeedsYou, RowRank::Working, RowRank::Open, RowRank::Done] {
+        for rank in [
+            RowRank::NeedsYou,
+            RowRank::Working,
+            RowRank::Open,
+            RowRank::Done,
+        ] {
             let rows: Vec<&BoardRow> = board.rows.iter().filter(|r| r.rank == rank).collect();
             if rows.is_empty() {
                 continue;
@@ -113,7 +118,9 @@ impl AgentStudio {
             .pb(px(24.0))
             .gap(px(8.0))
             .child(self.render_board_header(input, board, t, cx))
-            .when(!board.rows.is_empty(), |d| d.child(self.render_column_heads(t, cx)))
+            .when(!board.rows.is_empty(), |d| {
+                d.child(self.render_column_heads(t, cx))
+            })
             .children(sections)
             .when(board.rows.is_empty(), |d| {
                 d.child(
@@ -140,7 +147,7 @@ impl AgentStudio {
                     return;
                 }
                 cx.stop_propagation();
-                if this.lightbox.take().is_some() || this.answer.take().is_some() {
+                if this.lightbox.take().is_some() {
                     cx.notify();
                 } else if this.drawer.is_some() {
                     this.close_drawer(window, cx);
@@ -157,7 +164,6 @@ impl AgentStudio {
             .child(capture)
             .child(body)
             .child(self.render_toolbar(graph, self.view.unwrap_or_default(), Some(true), t, cx))
-            .children(self.render_answer(t, cx))
             .into_any_element()
     }
 
@@ -175,9 +181,11 @@ impl AgentStudio {
         let color = look::state_color(activity, t);
         let id = a.project_id.clone();
         let meta: Vec<String> = [
-            a.agent
-                .clone()
-                .map(|cmd| a.model.clone().map_or(cmd.clone(), |m| format!("{cmd} · {m}"))),
+            a.agent.clone().map(|cmd| {
+                a.model
+                    .clone()
+                    .map_or(cmd.clone(), |m| format!("{cmd} · {m}"))
+            }),
             a.branch.clone(),
             a.usage.clone(),
             (!a.idle.is_empty()).then(|| format!("idle {}", a.idle)),
@@ -192,7 +200,12 @@ impl AgentStudio {
                 h_flex()
                     .gap(px(6.0))
                     .items_center()
-                    .child(div().size(px(7.0)).rounded_full().bg(rgb(rank_color(rank, t))))
+                    .child(
+                        div()
+                            .size(px(7.0))
+                            .rounded_full()
+                            .bg(rgb(rank_color(rank, t))),
+                    )
                     .child(
                         div()
                             .font_family("monospace")
@@ -202,10 +215,15 @@ impl AgentStudio {
                     )
             })
         };
-        let counts: Vec<_> = [RowRank::NeedsYou, RowRank::Working, RowRank::Open, RowRank::Done]
-            .into_iter()
-            .filter_map(|rank| count_of(rank, cx))
-            .collect();
+        let counts: Vec<_> = [
+            RowRank::NeedsYou,
+            RowRank::Working,
+            RowRank::Open,
+            RowRank::Done,
+        ]
+        .into_iter()
+        .filter_map(|rank| count_of(rank, cx))
+        .collect();
 
         v_flex()
             .w_full()
@@ -223,7 +241,11 @@ impl AgentStudio {
                 h_flex()
                     .gap(px(10.0))
                     .items_center()
-                    .child(look::state_indicator(&format!("board-centre-{id}"), activity, color))
+                    .child(look::state_indicator(
+                        &format!("board-centre-{id}"),
+                        activity,
+                        color,
+                    ))
                     .child(
                         div()
                             .min_w_0()
@@ -278,7 +300,12 @@ impl AgentStudio {
                     .bg(with_alpha(t.warning, 0.10))
                     .border_1()
                     .border_color(with_alpha(t.warning, 0.4))
-                    .child(svg().path("icons/bell.svg").size(px(14.0)).text_color(rgb(t.warning)))
+                    .child(
+                        svg()
+                            .path("icons/bell.svg")
+                            .size(px(14.0))
+                            .text_color(rgb(t.warning)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -396,7 +423,10 @@ impl AgentStudio {
     ) -> AnyElement {
         let color = rank_color(rank, t);
         h_flex()
-            .id(SharedString::from(format!("board-section-{}", rank.label())))
+            .id(SharedString::from(format!(
+                "board-section-{}",
+                rank.label()
+            )))
             .pt(px(10.0))
             .gap(px(8.0))
             .items_center()
@@ -428,7 +458,12 @@ impl AgentStudio {
 
     /// One ticket, read across: the ticket, its agents, its PRs, its CI;
     /// under them what on it waits on you.
-    fn render_board_row(&self, row: &BoardRow, t: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_board_row(
+        &self,
+        row: &BoardRow,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let needs = row.rank == RowRank::NeedsYou;
         let done = row.rank == RowRank::Done;
         let cell = |share: f32| {
@@ -457,7 +492,10 @@ impl AgentStudio {
                                 .text_color(rgb(t.term_yellow))
                                 .child(row.key.clone()),
                         )
-                        .children(row.state.map(|s| pill(task_state_label(s), task_color(s, t), cx))),
+                        .children(
+                            row.state
+                                .map(|s| pill(task_state_label(s), task_color(s, t), cx)),
+                        ),
                 )
                 .child(
                     div()
@@ -466,7 +504,8 @@ impl AgentStudio {
                         .text_color(rgb(t.text_primary))
                         .line_clamp(2)
                         .when(url.is_some(), |d| {
-                            d.cursor_pointer().hover(|s| s.text_color(rgb(t.button_primary_bg)))
+                            d.cursor_pointer()
+                                .hover(|s| s.text_color(rgb(t.button_primary_bg)))
                         })
                         .child(row.title.clone())
                         .on_click(move |_, _, cx| {
@@ -515,7 +554,11 @@ impl AgentStudio {
         let ci = {
             let mut c = cell(COLUMNS[3]);
             let shown: Vec<&BoardPr> = {
-                let open: Vec<&BoardPr> = row.prs.iter().filter(|p| p.is_open() && p.ci.is_some()).collect();
+                let open: Vec<&BoardPr> = row
+                    .prs
+                    .iter()
+                    .filter(|p| p.is_open() && p.ci.is_some())
+                    .collect();
                 if open.is_empty() {
                     row.prs.iter().filter(|p| p.ci.is_some()).take(1).collect()
                 } else {
@@ -593,7 +636,13 @@ impl AgentStudio {
 
     /// An agent on a row: its mark, name and state, what it last said. A
     /// click opens its terminal in the drawer; the icon its studio.
-    fn render_board_agent(&self, key: &str, a: &BoardAgent, t: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_board_agent(
+        &self,
+        key: &str,
+        a: &BoardAgent,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let color = look::state_color(a.activity, t);
         let open = a.project_id.clone();
         let studio = a.project_id.clone();
@@ -602,7 +651,10 @@ impl AgentStudio {
             .as_ref()
             .is_some_and(|d| d.read(cx).project_id() == a.project_id);
         v_flex()
-            .id(SharedString::from(format!("board-agent-{key}-{}", a.project_id)))
+            .id(SharedString::from(format!(
+                "board-agent-{key}-{}",
+                a.project_id
+            )))
             .w_full()
             .px(px(6.0))
             .py(px(4.0))
@@ -615,7 +667,11 @@ impl AgentStudio {
                 h_flex()
                     .gap(px(7.0))
                     .items_center()
-                    .child(look::state_indicator(&format!("board-{key}-{}", a.project_id), a.activity, color))
+                    .child(look::state_indicator(
+                        &format!("board-{key}-{}", a.project_id),
+                        a.activity,
+                        color,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -636,7 +692,10 @@ impl AgentStudio {
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("board-studio-{key}-{}", a.project_id)))
+                            .id(SharedString::from(format!(
+                                "board-studio-{key}-{}",
+                                a.project_id
+                            )))
                             .flex_shrink_0()
                             .size(px(20.0))
                             .rounded(px(5.0))
@@ -644,9 +703,15 @@ impl AgentStudio {
                             .items_center()
                             .justify_center()
                             .hover(|s| s.bg(rgb(t.bg_primary)))
-                            .child(svg().path("icons/network.svg").size(px(11.0)).text_color(rgb(t.text_muted)))
+                            .child(
+                                svg()
+                                    .path("icons/network.svg")
+                                    .size(px(11.0))
+                                    .text_color(rgb(t.text_muted)),
+                            )
                             .tooltip(|window, cx| {
-                                gpui_component::tooltip::Tooltip::new("Open its studio").build(window, cx)
+                                gpui_component::tooltip::Tooltip::new("Open its studio")
+                                    .build(window, cx)
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -673,7 +738,13 @@ impl AgentStudio {
 
     /// A PR on a row: number, state and what stands in its way. A click
     /// opens it.
-    fn render_board_pr(&self, key: &str, pr: &BoardPr, t: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_board_pr(
+        &self,
+        key: &str,
+        pr: &BoardPr,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let color = pr_color(pr, t);
         let url = pr.url.clone();
         let state = match &pr.state {
@@ -688,7 +759,9 @@ impl AgentStudio {
                 _ => {}
             }
             match pr.review {
-                Some(ReviewDecision::ChangesRequested) => flags.push(("changes requested".into(), t.error)),
+                Some(ReviewDecision::ChangesRequested) => {
+                    flags.push(("changes requested".into(), t.error))
+                }
                 Some(ReviewDecision::Approved) => flags.push(("approved".into(), t.success)),
                 Some(ReviewDecision::ReviewRequired) => flags.push(("review".into(), t.text_muted)),
                 _ => {}
@@ -705,7 +778,9 @@ impl AgentStudio {
             .mx(px(-6.0))
             .gap(px(4.0))
             .rounded(px(7.0))
-            .when(url.is_some(), |d| d.cursor_pointer().hover(|s| s.bg(rgb(t.bg_hover))))
+            .when(url.is_some(), |d| {
+                d.cursor_pointer().hover(|s| s.bg(rgb(t.bg_hover)))
+            })
             .child(
                 h_flex()
                     .gap(px(7.0))
@@ -724,7 +799,11 @@ impl AgentStudio {
                             .text_size(ui_text_ms(cx))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_primary))
-                            .child(pr.number.map(|n| format!("#{n}")).unwrap_or_else(|| "PR".into())),
+                            .child(
+                                pr.number
+                                    .map(|n| format!("#{n}"))
+                                    .unwrap_or_else(|| "PR".into()),
+                            ),
                     )
                     .child(
                         div()
@@ -745,7 +824,9 @@ impl AgentStudio {
             })
             .tooltip({
                 let title: SharedString = pr.title.clone().into();
-                move |window, cx| gpui_component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                }
             })
             .on_click(move |_, _, cx| {
                 if let Some(url) = &url {
@@ -795,7 +876,13 @@ impl AgentStudio {
                             .h(px(5.0))
                             .rounded(px(3.0))
                             .bg(with_alpha(t.border, 0.6))
-                            .child(div().h_full().w(relative(fraction)).rounded(px(3.0)).bg(rgb(color))),
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded(px(3.0))
+                                    .bg(rgb(color)),
+                            ),
                     )
                     .child(
                         div()

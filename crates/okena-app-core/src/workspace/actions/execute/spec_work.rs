@@ -16,6 +16,7 @@ use okena_core::spec_work::{
     SpecChangeStatus, SpecLink, SpecPhase, SpecSource, change_from_brief, compile_sources,
 };
 use okena_knowledge::prompts::{Flow, Vars};
+use okena_state::spec_index::SpecIndex;
 use okena_terminal::TerminalsRegistry;
 use okena_terminal::backend::TerminalBackend;
 use okena_workspace::context::WorkspaceCx;
@@ -245,7 +246,11 @@ pub(super) fn report(
     let Some(p) = ws.data.projects.iter_mut().find(|p| p.id == project_id) else {
         return ActionResult::Err(format!("project not found: {project_id}"));
     };
-    if let Some(change) = spec.change.as_deref().map(str::trim).filter(|c| !c.is_empty())
+    if let Some(change) = spec
+        .change
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
         && !okena_core::specs::is_kebab_id(change)
     {
         return ActionResult::Err(format!(
@@ -266,43 +271,13 @@ pub(super) fn report(
     })))
 }
 
-/// Deepest `started_by` chain followed: a loop in the records must not hang
-/// the daemon.
-const MAX_ANCESTORS: usize = 8;
-
-/// The link a session is on: its own, else its starter's, up the chain, else
-/// the change okena scaffolded for it. With the id of the session it was
-/// read from, when that is another.
+/// The link a session is on, as [`SpecIndex::link`] has it. To ask for more
+/// than one session, make the index once.
 pub fn resolve_link(
     projects: &[ProjectData],
     project_id: &str,
 ) -> Option<(SpecLink, Option<String>)> {
-    let mut id = project_id.to_string();
-    for _ in 0..MAX_ANCESTORS {
-        let p = projects.iter().find(|p| p.id == id)?;
-        let from = (p.id != project_id).then(|| p.id.clone());
-        if let Some(link) = p.agent.as_ref().and_then(|a| a.spec.as_ref())
-            && link.name().is_some()
-        {
-            let mut link = link.clone();
-            // A child keeps only the change: its group and ticket are its own
-            // to report, not its parent's.
-            if from.is_some() {
-                link.group = None;
-                link.ticket = None;
-            }
-            return Some((link, from));
-        }
-        if let Some(change) = &p.spec_change {
-            let link = SpecLink {
-                root: Some(p.path.clone()),
-                ..SpecLink::to_change(change.clone())
-            };
-            return Some((link, from));
-        }
-        id = p.started_by.clone()?;
-    }
-    None
+    SpecIndex::new(projects).link(project_id)
 }
 
 /// An open agent session on a change.
@@ -315,14 +290,16 @@ pub struct ChangeSession {
     pub waiting: bool,
 }
 
-/// Every open agent session on `change`, by its own link or its starter's.
+/// Every open agent session on `change`, by its own link, what its project
+/// and tickets say, or its starter's.
 pub fn sessions_on_change(projects: &[ProjectData], change: &str) -> Vec<ChangeSession> {
     use okena_core::harness::AgentState;
+    let index = SpecIndex::new(projects);
     projects
         .iter()
         .filter(|p| p.is_any_agent_session() && p.closed_at.is_none())
         .filter_map(|p| {
-            let (link, _) = resolve_link(projects, &p.id)?;
+            let (link, _) = index.link(&p.id)?;
             (link.change.as_deref() == Some(change)).then(|| ChangeSession {
                 project_id: p.id.clone(),
                 name: p.name.clone(),
@@ -473,6 +450,7 @@ pub fn project_sessions(
     change: Option<&str>,
 ) -> Vec<ChangeSession> {
     use okena_core::harness::AgentState;
+    let index = SpecIndex::new(projects);
     projects
         .iter()
         .filter(|p| p.is_any_agent_session() && p.closed_at.is_none())
@@ -480,7 +458,7 @@ pub fn project_sessions(
             let own = p.agent.as_ref().and_then(|a| a.spec.clone());
             // A link to the project alone has no name to resolve by, so the
             // session's own link is read as it is.
-            let link = resolve_link(projects, &p.id).map(|(l, _)| l).or(own);
+            let link = index.link(&p.id).map(|(l, _)| l).or(own);
             let on_ticket = issues.iter().any(|t| {
                 p.works_on(&t.id.external_id)
                     || link
@@ -489,8 +467,8 @@ pub fn project_sessions(
                         .is_some_and(|k| t.display_key.eq_ignore_ascii_case(k))
             });
             let on_project = link.as_ref().is_some_and(|l| names_project(l, name, url));
-            let on_change = change.is_some()
-                && link.as_ref().and_then(|l| l.change.as_deref()) == change;
+            let on_change =
+                change.is_some() && link.as_ref().and_then(|l| l.change.as_deref()) == change;
             (on_ticket || on_project || on_change).then(|| ChangeSession {
                 project_id: p.id.clone(),
                 name: p.name.clone(),
@@ -506,7 +484,11 @@ pub fn project_sessions(
 
 /// Where to look for a session's change: the root it was given, the
 /// session's own directory, and the repositories its worktrees came from.
-pub fn candidate_roots(projects: &[ProjectData], project_id: &str, link: &SpecLink) -> Vec<PathBuf> {
+pub fn candidate_roots(
+    projects: &[ProjectData],
+    project_id: &str,
+    link: &SpecLink,
+) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut push = |path: &str| {
         let path = PathBuf::from(path);
@@ -540,7 +522,8 @@ pub fn candidate_roots(projects: &[ProjectData], project_id: &str, link: &SpecLi
         }
     }
     for p in projects.iter().filter(|p| p.worktree_info.is_some()) {
-        if p.linked_tasks().any(|t| tasks.contains(&t.id.external_id.as_str()))
+        if p.linked_tasks()
+            .any(|t| tasks.contains(&t.id.external_id.as_str()))
             && let Some(parent) = parent_of(p)
         {
             push(&p.path);
@@ -725,7 +708,11 @@ fn studio_facts_for(spec: SpecChangeStatus) -> okena_core::agent_studio::StudioF
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(0, |d| d.as_millis() as u64);
-                Some((e.file_name().to_string_lossy().into_owned(), meta.len(), modified))
+                Some((
+                    e.file_name().to_string_lossy().into_owned(),
+                    meta.len(),
+                    modified,
+                ))
             }))
         })
         .unwrap_or_default();
@@ -784,7 +771,12 @@ mod tests {
         assert_eq!(facts.wireframes.len(), 1);
         let w = &facts.wireframes[0];
         assert_eq!(
-            (w.screen.as_str(), w.png.as_deref(), w.jsx.as_deref(), w.size),
+            (
+                w.screen.as_str(),
+                w.png.as_deref(),
+                w.jsx.as_deref(),
+                w.size
+            ),
             ("login", Some("login.png"), Some("login.jsx"), 4)
         );
         assert_eq!(
@@ -803,7 +795,10 @@ mod tests {
             serde_json::from_value(v).expect("facts");
         assert!(facts.spec.link.is_none());
         assert!(facts.wireframes.is_empty() && facts.design_root.is_none());
-        assert!(matches!(studio_facts(&projects, "nope"), ActionResult::Err(_)));
+        assert!(matches!(
+            studio_facts(&projects, "nope"),
+            ActionResult::Err(_)
+        ));
     }
 
     #[test]
@@ -815,9 +810,21 @@ mod tests {
         // The fixture is no agent session, so no session is listed on it.
         let (c, _) = task_change(&projects, "ENG-2", None, None).unwrap();
         assert_eq!(c, "add-x");
-        assert_eq!(task_change(&projects, "ENG-9", Some("Login"), None).unwrap().0, "add-x");
         assert_eq!(
-            task_change(&projects, "ENG-9", None, Some("Part of OpenSpec change `other`.")).unwrap().0,
+            task_change(&projects, "ENG-9", Some("Login"), None)
+                .unwrap()
+                .0,
+            "add-x"
+        );
+        assert_eq!(
+            task_change(
+                &projects,
+                "ENG-9",
+                None,
+                Some("Part of OpenSpec change `other`.")
+            )
+            .unwrap()
+            .0,
             "other"
         );
         assert!(task_change(&projects, "ENG-9", Some("Billing"), None).is_none());
@@ -934,9 +941,11 @@ mod tests {
         let ids: Vec<&str> = on.iter().map(|s| s.project_id.as_str()).collect();
         assert_eq!(ids, ["on-ticket", "on-project", "on-change"]);
         assert!(on[1].waiting && !on[0].waiting);
-        assert!(project_sessions(&projects, "Export", None, &[], None)
-            .iter()
-            .all(|s| s.project_id == "on-project"));
+        assert!(
+            project_sessions(&projects, "Export", None, &[], None)
+                .iter()
+                .all(|s| s.project_id == "on-project")
+        );
     }
 
     #[test]
@@ -944,8 +953,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(repo.join("openspec/changes/add-x")).unwrap();
-        std::fs::write(repo.join("openspec/changes/add-x/tasks.md"), "## 1. A\n- [x] 1.1 a\n- [ ] 1.2 b\n")
-            .unwrap();
+        std::fs::write(
+            repo.join("openspec/changes/add-x/tasks.md"),
+            "## 1. A\n- [x] 1.1 a\n- [ ] 1.2 b\n",
+        )
+        .unwrap();
         let bare = dir.path().join("bare");
         std::fs::create_dir_all(&bare).unwrap();
         let projects = vec![
@@ -957,7 +969,14 @@ mod tests {
             })),
         ];
         let roots = locate_roots(&projects, "add-x", [PathBuf::from("/store")]);
-        assert_eq!(roots, [PathBuf::from("/plans"), repo.clone(), PathBuf::from("/store")]);
+        assert_eq!(
+            roots,
+            [
+                PathBuf::from("/plans"),
+                repo.clone(),
+                PathBuf::from("/store")
+            ]
+        );
 
         let status = okena_openspec::progress::change_status(
             SpecLink::to_change("add-x"),
@@ -966,7 +985,10 @@ mod tests {
         );
         assert!(status.found());
         assert_eq!(status.progress(), (1, 2));
-        assert!(matches!(locate_change(&projects, "../nope"), ActionResult::Err(_)));
+        assert!(matches!(
+            locate_change(&projects, "../nope"),
+            ActionResult::Err(_)
+        ));
     }
 
     #[test]
@@ -1103,7 +1125,14 @@ mod tests {
         assert!(text.contains("Monthly, as PDF."), "{text}");
         assert!(text.contains("slack_read_thread"), "{text}");
         assert!(text.contains("okena_report_spec"), "{text}");
-        for var in ["{title}", "{workflow}", "{sources}", "{cli}", "{idea_note}", "{>"] {
+        for var in [
+            "{title}",
+            "{workflow}",
+            "{sources}",
+            "{cli}",
+            "{idea_note}",
+            "{>",
+        ] {
             assert!(!text.contains(var), "{var} left unfilled: {text}");
         }
 

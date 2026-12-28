@@ -44,6 +44,7 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::SessionToTask => include_str!("templates/briefs/session-to-task.md"),
         Flow::ProjectVerify => include_str!("templates/briefs/project-verify.md"),
         Flow::SpecClose => include_str!("templates/briefs/spec-close.md"),
+        Flow::SpecOwner => include_str!("templates/briefs/spec-owner.md"),
         Flow::ProjectRunLead => include_str!("templates/briefs/project-run-lead.md"),
         Flow::WireframeCreate => include_str!("templates/briefs/wireframe-create.md"),
     }
@@ -206,12 +207,65 @@ pub const PARTIALS: &[(&str, &str)] = &[
         include_str!("templates/partials/project-run-change.md"),
     ),
     (
+        "revision-steer",
+        include_str!("templates/partials/revision-steer.md"),
+    ),
+    (
+        "revision-nudge",
+        include_str!("templates/partials/revision-nudge.md"),
+    ),
+    (
+        "revision-nudge-push",
+        include_str!("templates/partials/revision-nudge-push.md"),
+    ),
+    (
+        "revision-brief",
+        include_str!("templates/partials/revision-brief.md"),
+    ),
+    (
+        "revision-ticket",
+        include_str!("templates/partials/revision-ticket.md"),
+    ),
+    (
+        "revision-ticket-withdrawn",
+        include_str!("templates/partials/revision-ticket-withdrawn.md"),
+    ),
+    (
+        "revision-follow-up",
+        include_str!("templates/partials/revision-follow-up.md"),
+    ),
+    (
+        "revision-builder",
+        include_str!("templates/partials/revision-builder.md"),
+    ),
+    (
+        "revision-builder-part",
+        include_str!("templates/partials/revision-builder-part.md"),
+    ),
+    (
+        "revision-rejected",
+        include_str!("templates/partials/revision-rejected.md"),
+    ),
+    (
+        "revision-withdrawn",
+        include_str!("templates/partials/revision-withdrawn.md"),
+    ),
+    (
+        "revision-verify-again",
+        include_str!("templates/partials/revision-verify-again.md"),
+    ),
+    (
         "project-verify-previous",
         include_str!("templates/partials/project-verify-previous.md"),
     ),
     (
         "project-run-note",
         include_str!("templates/partials/project-run-note.md"),
+    ),
+    ("team-note", include_str!("templates/partials/team-note.md")),
+    (
+        "project-run-lead-others",
+        include_str!("templates/partials/project-run-lead-others.md"),
     ),
     (
         "project-run-notes",
@@ -262,8 +316,64 @@ pub const PARTIALS: &[(&str, &str)] = &[
         include_str!("templates/partials/spec-close-cli.md"),
     ),
     (
+        "spec-close-again",
+        include_str!("templates/partials/spec-close-again.md"),
+    ),
+    (
         "spec-close-no-qa",
         include_str!("templates/partials/spec-close-no-qa.md"),
+    ),
+    (
+        "spec-owner-duties",
+        include_str!("templates/partials/spec-owner-duties.md"),
+    ),
+    (
+        "spec-owner-adopt",
+        include_str!("templates/partials/spec-owner-adopt.md"),
+    ),
+    (
+        "spec-owner-stay",
+        include_str!("templates/partials/spec-owner-stay.md"),
+    ),
+    (
+        "spec-owner-files",
+        include_str!("templates/partials/spec-owner-files.md"),
+    ),
+    (
+        "spec-owner-no-files",
+        include_str!("templates/partials/spec-owner-no-files.md"),
+    ),
+    (
+        "spec-owner-revisions",
+        include_str!("templates/partials/spec-owner-revisions.md"),
+    ),
+    (
+        "spec-owner-no-revisions",
+        include_str!("templates/partials/spec-owner-no-revisions.md"),
+    ),
+    (
+        "spec-owner-run",
+        include_str!("templates/partials/spec-owner-run.md"),
+    ),
+    (
+        "spec-owner-no-run",
+        include_str!("templates/partials/spec-owner-no-run.md"),
+    ),
+    (
+        "spec-owner-message",
+        include_str!("templates/partials/spec-owner-message.md"),
+    ),
+    (
+        "spec-owner-close",
+        include_str!("templates/partials/spec-owner-close.md"),
+    ),
+    (
+        "project-run-spec-rule",
+        include_str!("templates/partials/project-run-spec-rule.md"),
+    ),
+    (
+        "project-run-lead-spec-rule",
+        include_str!("templates/partials/project-run-lead-spec-rule.md"),
     ),
 ];
 
@@ -584,7 +694,10 @@ mod tests {
         let again = materialize(dir.path()).expect("write again");
         assert!(!old.exists(), "the old flat path was left on disk");
         assert_eq!(again.removed, ["templates/spec-draft.md"]);
-        assert!(again.written.is_empty() && again.updated.is_empty(), "{again:?}");
+        assert!(
+            again.written.is_empty() && again.updated.is_empty(),
+            "{again:?}"
+        );
         // The brief itself is where it belongs, and nothing else moved.
         assert!(
             dir.path()

@@ -114,6 +114,8 @@ pub fn merge_tickets(run: &mut ProjectRun, tasks: &[Task], blockers: &[TaskBlock
     if let Some(v) = run.verify()
         && v.state == TaskState::Done
         && !matches!(run.qa.phase, QaPhase::Passed)
+        // Closed on the spec before a revision that is still under way.
+        && run.revision_hold.qa.is_none()
     {
         run.qa.phase = QaPhase::Passed;
         events.push("The Verify ticket was closed: QA counts as passed".to_string());
@@ -143,6 +145,37 @@ pub struct SessionView {
     pub verification: Option<Verification>,
 }
 
+/// Take along the sessions that were on the run's tickets already: `on` is
+/// the open session on a ticket, by issue id. Without this the run would hold
+/// such a ticket as claimed elsewhere, or start a second agent on it. Returns
+/// the sessions taken.
+pub fn adopt(run: &mut ProjectRun, on: impl Fn(&str) -> Option<String>, now: i64) -> Vec<String> {
+    let mut taken = Vec::new();
+    let mut events = Vec::new();
+    for t in run.tickets.iter_mut() {
+        let free = matches!(t.phase, TicketPhase::Waiting | TicketPhase::Queued)
+            || (t.phase == TicketPhase::External && t.reason == CLAIMED_ELSEWHERE);
+        if t.role == TicketRole::Verify || !free || t.start_now {
+            continue;
+        }
+        let Some(session) = on(&t.issue_id) else {
+            continue;
+        };
+        t.phase = TicketPhase::Building;
+        t.reason.clear();
+        t.session = Some(session.clone());
+        t.adopted = true;
+        t.synced = true;
+        t.started_at = Some(now);
+        events.push(format!("An agent was on {} already: it keeps it", t.key));
+        taken.push(session);
+    }
+    for e in events {
+        run.log(now, e);
+    }
+    taken
+}
+
 /// Follow a working build or fix ticket: its loop and session say where it
 /// is. `None` for `view` is a session that no longer exists. Returns what to
 /// log when the ticket finished.
@@ -170,6 +203,18 @@ pub fn follow(
     if ticket.state.is_closed() {
         let phase = closed_phase(ticket.state);
         return finish(ticket, phase, String::new());
+    }
+    if ticket.adopted && view.is_none_or(|v| v.closed) {
+        // The person's own agent: that it closed says nothing went wrong.
+        ticket.adopted = false;
+        ticket.session = None;
+        ticket.started_at = None;
+        ticket.loop_phase = None;
+        ticket.phase = TicketPhase::Waiting;
+        return Some(format!(
+            "The agent on {} closed: it waits again",
+            ticket.key
+        ));
     }
     if ticket.session.is_none() {
         // A start that never answered: the daemon restarted mid-start.
@@ -224,6 +269,14 @@ pub fn follow(
 /// session gone without one abandons it.
 pub fn follow_qa(run: &mut ProjectRun, view: Option<&SessionView>, now: i64) {
     if run.qa.phase != QaPhase::Testing {
+        // A verdict on the spec as it was before a revision: seen, so the
+        // next round is not judged by it.
+        if run.qa.phase == QaPhase::Waiting
+            && let Some(v) = view.and_then(|v| v.verification.as_ref())
+            && v.verdict.is_some()
+        {
+            run.qa.judged = Some(v.id.clone());
+        }
         sync_verify(run);
         return;
     }
@@ -393,6 +446,10 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
     // ticket on its own; a person's Start now still does.
     let gated = run.wireframe_gate.is_some();
     for t in queued {
+        // Not even Start now: its text is about to change.
+        if run.revision_hold.holds(&t.key) {
+            continue;
+        }
         if t.start_now {
             out.start.push(t.issue_id.clone());
         } else if gated {
@@ -409,7 +466,7 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
         .filter(|t| t.role != TicketRole::Verify)
         .collect();
     let builds_done = builds.iter().all(|t| t.phase.unblocks());
-    if !builds_done || run.tickets.is_empty() {
+    if !builds_done || run.tickets.is_empty() || run.revision_hold.qa.is_some() {
         return out;
     }
     if run.verify().is_none() {
@@ -417,6 +474,8 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
         return out;
     }
     match run.qa.phase {
+        // A round a revision made void: the same agent tests again.
+        QaPhase::Waiting if run.qa.session.is_some() => out.rerun_qa = true,
         QaPhase::Waiting => out.start_qa = true,
         QaPhase::Passed => {
             // The run ends on the tick after the close-out was tried.
@@ -1399,5 +1458,26 @@ mod tests {
             r.status = status;
             assert!(!plan(&mut r, &[]).close);
         }
+    }
+
+    #[test]
+    fn an_agent_that_was_on_a_ticket_keeps_it_and_the_run_takes_it_back_once_it_closes() {
+        let mut r = run();
+        let on = |issue: &str| (issue == "a").then(|| "mine".to_string());
+        assert_eq!(adopt(&mut r, on, 1), ["mine"]);
+        assert!(adopt(&mut r, on, 1).is_empty(), "once");
+        let claimed = ["a".to_string()];
+        assert!(!plan(&mut r, &claimed).start.contains(&"a".to_string()));
+        assert_eq!(phase(&r, "ENG-1"), TicketPhase::Building);
+        let closed = SessionView {
+            closed: true,
+            ..Default::default()
+        };
+        let t = r.ticket_mut("ENG-1").unwrap();
+        follow(t, Some(&closed), LoopGoal::Merged, 2);
+        assert_eq!(
+            (t.phase, t.session.as_deref()),
+            (TicketPhase::Waiting, None)
+        );
     }
 }

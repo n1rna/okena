@@ -34,3 +34,5 @@ on either side.
 - 0013 — [Claim a ticket in the tracker before any machine works on it](0013-ticket-claims.md) — accepted (2026-12-14)
 - 0014 — [Schedules and triggers live in cmd-twr; okena exposes actions and owns agent management](0014-schedules-and-triggers-live-in-cmd-twr.md) — accepted (2026-12-20)
 - 0015 — [Share Claude accounts between machines as long-lived tokens in each AI proxy](0015-share-claude-accounts-as-long-lived-tokens.md) — accepted (2026-12-24)
+- 0016 — [Lines belong to the person, the curator proposes](0016-lines-belong-to-the-person.md) — accepted (2026-12-25)
+- 0017 — [Code delivers revisions, agents judge them](0017-code-delivers-spec-revisions.md) — accepted (2026-12-25)

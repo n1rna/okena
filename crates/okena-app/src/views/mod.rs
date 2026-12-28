@@ -10,15 +10,17 @@
 //! The per-window view is in this module as `window.rs`.
 
 // Submodules
+pub mod agent_beside;
+pub mod agent_chat;
 pub(crate) mod agent_jump;
 pub mod agent_session;
-pub mod agent_chat;
 pub mod agent_studio;
 pub mod canvas_kit;
 pub mod chrome;
 pub mod components;
 pub mod extension_agents;
 pub mod extensions_page;
+pub(crate) mod factory_mirror;
 pub mod fleet;
 pub mod harness;
 pub(crate) mod host_route;

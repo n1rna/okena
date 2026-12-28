@@ -16,8 +16,7 @@ use gpui::*;
 use gpui_component::{h_flex, v_flex};
 use okena_core::api::ActionRequest;
 use okena_core::project_run::{
-    MAX_PARALLEL, ProjectRun, QaPhase, RunControl, RunStatus,
-    TicketPhase,
+    MAX_PARALLEL, ProjectRun, QaPhase, RunControl, RunStatus, TicketPhase,
 };
 use okena_core::tasks::TaskGroup;
 use okena_transport::remote_action::RemoteActionClient;
@@ -247,6 +246,7 @@ impl HarnessPane {
             group_id: group.id.clone(),
             title: group.name.clone(),
             url: group.url.clone(),
+            change: None,
         };
         self.request_broker.update(cx, |broker, cx| {
             broker.push_overlay_request(
@@ -495,7 +495,10 @@ pub(super) fn pick_repo(repos: &[(String, String)], hints: &[String]) -> Option<
     let inside = |hint: &str, root: &str| {
         let root = root.trim_end_matches('/');
         !root.is_empty()
-            && (hint == root || hint.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
+            && (hint == root
+                || hint
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('/')))
     };
     hints.iter().find_map(|hint| {
         let hint = hint.trim_end_matches('/');
@@ -516,7 +519,14 @@ mod tests {
         let choices = agent_choices(Some("/opt/bin/codex"));
         assert_eq!(
             choices,
-            ["/opt/bin/codex", "claude", "copilot", "opencode", "agy", "cursor-agent"]
+            [
+                "/opt/bin/codex",
+                "claude",
+                "copilot",
+                "opencode",
+                "agy",
+                "cursor-agent"
+            ]
         );
         let choices = agent_choices(None);
         assert_eq!(choices.first().map(String::as_str), Some("claude"));
@@ -543,7 +553,10 @@ mod tests {
 
     #[test]
     fn a_run_starts_in_the_repository_its_change_lives_in() {
-        assert_eq!(pick_repo(&repos(), &["/src/acme".into()]).as_deref(), Some("api"));
+        assert_eq!(
+            pick_repo(&repos(), &["/src/acme".into()]).as_deref(),
+            Some("api")
+        );
     }
 
     #[test]
@@ -554,13 +567,20 @@ mod tests {
 
     #[test]
     fn the_deepest_repository_wins_and_a_shared_prefix_is_not_a_parent() {
-        assert_eq!(pick_repo(&repos(), &["/src/acme/tools/x".into()]).as_deref(), Some("tools"));
+        assert_eq!(
+            pick_repo(&repos(), &["/src/acme/tools/x".into()]).as_deref(),
+            Some("tools")
+        );
         assert_eq!(pick_repo(&repos(), &["/src/acme-webby".into()]), None);
     }
 
     #[test]
     fn the_first_hint_that_lands_in_a_repository_wins() {
-        let hints = ["/elsewhere".to_string(), "/src/acme-web/".into(), "/src/acme".into()];
+        let hints = [
+            "/elsewhere".to_string(),
+            "/src/acme-web/".into(),
+            "/src/acme".into(),
+        ];
         assert_eq!(pick_repo(&repos(), &hints).as_deref(), Some("web"));
     }
     use okena_core::project_run::{ProjectRun, ProjectRunSpec, RunStatus, RunTicket, TicketPhase};

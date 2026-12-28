@@ -14,7 +14,7 @@ use gpui::App;
 use std::collections::{HashMap, HashSet};
 
 use super::Sidebar;
-use super::active_agents_view::GlobalFleetMap;
+use super::active_agents_view::placed_map;
 use super::agents_section::SessionRow;
 use crate::agent_card::AgentTier;
 use okena_workspace::state::AgentSortMode;
@@ -100,13 +100,17 @@ impl Sidebar {
             })
             .collect();
         out.extend(system);
-        out.extend(self.snoozed_sessions(cx).into_iter().map(|(id, _, _)| OutlineRow {
-            id,
-            depth: 0,
-            section: SNOOZED_SECTION.to_string(),
-            shown: false,
-            needs_you: false,
-        }));
+        out.extend(
+            self.snoozed_sessions(cx)
+                .into_iter()
+                .map(|(id, _, _)| OutlineRow {
+                    id,
+                    depth: 0,
+                    section: SNOOZED_SECTION.to_string(),
+                    shown: false,
+                    needs_you: false,
+                }),
+        );
         out
     }
 
@@ -138,7 +142,10 @@ impl Sidebar {
     /// review its running parent takes.
     pub(super) fn session_needs_you(&self, id: &str, cx: &App) -> bool {
         let workspace = self.workspace.read(cx);
-        let Some((p, role)) = workspace.project(id).and_then(|p| Some((p, p.agent_role()?))) else {
+        let Some((p, role)) = workspace
+            .project(id)
+            .and_then(|p| Some((p, p.agent_role()?)))
+        else {
             return false;
         };
         let parent_takes = p
@@ -293,7 +300,8 @@ impl Sidebar {
         let mut members: Vec<(Vec<Placed>, agent_groups::Member)> = Vec::new();
         let mut used = 1;
         while used < rows.len() && rows[used].depth > root.depth {
-            let (placed, consumed) = self.outline_group(&rows[used..], takes_below, true, folds, cx);
+            let (placed, consumed) =
+                self.outline_group(&rows[used..], takes_below, true, folds, cx);
             let consumed = consumed.max(1);
             let subtree = &rows[used..used + consumed];
             let member = agent_groups::Member {
@@ -316,7 +324,8 @@ impl Sidebar {
         }];
         let infos: Vec<agent_groups::Member> = members.iter().map(|(_, m)| *m).collect();
         let folded = folds.contains(&root.info.id);
-        let places = agent_groups::place_members(&infos, folded, self.finished_open.contains(&root.info.id));
+        let places =
+            agent_groups::place_members(&infos, folded, self.finished_open.contains(&root.info.id));
         let (mut listed, mut finished, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
         for ((placed, _), place) in members.into_iter().zip(places) {
             let (into, in_view) = match place {
@@ -349,11 +358,16 @@ impl Sidebar {
         } else {
             self.active_agents_order.clone()
         };
-        let map = cx.try_global::<GlobalFleetMap>().and_then(|g| g.0.clone());
+        let map = placed_map(self.workspace.read(cx).projects(), cx);
         let topic_of_session: HashMap<&str, &str> = map
             .iter()
             .flat_map(|map| map.topics.iter())
-            .flat_map(|topic| topic.sessions.iter().map(move |s| (s.as_str(), topic.id.as_str())))
+            .flat_map(|topic| {
+                topic
+                    .sessions
+                    .iter()
+                    .map(move |s| (s.as_str(), topic.id.as_str()))
+            })
             .collect();
         let blocks = active_agents::gather_topics(&order, |group| {
             groups

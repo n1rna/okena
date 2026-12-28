@@ -322,7 +322,10 @@ impl HarnessPane {
             .and_then(|id| self.workspace.read(cx).project(id).map(|p| p.path.clone()))
             .unwrap_or_default();
         if kind != StartKind::Run && repo.is_none() {
-            self.report_error("Add the project's repository to okena first: the agent works in it", cx);
+            self.report_error(
+                "Add the project's repository to okena first: the agent works in it",
+                cx,
+            );
             return;
         }
         let description = self.project_description(&group);
@@ -331,6 +334,7 @@ impl HarnessPane {
         let container = group.name.clone();
         let link_to = group.url.clone().unwrap_or_else(|| group.name.clone());
         let provider = self.tasks.provider.clone();
+        let on_change = change.clone();
 
         if let Some(l) = self.launcher_mut() {
             l.busy = true;
@@ -345,6 +349,7 @@ impl HarnessPane {
                 };
                 let link = |project_id: String| {
                     let spec = SpecLink {
+                        change: on_change.clone(),
                         linear_project: Some(link_to.clone()),
                         ..Default::default()
                     };
@@ -531,12 +536,11 @@ impl HarnessPane {
                     .rounded(px(4.0))
                     .when(on, |d| d.bg(rgb(t.bg_hover)))
                     .when(!on, |d| d.hover(|s| s.bg(with_alpha(t.bg_hover, 0.5))))
-                    .child(
-                        svg()
-                            .path(k.icon())
-                            .size(px(13.0))
-                            .text_color(rgb(if on { t.text_primary } else { t.text_muted })),
-                    )
+                    .child(svg().path(k.icon()).size(px(13.0)).text_color(rgb(if on {
+                        t.text_primary
+                    } else {
+                        t.text_muted
+                    })))
                     .child(
                         div()
                             .text_size(ui_text_md(cx))
@@ -574,7 +578,10 @@ impl HarnessPane {
                 .rounded(px(4.0))
                 .text_size(ui_text_ms(cx))
                 .text_color(rgb(if warn { t.warning } else { t.text_primary }))
-                .bg(with_alpha(if warn { t.warning } else { t.text_muted }, 0.12))
+                .bg(with_alpha(
+                    if warn { t.warning } else { t.text_muted },
+                    0.12,
+                ))
                 .hover(|s| s.bg(rgb(t.bg_hover)))
                 .child(text)
                 .on_click(cx.listener(move |this, _, _window, cx| {
@@ -628,28 +635,44 @@ impl HarnessPane {
                 .find(|(id, _)| *id == machine)
                 .map(|(_, n)| n.clone())
                 .unwrap_or_else(|| machine.clone());
-            choices = choices
-                .child(word("on"))
-                .child(pick("project-start-machine", name, false, cx, cycle_machine));
+            choices = choices.child(word("on")).child(pick(
+                "project-start-machine",
+                name,
+                false,
+                cx,
+                cycle_machine,
+            ));
         }
         if kind == StartKind::Run {
             choices = choices
                 .child(word("·"))
-                .child(pick("project-start-fewer", "−".into(), false, cx, |this, _| {
-                    if let Some(l) = this.launcher_mut() {
-                        l.max_parallel = l.max_parallel.saturating_sub(1).max(1);
-                    }
-                }))
+                .child(pick(
+                    "project-start-fewer",
+                    "−".into(),
+                    false,
+                    cx,
+                    |this, _| {
+                        if let Some(l) = this.launcher_mut() {
+                            l.max_parallel = l.max_parallel.saturating_sub(1).max(1);
+                        }
+                    },
+                ))
                 .child(word(&format!(
                     "{} worker{}",
                     l.max_parallel,
                     if l.max_parallel == 1 { "" } else { "s" }
                 )))
-                .child(pick("project-start-more", "+".into(), false, cx, |this, _| {
-                    if let Some(l) = this.launcher_mut() {
-                        l.max_parallel = (l.max_parallel + 1).min(MAX_PARALLEL);
-                    }
-                }))
+                .child(pick(
+                    "project-start-more",
+                    "+".into(),
+                    false,
+                    cx,
+                    |this, _| {
+                        if let Some(l) = this.launcher_mut() {
+                            l.max_parallel = (l.max_parallel + 1).min(MAX_PARALLEL);
+                        }
+                    },
+                ))
                 .child(word("until"))
                 .child(pick(
                     "project-start-goal",
@@ -784,7 +807,9 @@ fn cycle_machine(this: &mut HarnessPane, cx: &mut Context<HarnessPane>) {
     let machines = this.run_machines(cx);
     let current = this.launcher_choices(l, cx).0;
     let at = machines.iter().position(|(id, _)| *id == current);
-    let next = machines[at.map_or(0, |i| (i + 1) % machines.len())].0.clone();
+    let next = machines[at.map_or(0, |i| (i + 1) % machines.len())]
+        .0
+        .clone();
     if let Some(l) = this.launcher_mut() {
         l.machine = Some(next);
         l.repo = None;
@@ -829,7 +854,10 @@ mod tests {
     #[test]
     fn the_model_cycles_through_the_agents_choices_and_back_to_its_default() {
         assert_eq!(next_model("claude", None).as_deref(), Some("haiku"));
-        assert_eq!(next_model("claude", Some("haiku")).as_deref(), Some("sonnet"));
+        assert_eq!(
+            next_model("claude", Some("haiku")).as_deref(),
+            Some("sonnet")
+        );
         assert_eq!(next_model("claude", Some("opus")), None);
         assert_eq!(next_model("/usr/bin/unknown-agent", None), None);
     }
@@ -843,7 +871,11 @@ mod tests {
 
     #[test]
     fn the_agent_is_told_the_project_and_where_to_file_tickets() {
-        let mut group = TaskGroup::new(okena_core::tasks::GroupAxis::Project, "p1", "GCP CI runners");
+        let mut group = TaskGroup::new(
+            okena_core::tasks::GroupAxis::Project,
+            "p1",
+            "GCP CI runners",
+        );
         group.url = Some("https://linear.app/x/project/gcp".into());
         let context = project_context(&group, Some("Move CI to GCP."), &[]);
         assert!(context.contains("\"GCP CI runners\" (https://linear.app/x/project/gcp)"));
@@ -869,7 +901,10 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert_eq!(spec_root_for(&origins, "/src/acme/").as_deref(), Some("spec:path:/src/acme"));
+        assert_eq!(
+            spec_root_for(&origins, "/src/acme/").as_deref(),
+            Some("spec:path:/src/acme")
+        );
         assert_eq!(spec_root_for(&origins, "/src/other"), None);
     }
 }

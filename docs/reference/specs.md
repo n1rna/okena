@@ -180,6 +180,52 @@ Each agent the process dispatches, by an intake label (through cmd-twr) or `oken
 [claims its ticket](automations.md#ticket-claims) as it starts, so a ticket
 already worked on, here or on another machine, is not started twice.
 
+### The spec owner
+
+A change has one **spec owner** (`okena_core::factory::SpecOwner`): the
+session that answers for it from shaping until it is archived, and the only
+agent that edits it. It writes no product code and starts no agents. The
+daemon keeps the owners in `automations_state.json` (`factory.owners`, by the
+origin's Library key and the change), so they outlive a restart.
+
+Opening it (`ActionRequest::Factory`, `owner_open { root, change, message? }`)
+takes the first of these and replies `{project_id, started}`:
+
+1. The recorded owner, while its session is open. Its agent is resumed when it
+   had stopped.
+2. An open session started as the owner (`AgentPurpose::SpecOwner`), found when
+   the daemon went away between starting it and recording it.
+3. The open session that shaped the change: a Library draft of it, or the one
+   `spec_build_start` started. No other agent is started.
+4. A new session `Spec owner: <change>` in the origin's directory, on the
+   [`spec-owner`](knowledge.md#flows) flow: the change's files, its revisions so
+   far, and its project run with every ticket's phase. The record is saved
+   before the start is sent.
+
+`root` is a Library key or a directory (the root or a worktree of it).
+Two origins that each hold a change of one name have an owner each; a root that
+does not hold the change finds its owner by the change's name.
+
+A message is not typed at an owner that sits on a permission prompt, where it
+could answer it: it is kept, `queued` in the reply, and sent once the owner
+asks nothing. A question the owner ended its turn on is answered by it.
+
+A shaping session owns the change it names now: when it renames its change, its
+record for the old name goes.
+
+A shaping session also becomes the owner by itself, checked each minute: once
+it names its change, or when a [project run](automations.md#project-runs) starts
+on the change. Nothing is typed at it then. It is told what an owner does
+(`spec-owner-adopt`) with the next message sent to it through okena; its own
+brief already says that it stays on (`spec-owner-stay`).
+
+The owner weighs a change of the spec against the tickets and their workers,
+which it may read and not steer, and proposes it with
+`okena_propose_revision`. okena delivers what the person agrees to. A run's
+workers and lead are told not to edit the change's files; the lead may message
+the owner of its own change (`okena_list_sessions` marks it `spec_owner`).
+After QA the [close-out](automations.md#closing-the-change) goes to the owner.
+
 ### How a change is verified
 
 The `spec-build` and `session-to-spec` briefs have the agent ask the author how

@@ -16,6 +16,8 @@ Follow OpenSpec conventions (https://github.com/Fission-AI/OpenSpec):
 
 Read the existing `openspec/specs/` before proposing. Prefer plain Markdown and keep it short. Ask me about anything ambiguous rather than inventing requirements.{store_note}{references}{context}
 
+{>spec-owner-stay}
+
 {>context-lookup}
 
 {>reporting}

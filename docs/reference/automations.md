@@ -648,6 +648,14 @@ Each minute, and right after any control, an active run:
      already failed, else a **build** ticket.
    - A ticket closed in Linear is done (or skipped when canceled), whatever
      the run thought.
+   - An open session on this machine already working on a build or fix ticket
+     nobody was started for **keeps it** (`decide::adopt`): the run follows it
+     and starts no second agent, sets no loop on it, and nests it under the
+     lead unless another session started it. When it closes before the ticket
+     is done, the ticket waits for its turn again. The lead's brief lists the
+     agents that were on the work before it (`project-run-lead-others`).
+   - The lead is linked to the run's change and Linear project, so the agents
+     it starts are [on the same work](fleet.md#agents-on-the-same-work).
 2. **Follows each started ticket** through its session:
    - the loop's `merged`, or `done` for `reviewed`, makes it **done**;
    - a failed loop, a session closed before the goal, or a deleted session
@@ -724,8 +732,11 @@ Each minute, and right after any control, an active run:
 
 ### Closing the change
 
-A run whose spec has a `change` starts one more agent once QA passed, before
-it ends: a session `Close <change>` on the `spec-close` flow, with the run's
+A run whose spec has a `change` has it closed once QA passed, before it ends.
+When the change's [spec owner](specs.md#the-spec-owner) is open, the
+`spec-close` brief is sent to it (`spec-owner-close`) and `session` below is
+the owner's. While the owner asks you something the run waits with it. When
+none is open, or its agent cannot be reached, the run starts one more agent: a session `Close <change>` on the `spec-close` flow, with the run's
 agent and model, in the repository's main checkout. The brief has it cut its
 own worktree from the base branch, so neither that checkout nor QA's leftovers
 get into the pull request. It is told QA's steps with their outcomes and
@@ -742,13 +753,18 @@ agent; only then does it request one reviewer and turn on auto-merge. okena
 does not watch the PR for that: an agent that is idle learns of a PR marked
 ready the next time it is messaged.
 
+After a [revision](#revisions) made a close-out void (`close.before` is the
+session that did it) the brief starts with `spec-close-again`: update the
+archive pull request that is open, back to draft, instead of stopping at it. It
+goes to the owner, else to that session while it is open, else to a new agent.
+
 It is tried once, kept on the run as `close` (`phase`, `session`, `reason`):
 
 | `phase` | Means |
 |---|---|
 | `waiting` | QA has not passed, or the run has no change. Not written to the file. |
 | `starting` | Saved before the start is sent. Found again after a restart it becomes `failed`, since that agent may be running: it is never started twice. |
-| `started` | The agent was started (`session`). The run ends as done on its next tick and does not follow it further. |
+| `started` | The agent was started, or the spec owner told (`session`). The run ends as done on its next tick and does not follow it further. |
 | `failed` | It could not be started (`reason`). The run still ends as done; its last event, a warning toast and its attention line say the change was not closed. |
 
 A paused run closes its change once resumed. A run that finished before this
@@ -769,6 +785,103 @@ Controls (`ActionRequest::ProjectRunControl { run_id, control }`):
 `ActionRequest::ProjectRunStatus { group_id }` lists the runs, active first,
 from a snapshot the loop publishes on every save, so it answers at once even
 while a minute is busy. `supervisor_status` shows them under `runs`.
+
+## Revisions
+
+A revision is a numbered change of a spec that a person agreed to
+(`okena_core::factory::Revision`). okena brings it to every ticket it affects
+and keeps track of who confirmed
+([ADR-0017](../decisions/0017-code-delivers-spec-revisions.md)). The decisions
+are `okena_automations::revisions`; the I/O is the daemon's
+`automations/revisions.rs`.
+
+1. **Proposed.** The spec's owner calls `okena_propose_revision` with a
+   summary, the lines that changed and one part per affected ticket. Only the
+   session kept as the change's owner may, for the change it names now. Each
+   ticket must be in the change's run, once, and not skipped or cancelled. The
+   effect is corrected to where the ticket is, and the reply
+   says so (`corrected`). A new proposal replaces the open one under a new
+   number. You get a notification; no agent hears of it.
+2. **Agreed or rejected** (`FactoryCall::RevisionDecide`). A rejection is told
+   to the owner. Agreeing looks at the tickets again, since they may have
+   moved, and delivery starts right after the answer.
+
+| Where the ticket is | Effect | What okena does | Confirmed when |
+|---|---|---|---|
+| An agent is on it | `steer` | Holds its merge, then messages the agent (`revision-steer`) | It calls `okena_ack_revision` and its pull request has a new commit since it was told, or it passes `no_change` |
+| Not started, failed, or QA's ticket | `rebrief` | Adds a "Revision N" section to the ticket. The ticket does not start before that | It is rewritten |
+| Finished | `follow_up` | Files a ticket under it, in the run | It is filed (`note` is its key) |
+| No longer needed (the owner says) | `drop` | Asks you. Yes stops its agent and loop, leaves it out of the run and cancels it; no keeps it | You answer |
+
+A ticket skipped, cancelled or dropped before its part is through needs nothing
+more: the part is confirmed ("its ticket was left out"), never filed again.
+
+A spec is its origin and its change: two repositories may each have a change of
+one name. A run keeps the origin its repository holds the change in
+(`ProjectRun::spec_root`), looked up when it starts and at each proposal; one
+without it goes by the change's name. Revision numbers count on across origins,
+since an id names the change only.
+
+A ticket worked on outside the run is rewritten and then shown to you, since
+okena cannot reach that agent. An agent started on a ticket after the
+agreement has the ticket's agreed revisions in its brief (`revision-brief`).
+
+**Silence and trouble.** Each minute okena looks at every part that is not
+through:
+
+- An agent idle for 10 minutes without an answer is reminded
+  (`revision-nudge`), at most twice. After that the part needs you. An agent
+  started before okena had `okena_ack_revision` cannot answer until it is
+  restarted; the messages ask it to say so, and the part's note names it.
+- An agent that confirmed is held until its pull request's head differs from
+  the one it had when it was told (`RevisionPart::told_head`). It is reminded
+  the same way (`revision-nudge-push`). With no pull request then, its word
+  counts.
+- An agent that asks you something is never typed at: the part stays `waiting`
+  with its merge held, and is sent once you answered. The same goes for a
+  withdrawal, a rejection and what the lead is told; those are kept in
+  `automations_state.json` (`held_messages`) until the session asks nothing.
+- An objection holds the merge, and is shown to you and to the run's lead. It
+  stays until you settle it. An agent briefed with the revision may object too.
+- A worker that failed or was closed turns its part into a `rebrief`; one
+  whose pull request merged anyway turns it into a `follow_up`.
+- A message or a new ticket is saved as begun before it is sent. One that a
+  restart cut off needs you ("may not have been delivered"); okena never
+  sends it twice by itself.
+
+For a part that needs you, `RevisionPartAnswer` with yes sends it again, by
+where the ticket is then, and with no takes it as confirmed. An agent started
+before you had it sent again is told, even when its brief had the revision.
+
+**What waits meanwhile.**
+
+- A part that is not through holds its ticket's merge, whatever it asks: a drop
+  you have not answered and an objection too. Only the session that works on
+  the ticket is held, not a coordinator or a helper linked to it.
+- The worker's [loop](#loops) does not arm auto-merge, disarms one that is
+  armed, whoever armed it, and does not end as reviewed. After the
+  confirmation a `merged` loop arms it again on its next minute. A `reviewed`
+  loop does not, so auto-merge you had turned on yourself stays off.
+- Without a running loop (stopped, or loops turned off) okena reads the pull
+  request itself each minute and turns its auto-merge off. Nothing turns it on
+  again afterwards. When that fails the part needs you ("okena cannot hold its
+  pull request"); sent again, it goes out all the same.
+- The run starts no QA, no close-out and does not end while a part is not
+  through or a follow-up is not built (`ProjectRun::revision_hold`). A QA
+  round that was testing, or had passed, does not count, not against
+  `max_qa_rounds` either: QA runs again afterwards, and a run that was done
+  goes on. An archive pull request from before has its auto-merge turned off,
+  and is [updated](#closing-the-change) after the next pass.
+
+**The run's lead** is told of each revision once (`revision-builder`), and
+again when a worker objects or stays silent (`revision-builder-part`).
+
+**Taking it back** (`RevisionWithdraw`) lets the merges go, tells the workers
+it reached and the lead, notes it in the tickets that were rewritten, and
+cancels follow-ups nobody started. Tickets that were dropped stay dropped.
+
+Revisions are in `automations_state.json` (`factory.revisions`), the newest 50
+of each change.
 
 ## CLI
 

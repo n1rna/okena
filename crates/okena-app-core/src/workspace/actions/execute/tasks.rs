@@ -3883,6 +3883,29 @@ pub(super) fn start_custom_session(
         // Or about a task that does not exist yet, which the list shows as a
         // placeholder until the agent files it.
         p.task_draft = task_draft;
+        // A spec's owner is on its change from the first snapshot, so it is
+        // listed with the change's agents.
+        if let Some(okena_core::harness::AgentPurpose::SpecOwner { change, .. }) = &purpose {
+            p.agent.get_or_insert_with(Default::default).spec =
+                Some(okena_core::spec_work::SpecLink {
+                    root: Some(root.clone()),
+                    ..okena_core::spec_work::SpecLink::to_change(change.clone())
+                });
+        }
+        // What the person asked for names the spec or the project it is on:
+        // it is listed with the others there from the first snapshot, and
+        // its agent learns of them as it starts.
+        if purpose.is_none() && brief.is_none() {
+            let link = okena_core::spec_work::SpecLink {
+                change: okena_core::spec_work::only_change_in(&goal),
+                linear_project: okena_core::spec_work::only_linear_project_in(&goal),
+                source: Some("its opening prompt".into()),
+                ..Default::default()
+            };
+            if link.change.is_some() || link.linear_project.is_some() {
+                p.agent.get_or_insert_with(Default::default).spec = Some(link);
+            }
+        }
         // Which card started it, so that card — and only that one — lists it.
         p.agent_purpose = purpose;
         // What its own context lookups may see.

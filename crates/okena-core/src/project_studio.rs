@@ -30,8 +30,8 @@ use crate::studio_worktrees::WorktreeFacts;
 use crate::test_env::{EnvState, Target, TestEnvRecord};
 use std::collections::{BTreeMap, HashMap};
 
-/// What a project's studio is centred on: a group of a task provider (a
-/// Linear project), named for the toolbar.
+/// What a spec's page is about, named for the toolbar: a group of a task
+/// provider (a Linear project), or a change no project was made for yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StudioCentre {
     /// The task connection the group is read from.
@@ -39,6 +39,24 @@ pub struct StudioCentre {
     pub group_id: String,
     pub title: String,
     pub url: Option<String>,
+    /// The change, when there is no project: `group_id` is empty then.
+    pub change: Option<String>,
+}
+
+impl StudioCentre {
+    /// The spec `change` before it has a project.
+    pub fn of_change(change: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            change: Some(change.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Whether a task project stands behind it, with tickets and maybe a run.
+    pub fn has_project(&self) -> bool {
+        !self.group_id.is_empty()
+    }
 }
 
 /// What the client knows of an agent session the run started.
@@ -187,7 +205,7 @@ fn loop_words(phase: LoopPhase) -> &'static str {
 }
 
 /// A key's number, for ordering: `ENG-12` after `ENG-9`.
-fn key_number(key: &str) -> u64 {
+pub(crate) fn key_number(key: &str) -> u64 {
     key.rsplit('-')
         .next()
         .and_then(|n| n.parse().ok())

@@ -242,6 +242,7 @@ export type AgentPurpose =
   | { kind: "breakdown" }
   | { kind: "refine" }
   | { kind: "spec_draft"; root: string; change: string }
+  | { kind: "spec_owner"; root: string; change: string }
   | { kind: "spec_edit"; root: string; path: string }
   | { kind: "knowledge_draft"; root: string }
   | { kind: "knowledge_edit"; root: string; path: string }

@@ -117,8 +117,7 @@ pub fn agent_groups(state: &StateResponse, now: u64) -> Vec<AgentGroup> {
     let mut entries: Vec<ActiveAgent> = Vec::new();
     for group in agent_groups::groups_of(&depths) {
         let mut members: Vec<AgentRow> = Vec::new();
-        let ids =
-            std::iter::once((group.root.clone(), 0)).chain(group.members.iter().cloned());
+        let ids = std::iter::once((group.root.clone(), 0)).chain(group.members.iter().cloned());
         for (id, depth) in ids {
             if let Some(p) = by_id.get(id.as_str()) {
                 members.extend(session_rows(p, depth as u32));
@@ -190,7 +189,11 @@ fn session_rows(p: &ApiProject, depth: u32) -> Vec<AgentRow> {
     };
     let activity = card_activity(
         running,
-        split.lead.as_deref().and_then(|lead| p.agent_activity.get(lead)).copied(),
+        split
+            .lead
+            .as_deref()
+            .and_then(|lead| p.agent_activity.get(lead))
+            .copied(),
     );
     let report = p.agent.as_ref();
     // What its loop needs a person for: not the agent's question, so it is
@@ -204,7 +207,9 @@ fn session_rows(p: &ApiProject, depth: u32) -> Vec<AgentRow> {
         terminal_id: split.lead.clone().or_else(|| {
             // Nothing reports yet (a fresh session): its agent pane, else the
             // first terminal, is still where it will run.
-            agent_pane.and_then(Option::clone).or_else(|| terminals.first().cloned())
+            agent_pane
+                .and_then(Option::clone)
+                .or_else(|| terminals.first().cloned())
         }),
         name: listed_name(p).to_string(),
         badge: session_badge(p, split.lead.as_deref()),
@@ -262,7 +267,9 @@ fn session_rows(p: &ApiProject, depth: u32) -> Vec<AgentRow> {
             spec: None,
             activity: activity_name(activity).to_string(),
             tier: tier_name(AgentTier::of(activity)).to_string(),
-            status: report.and_then(|r| r.status.clone()).filter(|s| !s.trim().is_empty()),
+            status: report
+                .and_then(|r| r.status.clone())
+                .filter(|s| !s.trim().is_empty()),
             question: None,
             suggestions: Vec::new(),
             depth: depth + 1,
@@ -332,7 +339,11 @@ fn session_badge(p: &ApiProject, lead: Option<&str>) -> String {
 /// `ProjectData::agent_role`, read off the wire project.
 fn badge(p: &ApiProject) -> Option<&'static str> {
     match &p.agent_purpose {
-        Some(AgentPurpose::SpecDraft { .. } | AgentPurpose::SpecEdit { .. }) => return Some("spec"),
+        Some(
+            AgentPurpose::SpecDraft { .. }
+            | AgentPurpose::SpecOwner { .. }
+            | AgentPurpose::SpecEdit { .. },
+        ) => return Some("spec"),
         Some(
             AgentPurpose::KnowledgeDraft { .. }
             | AgentPurpose::KnowledgeEdit { .. }
@@ -354,7 +365,11 @@ fn badge(p: &ApiProject) -> Option<&'static str> {
         return Some("task");
     }
     if p.custom_session.is_some() {
-        return Some(if p.task_ref.is_some() { "task" } else { "agent" });
+        return Some(if p.task_ref.is_some() {
+            "task"
+        } else {
+            "agent"
+        });
     }
     (p.task_ref.is_some() && p.worktree_info.is_none()).then_some("build")
 }
@@ -463,7 +478,9 @@ mod tests {
             "id": "p", "name": "p", "path": "/src/okena", "show_in_overview": true,
             "layout": null, "terminal_names": {}, "folder_color": "default",
         });
-        base.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        base.as_object_mut()
+            .unwrap()
+            .extend(v.as_object().unwrap().clone());
         serde_json::from_value(base).expect("project")
     }
 
@@ -487,13 +504,18 @@ mod tests {
         let s = state(vec![
             project(json!({ "id": "repo" })),
             project(json!({ "id": "gone", "custom_session": "x", "closed_at": 5 })),
-            project(json!({ "id": "a", "name": "Fix login", "custom_session": "x",
-                            "layout": pane("t1", true) })),
+            project(
+                json!({ "id": "a", "name": "Fix login", "custom_session": "x",
+                            "layout": pane("t1", true) }),
+            ),
         ]);
         let groups = agent_groups(&s, 0);
         assert_eq!(groups.len(), 1);
         let row = &groups[0].members[0];
-        assert_eq!((row.name.as_str(), row.badge.as_str()), ("Fix login", "agent"));
+        assert_eq!(
+            (row.name.as_str(), row.badge.as_str()),
+            ("Fix login", "agent")
+        );
         assert_eq!(row.terminal_id.as_deref(), Some("t1"));
         assert_eq!(row.folder, "okena");
         // Running with nothing reported yet reads as working.
@@ -533,9 +555,11 @@ mod tests {
                 "agent_activity": { "t1": "working", "t2": "needs_input" },
                 "terminal_names": { "t2": "codex" },
             })),
-            project(json!({ "id": "sub", "custom_session": "y", "started_by": "lead",
+            project(
+                json!({ "id": "sub", "custom_session": "y", "started_by": "lead",
                             "layout": pane("t3", true),
-                            "agent_activity": { "t3": "waiting" } })),
+                            "agent_activity": { "t3": "waiting" } }),
+            ),
         ]);
         let groups = agent_groups(&s, 0);
         assert_eq!(groups.len(), 1, "one piece of work");
@@ -543,11 +567,22 @@ mod tests {
         let lines: Vec<(&str, u32, bool, &str)> = g
             .members
             .iter()
-            .map(|m| (m.terminal_id.as_deref().unwrap(), m.depth, m.pane, m.activity.as_str()))
+            .map(|m| {
+                (
+                    m.terminal_id.as_deref().unwrap(),
+                    m.depth,
+                    m.pane,
+                    m.activity.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             lines,
-            [("t1", 0, false, "working"), ("t2", 1, true, "needs_input"), ("t3", 1, false, "waiting")]
+            [
+                ("t1", 0, false, "working"),
+                ("t2", 1, true, "needs_input"),
+                ("t3", 1, false, "waiting")
+            ]
         );
         assert_eq!(g.members[1].name, "codex");
         // The pane agent that asks for you sets the group's section.
@@ -557,14 +592,20 @@ mod tests {
     #[test]
     fn groups_that_need_you_come_first_then_working_then_recent() {
         let s = state(vec![
-            project(json!({ "id": "idle", "custom_session": "x", "layout": pane("a", true),
-                            "agent_activity": { "a": "waiting" }, "last_activity_at": 30 })),
-            project(json!({ "id": "busy", "custom_session": "x", "layout": pane("b", true),
-                            "agent_activity": { "b": "working" }, "last_activity_at": 10 })),
-            project(json!({ "id": "asks", "custom_session": "x", "layout": pane("c", true),
+            project(
+                json!({ "id": "idle", "custom_session": "x", "layout": pane("a", true),
+                            "agent_activity": { "a": "waiting" }, "last_activity_at": 30 }),
+            ),
+            project(
+                json!({ "id": "busy", "custom_session": "x", "layout": pane("b", true),
+                            "agent_activity": { "b": "working" }, "last_activity_at": 10 }),
+            ),
+            project(
+                json!({ "id": "asks", "custom_session": "x", "layout": pane("c", true),
                             "agent_activity": { "c": "needs_input" }, "last_activity_at": 20,
                             "agent": { "question": "Merge it?", "suggestions": [
-                                { "label": "Merge", "instruction": "Merge the PR." } ] } })),
+                                { "label": "Merge", "instruction": "Merge the PR." } ] } }),
+            ),
         ]);
         let groups = agent_groups(&s, 100);
         let roots: Vec<&str> = groups.iter().map(|g| g.root_id.as_str()).collect();
@@ -582,7 +623,10 @@ mod tests {
                         "detached": false, "agent": true },
         }))]);
         let row = &agent_groups(&s, 0)[0].members[0];
-        assert_eq!((row.activity.as_str(), row.tier.as_str()), ("stopped", "idle"));
+        assert_eq!(
+            (row.activity.as_str(), row.tier.as_str()),
+            ("stopped", "idle")
+        );
         assert_eq!(row.terminal_id, None);
     }
 

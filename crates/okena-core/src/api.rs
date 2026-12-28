@@ -632,7 +632,9 @@ pub fn share_repo_pull_requests(statuses: &mut std::collections::HashMap<String,
 /// On receipt: give every project that points at another project's pull
 /// request list its own copy, and clear the pointer. A pointer at a project
 /// that is not there leaves the list `None`.
-pub fn resolve_repo_pull_requests<'a>(statuses: impl IntoIterator<Item = (&'a str, &'a mut ApiGitStatus)>) {
+pub fn resolve_repo_pull_requests<'a>(
+    statuses: impl IntoIterator<Item = (&'a str, &'a mut ApiGitStatus)>,
+) {
     let mut statuses: Vec<(&str, &mut ApiGitStatus)> = statuses.into_iter().collect();
     let lists: std::collections::HashMap<String, Vec<RepoPullRequest>> = statuses
         .iter()
@@ -3457,7 +3459,9 @@ pub enum ActionRequest {
     /// Start one of this machine's residents (`automations.residents`, or
     /// `orchestrator`), or hand back its open session, resuming its agent
     /// when it was stopped. Replies `{project_id, started}`.
-    ResidentOpen { resident: String },
+    ResidentOpen {
+        resident: String,
+    },
     /// Make an open free-form session the session of `resident`, which is
     /// configured first (`automations.residents`), under its `name`. Its agent
     /// runs on, untold. Refused for a session about something else (a task, a
@@ -3469,7 +3473,9 @@ pub enum ActionRequest {
     },
     /// Make a resident's session an ordinary free-form one again; its agent
     /// runs on. Refused for the orchestrator's.
-    ResidentRelease { project_id: String },
+    ResidentRelease {
+        project_id: String,
+    },
     /// The orchestrator: whether it is on, its mode, its session and how that
     /// session is doing, and the wakes sessions have set.
     OrchestratorStatus,
@@ -3491,6 +3497,21 @@ pub enum ActionRequest {
     /// `okena_fleet_publish`), called by the agent in `terminal_id`. Refused
     /// for any session but the curator.
     FleetCuratorTool {
+        terminal_id: String,
+        tool: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+
+    /// What a person asks of the software factory: its lines, a spec's owner,
+    /// a spec's revisions. See [`crate::factory`].
+    Factory {
+        call: crate::factory::FactoryCall,
+    },
+    /// A tool of okena's MCP for spec revisions, called by the agent in
+    /// `terminal_id`: `okena_propose_revision` (a spec's owner) and
+    /// `okena_ack_revision` (a worker it reached).
+    FactoryTool {
         terminal_id: String,
         tool: String,
         #[serde(default)]
@@ -4319,7 +4340,10 @@ mod tests {
         let before = statuses.clone();
 
         share_repo_pull_requests(&mut statuses);
-        assert!(statuses["a"].repo_pull_requests.is_some(), "smallest id carries it");
+        assert!(
+            statuses["a"].repo_pull_requests.is_some(),
+            "smallest id carries it"
+        );
         for id in ["b", "c"] {
             assert!(statuses[id].repo_pull_requests.is_none());
             assert_eq!(statuses[id].repo_pull_requests_from.as_deref(), Some("a"));
@@ -4339,7 +4363,9 @@ mod tests {
         );
     }
 
-    fn shared(statuses: &[(&str, ApiGitStatus)]) -> std::collections::HashMap<String, ApiGitStatus> {
+    fn shared(
+        statuses: &[(&str, ApiGitStatus)],
+    ) -> std::collections::HashMap<String, ApiGitStatus> {
         let mut statuses: std::collections::HashMap<String, ApiGitStatus> = statuses
             .iter()
             .map(|(id, status)| (id.to_string(), status.clone()))
@@ -4363,7 +4389,10 @@ mod tests {
             ("c", ApiGitStatus::default()),
             ("d", ApiGitStatus::default()),
         ]);
-        assert!(GitStatusDelta::between(&sent, &sent).is_empty(), "unchanged");
+        assert!(
+            GitStatusDelta::between(&sent, &sent).is_empty(),
+            "unchanged"
+        );
 
         let c = ApiGitStatus {
             lines_added: 4,
@@ -4384,10 +4413,16 @@ mod tests {
         // Through JSON, onto what the client holds.
         let json = serde_json::to_string(&delta).unwrap();
         let mut held = sent.clone();
-        serde_json::from_str::<GitStatusDelta>(&json).unwrap().apply_to(&mut held);
+        serde_json::from_str::<GitStatusDelta>(&json)
+            .unwrap()
+            .apply_to(&mut held);
         assert_eq!(held, current);
         // An empty delta reads back from an empty object.
-        assert!(serde_json::from_str::<GitStatusDelta>("{}").unwrap().is_empty());
+        assert!(
+            serde_json::from_str::<GitStatusDelta>("{}")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -4408,7 +4443,10 @@ mod tests {
         assert_eq!(delta.changed.keys().collect::<Vec<_>>(), ["a"]);
         let mut held = sent.clone();
         delta.apply_to(&mut held);
-        assert_eq!(resolved(held.clone())["c"].repo_pull_requests, status_with_prs(&[1, 2]).repo_pull_requests);
+        assert_eq!(
+            resolved(held.clone())["c"].repo_pull_requests,
+            status_with_prs(&[1, 2]).repo_pull_requests
+        );
 
         // The carrier goes: the next one carries, the rest are re-pointed.
         let current = shared(&[
@@ -4422,8 +4460,14 @@ mod tests {
         assert_eq!(delta.removed, ["a"]);
         delta.apply_to(&mut held);
         let view = resolved(held);
-        assert_eq!(view["b"].repo_pull_requests, status_with_prs(&[1, 2]).repo_pull_requests);
-        assert_eq!(view["c"].repo_pull_requests, status_with_prs(&[1, 2]).repo_pull_requests);
+        assert_eq!(
+            view["b"].repo_pull_requests,
+            status_with_prs(&[1, 2]).repo_pull_requests
+        );
+        assert_eq!(
+            view["c"].repo_pull_requests,
+            status_with_prs(&[1, 2]).repo_pull_requests
+        );
 
         // The carrier stops showing the list (another branch's repository,
         // say): the pointers move even though their projects did not change.
@@ -4457,10 +4501,20 @@ mod tests {
         status.repo_pull_requests.as_mut().unwrap()[0].ci = Some(summary.clone());
 
         strip_repo_pr_check_details([&mut status]);
-        let listed = status.repo_pull_requests.as_ref().unwrap()[0].ci.as_ref().unwrap();
+        let listed = status.repo_pull_requests.as_ref().unwrap()[0]
+            .ci
+            .as_ref()
+            .unwrap();
         assert!(listed.checks.is_empty());
-        assert_eq!((listed.passed, listed.total, &listed.status), (1, 1, &CiStatus::Success));
-        assert_eq!(status.ci_checks, Some(summary), "a project's own checks are whole");
+        assert_eq!(
+            (listed.passed, listed.total, &listed.status),
+            (1, 1, &CiStatus::Success)
+        );
+        assert_eq!(
+            status.ci_checks,
+            Some(summary),
+            "a project's own checks are whole"
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! Persistent workspace data — projects, folders, layouts.
 
 use crate::hooks_config::HooksConfig;
-use okena_core::worktree_setup::{AssignedPort, WorktreeSetup};
 use crate::window_state::WindowState;
 use okena_core::shell::ShellType;
 use okena_core::theme::FolderColor;
+use okena_core::worktree_setup::{AssignedPort, WorktreeSetup};
 use okena_layout::LayoutNode;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -130,7 +130,11 @@ impl ProjectData {
         // A session refining a document carries only a goal, which on its own
         // would read as free-form.
         match self.agent_purpose {
-            Some(AgentPurpose::SpecDraft { .. } | AgentPurpose::SpecEdit { .. }) => {
+            Some(
+                AgentPurpose::SpecDraft { .. }
+                | AgentPurpose::SpecOwner { .. }
+                | AgentPurpose::SpecEdit { .. },
+            ) => {
                 return Some(AgentRole::Spec);
             }
             // A freeform origin's documents are docs too, so its sessions
@@ -856,7 +860,8 @@ impl ProjectData {
         if !unnamed || !free_form || self.is_closed() {
             return None;
         }
-        agent_title(title, &self.directory_name(), AGENT_TITLE_MAX).filter(|name| name != &self.name)
+        agent_title(title, &self.directory_name(), AGENT_TITLE_MAX)
+            .filter(|name| name != &self.name)
     }
 
     /// Get the display name for a terminal.
@@ -937,7 +942,19 @@ pub fn agent_title(title: &str, fallback: &str, max: usize) -> Option<String> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let generic = ["claude", "claude code", "codex", "opencode", "gemini", "copilot", "agy", "antigravity", "cursor", "cursor agent", "cursor-agent"];
+    let generic = [
+        "claude",
+        "claude code",
+        "codex",
+        "opencode",
+        "gemini",
+        "copilot",
+        "agy",
+        "antigravity",
+        "cursor",
+        "cursor agent",
+        "cursor-agent",
+    ];
     if is_generated_terminal_title(&text)
         || generic.contains(&text.to_lowercase().as_str())
         || text.eq_ignore_ascii_case(fallback)
@@ -1025,11 +1042,20 @@ mod tests {
         p.name = "shop".into();
         p.custom_session = Some("shop".into());
         assert_eq!(
-            p.name_from_agent_title("✳ Fix the checkout flow").as_deref(),
+            p.name_from_agent_title("✳ Fix the checkout flow")
+                .as_deref(),
             Some("Fix the checkout flow")
         );
         // Titles that do not name the work.
-        for title in ["✳ Claude Code", "claude", "shop", "user@host: ~/r", "~/r/shop", "", "⠂ "] {
+        for title in [
+            "✳ Claude Code",
+            "claude",
+            "shop",
+            "user@host: ~/r",
+            "~/r/shop",
+            "",
+            "⠂ ",
+        ] {
             assert_eq!(p.name_from_agent_title(title), None, "{title:?}");
         }
         // Renamed since it started, flagged or not: kept.
@@ -2953,6 +2979,14 @@ mod agent_role_tests {
     fn spec_and_knowledge_are_told_apart_from_free_form() {
         assert_eq!(
             project(serde_json::json!({ "spec_change": "add-login" })).agent_role(),
+            Some(AgentRole::Spec)
+        );
+        // A spec owner is one by its purpose alone.
+        assert_eq!(
+            project(serde_json::json!({ "agent_purpose": {
+                "kind": "spec_owner", "root": "spec:store:plans", "change": "add-login",
+            } }))
+            .agent_role(),
             Some(AgentRole::Spec)
         );
         assert_eq!(

@@ -14,12 +14,16 @@
 use gpui::*;
 use okena_core::session_assets::SessionAsset;
 use okena_core::tasks::{Task, TaskId, TaskRef};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct KnownTasks {
     /// The provider's name for each task's state.
     states: HashMap<TaskId, String>,
+    /// Each task's labels, by its display key: what the lines' label rules
+    /// go by.
+    labels: HashMap<String, Vec<String>>,
 }
 
 impl KnownTasks {
@@ -42,29 +46,44 @@ pub fn entity(cx: &mut App) -> Entity<KnownTasks> {
     known
 }
 
-/// Remember the state of tasks just loaded.
+/// The labels of every task heard of, by display key.
+pub fn labels(cx: &App) -> Cow<'_, HashMap<String, Vec<String>>> {
+    cx.try_global::<GlobalKnownTasks>()
+        .map(|g| Cow::Borrowed(&g.0.read(cx).labels))
+        .unwrap_or_default()
+}
+
+/// Remember the state and labels of tasks just loaded.
 ///
 /// Merges rather than replaces: tasks arrive from several places, and a load
 /// of one set must not forget the others. Observers are notified only when a
-/// state actually changed.
+/// state actually changed; labels move work between lines, so a change of
+/// those redraws the windows.
 pub fn remember<'a>(tasks: impl IntoIterator<Item = &'a Task>, cx: &mut App) {
-    let loaded: Vec<(TaskId, String)> = tasks
-        .into_iter()
-        .map(|t| (t.id.clone(), state_name(t)))
-        .collect();
+    let loaded: Vec<(&Task, String)> = tasks.into_iter().map(|t| (t, state_name(t))).collect();
     if loaded.is_empty() {
         return;
     }
     entity(cx).update(cx, |known, cx| {
-        let mut changed = false;
-        for (id, state) in loaded {
-            if known.states.get(&id) != Some(&state) {
-                known.states.insert(id, state);
+        let (mut changed, mut relabelled) = (false, false);
+        for (task, state) in loaded {
+            if known.states.get(&task.id) != Some(&state) {
+                known.states.insert(task.id.clone(), state);
                 changed = true;
+            }
+            let had = known.labels.get(&task.display_key);
+            if had.map_or(&[][..], Vec::as_slice) != task.labels {
+                known
+                    .labels
+                    .insert(task.display_key.clone(), task.labels.clone());
+                relabelled = true;
             }
         }
         if changed {
             cx.notify();
+        }
+        if relabelled {
+            cx.refresh_windows();
         }
     });
 }

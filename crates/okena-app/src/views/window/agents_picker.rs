@@ -12,11 +12,11 @@ use std::collections::{HashMap, HashSet};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
+use okena_core::agent_activity::AgentActivity;
 use okena_ui::simple_input::{InputChangedEvent, SimpleInput, SimpleInputState};
 use okena_ui::theme::theme;
-use okena_views_sidebar::look;
 use okena_ui::tokens::{ui_text_md, ui_text_ms};
-use okena_core::agent_activity::AgentActivity;
+use okena_views_sidebar::look;
 use okena_workspace::state::active_agents::{self, ActiveAgent, AgentTier};
 
 use crate::workspace::focus::FocusManager;
@@ -52,7 +52,10 @@ pub(crate) type PickerGroup = Vec<(usize, usize)>;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PickerBlock {
     Group(PickerGroup),
-    Topic { topic: String, groups: Vec<PickerGroup> },
+    Topic {
+        topic: String,
+        groups: Vec<PickerGroup>,
+    },
 }
 
 /// What the picker lists, laid out like the sidebar's Active view.
@@ -87,7 +90,10 @@ pub(crate) fn picker_list(
         } else {
             entries[indices[0]].activity
         },
-        last_activity_at: indices.iter().filter_map(|&i| entries[i].last_activity_at).max(),
+        last_activity_at: indices
+            .iter()
+            .filter_map(|&i| entries[i].last_activity_at)
+            .max(),
     };
     let in_order = |groups: Vec<PickerGroup>| -> Vec<PickerGroup> {
         let agents = groups
@@ -115,12 +121,18 @@ pub(crate) fn picker_list(
             .collect();
         return PickerList {
             needs_you: Vec::new(),
-            blocks: in_order(matches).into_iter().map(PickerBlock::Group).collect(),
+            blocks: in_order(matches)
+                .into_iter()
+                .map(PickerBlock::Group)
+                .collect(),
         };
     }
 
-    let index_of: HashMap<&str, usize> =
-        entries.iter().enumerate().map(|(i, e)| (e.id.as_str(), i)).collect();
+    let index_of: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.as_str(), i))
+        .collect();
     let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, entry) in entries.iter().enumerate() {
         if let Some(parent) = &entry.parent {
@@ -159,10 +171,15 @@ pub(crate) fn picker_list(
     let blocks = active_agents::gather_topics(&rows, |id| group_topic.get(id).cloned())
         .into_iter()
         .filter_map(|block| match block {
-            active_agents::ActiveBlock::Single((_, id)) => by_id.remove(&id).map(PickerBlock::Group),
+            active_agents::ActiveBlock::Single((_, id)) => {
+                by_id.remove(&id).map(PickerBlock::Group)
+            }
             active_agents::ActiveBlock::Topic { topic, rows } => Some(PickerBlock::Topic {
                 topic,
-                groups: rows.into_iter().filter_map(|(_, id)| by_id.remove(&id)).collect(),
+                groups: rows
+                    .into_iter()
+                    .filter_map(|(_, id)| by_id.remove(&id))
+                    .collect(),
             }),
         })
         .collect();
@@ -208,7 +225,11 @@ fn push_tree(
         return;
     }
     rows.push((index, depth));
-    for &child in children.get(entries[index].id.as_str()).into_iter().flatten() {
+    for &child in children
+        .get(entries[index].id.as_str())
+        .into_iter()
+        .flatten()
+    {
         push_tree(child, depth + 1, entries, children, seen, rows);
     }
 }
@@ -363,17 +384,30 @@ impl AgentsPicker {
             .py(px(5.0))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(shown, |d| d.bg(okena_ui::theme::with_alpha(t.button_primary_bg, 0.12)))
+            .when(shown, |d| {
+                d.bg(okena_ui::theme::with_alpha(t.button_primary_bg, 0.12))
+            })
             .hover(|s| s.bg(rgb(t.bg_hover)))
-            .child(look::state_indicator(&format!("picker-{section}-{id}"), state, color))
+            .child(look::state_indicator(
+                &format!("picker-{section}-{id}"),
+                state,
+                color,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(okena_ui::tokens::ui_text(if depth > 0 { 12.5 } else { 13.0 }, cx))
+                    .text_size(okena_ui::tokens::ui_text(
+                        if depth > 0 { 12.5 } else { 13.0 },
+                        cx,
+                    ))
                     .when(attention, |d| d.font_weight(FontWeight::MEDIUM))
-                    .text_color(rgb(if depth > 0 { t.text_secondary } else { t.text_primary }))
+                    .text_color(rgb(if depth > 0 {
+                        t.text_secondary
+                    } else {
+                        t.text_primary
+                    }))
                     .child(entry.name.clone()),
             )
             .when(attention, |d| {
@@ -544,7 +578,9 @@ impl AgentsPicker {
                     .rounded(px(4.0))
                     .text_size(okena_ui::tokens::ui_text(10.5, cx))
                     .font_family("monospace")
-                    .when(urgent, |d| d.bg(rgb(t.warning)).text_color(rgb(t.bg_primary)))
+                    .when(urgent, |d| {
+                        d.bg(rgb(t.warning)).text_color(rgb(t.bg_primary))
+                    })
                     .when(!urgent, |d| d.text_color(rgb(t.text_muted)))
                     .child(count.to_string()),
             )
@@ -555,9 +591,7 @@ impl AgentsPicker {
         let t = theme(cx);
         let query = self.search.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
-        let map = cx
-            .try_global::<okena_views_sidebar::GlobalFleetMap>()
-            .and_then(|g| g.0.clone());
+        let map = okena_views_sidebar::placed_map(self.workspace.read(cx).projects(), cx);
         let topic_of_session: HashMap<String, String> = map
             .iter()
             .flat_map(|map| map.topics.iter())
@@ -588,7 +622,12 @@ impl AgentsPicker {
                     PickerBlock::Topic { groups, .. } => groups.len(),
                 })
                 .sum();
-            body.push(self.render_heading(if searching { "Matches" } else { "Recent" }, groups, false, cx));
+            body.push(self.render_heading(
+                if searching { "Matches" } else { "Recent" },
+                groups,
+                false,
+                cx,
+            ));
         }
         for block in &list.blocks {
             match block {
@@ -616,7 +655,11 @@ impl AgentsPicker {
                 .py(px(3.0))
                 .rounded(px(4.0))
                 .text_size(ui_text_ms(cx))
-                .text_color(rgb(if enabled { t.text_secondary } else { t.text_muted }))
+                .text_color(rgb(if enabled {
+                    t.text_secondary
+                } else {
+                    t.text_muted
+                }))
                 .when(!enabled, |d| d.opacity(0.5))
                 .when(enabled, |d| {
                     d.cursor_pointer()
@@ -683,18 +726,25 @@ impl AgentsPicker {
                     .gap(px(4.0))
                     .border_b_1()
                     .border_color(rgb(t.border))
-                    .child(action("agents-picker-needing", "Add all that need you", !needing.is_empty()).when(
-                        !needing.is_empty(),
-                        |d| {
+                    .child(
+                        action(
+                            "agents-picker-needing",
+                            "Add all that need you",
+                            !needing.is_empty(),
+                        )
+                        .when(!needing.is_empty(), |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_in_view(&needing, true, cx);
                             }))
-                        },
-                    ))
+                        }),
+                    )
                     .child(div().flex_1())
-                    .child(action("agents-picker-clear", "Clear", any_in_view).when(any_in_view, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| this.clear(cx)))
-                    })),
+                    .child(
+                        action("agents-picker-clear", "Clear", any_in_view)
+                            .when(any_in_view, |d| {
+                                d.on_click(cx.listener(|this, _, _, cx| this.clear(cx)))
+                            }),
+                    ),
             )
             .child(
                 v_flex()
@@ -766,11 +816,17 @@ impl Render for AgentsPicker {
                                     .size(px(10.0))
                                     .text_color(rgb(t.text_muted)),
                             )
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_open(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_open(window, cx)),
+                            ),
                     )
                     .children(panel.map(|panel| {
-                        deferred(anchored().snap_to_window().child(div().pt(px(26.0)).child(panel)))
-                            .with_priority(1)
+                        deferred(
+                            anchored()
+                                .snap_to_window()
+                                .child(div().pt(px(26.0)).child(panel)),
+                        )
+                        .with_priority(1)
                     })),
             )
             .child(
@@ -861,10 +917,16 @@ mod tests {
             picker_list(&entries, "  LOGIN ", no_topic),
             PickerList {
                 needs_you: vec![],
-                blocks: vec![PickerBlock::Group(vec![(1, 0)]), PickerBlock::Group(vec![(2, 0)])],
+                blocks: vec![
+                    PickerBlock::Group(vec![(1, 0)]),
+                    PickerBlock::Group(vec![(2, 0)])
+                ],
             }
         );
-        assert_eq!(picker_list(&entries, "nothing", no_topic), PickerList::default());
+        assert_eq!(
+            picker_list(&entries, "nothing", no_topic),
+            PickerList::default()
+        );
     }
 
     #[test]

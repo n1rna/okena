@@ -240,6 +240,10 @@ pub struct RunTicket {
     pub branch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    /// The session was on the ticket before the run: the run follows it, and
+    /// takes the ticket back when it closes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
     /// Its loop's phase, as the session shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_phase: Option<LoopPhase>,
@@ -279,6 +283,7 @@ impl RunTicket {
             state_name: String::new(),
             blocked_by: Vec::new(),
             session: None,
+            adopted: false,
             branch: String::new(),
             pr_url: None,
             loop_phase: None,
@@ -393,14 +398,43 @@ pub struct CloseState {
     /// The close-out agent's session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Why it could not be started.
+    /// Why it could not be started, or what it still waits for.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// The session that closed the change before a revision made that void:
+    /// its archive pull request may be open, and is updated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 
 impl CloseState {
     fn is_untouched(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// What the agreed revisions of the run's spec hold back
+/// (`okena_core::factory::Revision`). Worked out from them each minute.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RevisionHold {
+    /// Why QA, and the run's end, wait. `None`: they do not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qa: Option<String>,
+    /// Tickets not to start yet, by key: their text is about to change, or a
+    /// person decides whether they are still needed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<String>,
+}
+
+impl RevisionHold {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether the ticket `key` may not start.
+    pub fn holds(&self, key: &str) -> bool {
+        self.tickets.iter().any(|t| t.eq_ignore_ascii_case(key))
     }
 }
 
@@ -471,9 +505,24 @@ pub struct ProjectRun {
     /// `None`: nothing; refreshed every minute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wireframe_gate: Option<String>,
+    /// The spec origin its change is in, by Library key, when its repository
+    /// holds the change. `None`: known by the change's name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_root: Option<String>,
+    /// What waits on a revision of the spec; refreshed every minute.
+    #[serde(default, skip_serializing_if = "RevisionHold::is_empty")]
+    pub revision_hold: RevisionHold,
 }
 
 impl ProjectRun {
+    /// Whether build tickets wait for a person to review a wireframe, not
+    /// for an agent to draw one.
+    pub fn waits_for_wireframe_review(&self) -> bool {
+        self.wireframe_gate
+            .as_deref()
+            .is_some_and(|why| why.contains("wireframe review"))
+    }
+
     pub fn new(id: impl Into<String>, spec: ProjectRunSpec, now: i64) -> Self {
         Self {
             id: id.into(),
@@ -493,6 +542,8 @@ impl ProjectRun {
             last_error: None,
             events: Vec::new(),
             wireframe_gate: None,
+            spec_root: None,
+            revision_hold: RevisionHold::default(),
         }
     }
 
@@ -581,6 +632,21 @@ impl ProjectRun {
             builds.iter().filter(|t| t.phase.unblocks()).count(),
             builds.len(),
         )
+    }
+
+    /// What the run itself waits on a person for, in a word or two: what the
+    /// factory's pill on its spec says.
+    pub fn waits_on_you(&self) -> Option<&'static str> {
+        if self.status == RunStatus::Stopped {
+            return None;
+        }
+        if !self.attention().is_empty() {
+            return Some("Needs a hand");
+        }
+        self.wireframe_gate
+            .as_deref()
+            .is_some_and(|w| w.contains("wireframe review"))
+            .then_some("Your review")
     }
 
     /// What needs a person, most urgent first, in a line each.

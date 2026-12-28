@@ -50,7 +50,7 @@ impl DocRefine {
 ///
 /// A change's drafting agent belongs on every file of that change: that is
 /// what it is writing, and once those files are in the tree the Drafting row
-/// that stood in for them is gone.
+/// that stood in for them is gone. Its spec owner likewise: it edits them all.
 pub(crate) fn serves_document(purpose: &AgentPurpose, root: &str, path: &str) -> bool {
     match purpose {
         AgentPurpose::SpecEdit { path: p, .. }
@@ -58,7 +58,7 @@ pub(crate) fn serves_document(purpose: &AgentPurpose, root: &str, path: &str) ->
         | AgentPurpose::FreeformEdit { path: p, .. } => {
             purpose.origin().as_deref() == Some(root) && p == path
         }
-        AgentPurpose::SpecDraft { change, .. } => {
+        AgentPurpose::SpecDraft { change, .. } | AgentPurpose::SpecOwner { change, .. } => {
             drafts_in(purpose, root) && change_of(path) == Some(change.as_str())
         }
         _ => false,
@@ -439,8 +439,7 @@ mod tests {
     // Not `use super::*`: the gpui glob would shadow `#[test]` with
     // `gpui::test`, which expands into itself forever.
     use super::{
-        change_of, draft_landed, drafts_in, freeform_draft_landed, only_scaffolded,
-        serves_document,
+        change_of, draft_landed, drafts_in, freeform_draft_landed, only_scaffolded, serves_document,
     };
     use okena_core::harness::AgentPurpose;
     use okena_core::knowledge::{KnowledgeEntry, KnowledgeKind, KnowledgeTree};
@@ -484,14 +483,26 @@ mod tests {
             root: "freeform:path:/notes".into(),
             path: "workflows/release.md".into(),
         };
-        assert!(serves_document(&edit, "freeform:path:/notes", "workflows/release.md"));
+        assert!(serves_document(
+            &edit,
+            "freeform:path:/notes",
+            "workflows/release.md"
+        ));
         assert!(!serves_document(&edit, "freeform:path:/notes", "README.md"));
-        assert!(!serves_document(&edit, "freeform:path:/other", "workflows/release.md"));
+        assert!(!serves_document(
+            &edit,
+            "freeform:path:/other",
+            "workflows/release.md"
+        ));
         // A draft writes wherever it likes, so it is on no one document.
         let draft = AgentPurpose::FreeformDraft {
             root: "freeform:path:/notes".into(),
         };
-        assert!(!serves_document(&draft, "freeform:path:/notes", "README.md"));
+        assert!(!serves_document(
+            &draft,
+            "freeform:path:/notes",
+            "README.md"
+        ));
     }
 
     #[test]
@@ -546,6 +557,13 @@ mod tests {
             "spec:store:plans",
             "openspec/changes/add-login-v2/proposal.md"
         ));
+        // So is the change's spec owner, which edits all of it.
+        let owner = AgentPurpose::SpecOwner {
+            root: "spec:store:plans".into(),
+            change: "add-login".into(),
+        };
+        assert!(serves_document(&owner, "spec:store:plans", PROPOSAL));
+        assert!(!serves_document(&owner, "spec:store:other", PROPOSAL));
         // A draft from before origins were recorded is shown in any spec
         // origin, and in no other type's.
         let legacy = AgentPurpose::SpecDraft {

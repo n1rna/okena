@@ -19,9 +19,9 @@
 
 use super::ActionResult;
 use super::briefs::{self, PromptRoots};
+use super::library::SettingsEdit;
 use crate::workspace::persistence::AppSettings;
 use crate::workspace::state::{ProjectData, WindowId, Workspace};
-use super::library::SettingsEdit;
 use okena_core::api::ActionRequest;
 use okena_core::doc_search::{LibrarySearchFilter, SearchDoc, library_matches};
 use okena_core::library::{
@@ -292,15 +292,66 @@ fn resolve_root_in(
     let stores = discovered(sources, settings);
     match key.map(str::trim).filter(|k| !k.is_empty()) {
         Some(key) => stores.root(key).cloned().ok_or_else(|| {
-            format!(
-                "unknown spec origin `{key}` — it is no longer discovered; refresh the Library"
-            )
+            format!("unknown spec origin `{key}` — it is no longer discovered; refresh the Library")
         }),
         None => stores.default_root().cloned().ok_or_else(|| {
             "no OpenSpec roots found — register a store or add a folder in Settings → Library"
                 .to_string()
         }),
     }
+}
+
+/// The spec origin `root` names, as its Library key and directory.
+///
+/// `root` is a Library key, one from before keys carried a type, or a
+/// directory: the root itself, or a worktree of it. A directory the Library
+/// does not list still has an origin, keyed by its path, because a spec can
+/// be built in a repository of another space. Blocking: it reads the store
+/// registry.
+pub fn spec_origin(
+    projects: &[ProjectData],
+    settings: &AppSettings,
+    root: &str,
+) -> Result<(String, String), String> {
+    use okena_core::library::{origin_key, split_key, upgrade_key};
+    use okena_core::specs::path_root_key;
+    let root = root.trim();
+    if root.is_empty() {
+        return Err("which spec origin?".into());
+    }
+    let stores = discovered(&spec_sources(projects, settings), settings);
+    let dir = if Path::new(root).is_absolute() {
+        root.to_string()
+    } else {
+        let key = upgrade_key(OriginType::Spec, root);
+        if let Some(r) = stores.root(&key) {
+            return Ok((r.key.clone(), r.path.clone()));
+        }
+        split_key(&key)
+            .and_then(|(_, inner)| inner.strip_prefix("path:"))
+            .map(str::to_string)
+            .ok_or_else(|| format!("unknown spec origin `{root}`"))?
+    };
+    let canonical = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let mut dir = canonical(&dir);
+    if let Some(parent) = projects
+        .iter()
+        .filter(|p| p.worktree_info.is_some() && canonical(&p.path) == dir)
+        .find_map(|p| {
+            let parent = &p.worktree_info.as_ref()?.parent_project_id;
+            projects.iter().find(|q| &q.id == parent)
+        })
+    {
+        dir = canonical(&parent.path);
+    }
+    if let Some(r) = stores.roots.iter().find(|r| canonical(&r.path) == dir) {
+        return Ok((r.key.clone(), r.path.clone()));
+    }
+    if !dir.is_dir() {
+        return Err(format!("no spec origin at {}", dir.display()));
+    }
+    let path = dir.to_string_lossy().into_owned();
+    Ok((origin_key(OriginType::Spec, &path_root_key(&path)), path))
 }
 
 fn tree_for(sources: &Sources, settings: &AppSettings, root: Option<String>) -> ActionResult {
@@ -340,13 +391,14 @@ pub(super) fn search(
         let dir = Path::new(&root.path);
         let t = tree::read_tree(dir);
         // The order the sidebar lists them in: changes, specs, the archive.
-        let in_change = |c: &okena_core::specs::SpecChange, prefix: &str| -> Vec<(String, SpecDoc)> {
-            c.artifacts
-                .iter()
-                .chain(c.specs.iter())
-                .map(|d| (format!("{prefix}{}/{}", c.name, d.name), d.clone()))
-                .collect()
-        };
+        let in_change =
+            |c: &okena_core::specs::SpecChange, prefix: &str| -> Vec<(String, SpecDoc)> {
+                c.artifacts
+                    .iter()
+                    .chain(c.specs.iter())
+                    .map(|d| (format!("{prefix}{}/{}", c.name, d.name), d.clone()))
+                    .collect()
+            };
         let docs = t
             .changes
             .iter()
@@ -503,11 +555,7 @@ fn in_root(
 ///
 /// A repository that turns out not to be an OpenSpec root is left on disk: the
 /// clone is the user's to keep or remove, and the error says where it is.
-fn clone_store(
-    settings: &AppSettings,
-    url: &str,
-    dest: Option<&str>,
-) -> ActionResult {
+fn clone_store(settings: &AppSettings, url: &str, dest: Option<&str>) -> ActionResult {
     let clone_dir = settings.active_space().library.spec.clone_dir();
     let target = match super::library::clone_checkout(url, dest, &clone_dir, "store") {
         Ok(t) => t,
@@ -527,11 +575,7 @@ fn clone_store(
     }
 }
 
-fn register_store(
-    settings: &AppSettings,
-    path: String,
-    id: Option<String>,
-) -> ActionResult {
+fn register_store(settings: &AppSettings, path: String, id: Option<String>) -> ActionResult {
     match registry::register(&dirs(settings), &path, id.as_deref()) {
         Ok(r) => ActionResult::Ok(Some(serde_json::json!({
             "id": r.id,
@@ -642,9 +686,7 @@ fn brief(
         "context",
         briefs::context_block(context_items, loaded, prompts),
     );
-    briefs::build(Flow::SpecDraft, prompts, &vars)
-        .rendered
-        .text
+    briefs::build(Flow::SpecDraft, prompts, &vars).rendered.text
 }
 
 /// What to say about the `openspec` CLI, which depends on whether this root is
@@ -946,9 +988,50 @@ mod tests {
     /// reads — or writes — the developer's real store registry.
     fn sandboxed(sandbox: &Path) -> AppSettings {
         let mut settings = AppSettings::default();
-        settings.active_space_mut().library.spec.data_dir = Some(sandbox.join("data").to_string_lossy().into());
-        settings.active_space_mut().library.spec.config_dir = Some(sandbox.join("config").to_string_lossy().into());
+        settings.active_space_mut().library.spec.data_dir =
+            Some(sandbox.join("data").to_string_lossy().into());
+        settings.active_space_mut().library.spec.config_dir =
+            Some(sandbox.join("config").to_string_lossy().into());
         settings
+    }
+
+    #[test]
+    fn a_spec_origin_has_one_key_however_it_is_named() {
+        let sandbox = tmpdir("origin");
+        let settings = sandboxed(&sandbox);
+        let repo = sandbox.join("repo");
+        let tree = sandbox.join("tree");
+        write(&repo.join("openspec/config.yaml"), "schema: spec-driven\n");
+        std::fs::create_dir_all(&tree).unwrap();
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let projects: Vec<super::ProjectData> = serde_json::from_value(serde_json::json!([
+            { "id": "r", "name": "repo", "path": text(&repo) },
+            { "id": "t", "name": "tree", "path": text(&tree), "worktree_info": {
+                "parent_project_id": "r", "main_repo_path": text(&repo),
+                "worktree_path": text(&tree), "branch_name": "spec/add-login",
+            } },
+        ]))
+        .unwrap();
+        let find = |root: &str| super::spec_origin(&projects, &settings, root);
+        let (key, path) = find(&text(&repo)).unwrap();
+        assert!(key.starts_with("spec:path:"), "{key}");
+        assert_eq!(
+            std::fs::canonicalize(path).unwrap(),
+            std::fs::canonicalize(&repo).unwrap()
+        );
+        let untyped = key.trim_start_matches("spec:");
+        for same in [
+            key.as_str(),
+            untyped,
+            &text(&tree),
+            &format!("{}/", text(&repo)),
+        ] {
+            assert_eq!(find(same).unwrap().0, key, "{same}");
+        }
+        assert!(find("store:nowhere").is_err());
+        assert!(find(&text(&sandbox.join("gone"))).is_err());
+        assert!(find(" ").is_err());
+        std::fs::remove_dir_all(&sandbox).unwrap();
     }
 
     fn populated_root(root: &Path) {
@@ -1003,9 +1086,14 @@ mod tests {
 
         let mut settings = sandboxed(&sandbox);
         let clone_dir = sandbox.join("openspec");
-        settings.active_space_mut().library.spec.clone_dir = Some(clone_dir.to_string_lossy().into_owned());
+        settings.active_space_mut().library.spec.clone_dir =
+            Some(clone_dir.to_string_lossy().into_owned());
         // `file:///C:/…` on Windows: a native path after `file://` is no URL there.
-        let remote = sandbox.join("remote.git").display().to_string().replace('\\', "/");
+        let remote = sandbox
+            .join("remote.git")
+            .display()
+            .to_string()
+            .replace('\\', "/");
         let url = format!("file:///{}", remote.trim_start_matches('/'));
 
         let ActionResult::Ok(Some(v)) = clone_store(&settings, &url, None) else {
@@ -1015,7 +1103,9 @@ mod tests {
         let root = clone_dir.join("remote");
         assert!(root.join("openspec/config.yaml").is_file(), "{v}");
         assert_eq!(
-            okena_openspec::registry::list(&dirs(&settings)).unwrap().len(),
+            okena_openspec::registry::list(&dirs(&settings))
+                .unwrap()
+                .len(),
             1,
             "the checkout was not registered"
         );
@@ -1085,7 +1175,8 @@ mod tests {
     #[test]
     fn nothing_configured_says_where_to_configure_it() {
         let sandbox = tmpdir("empty");
-        let ActionResult::Err(e) = tree_for(&src(&sandboxed(&sandbox)), &sandboxed(&sandbox), None) else {
+        let ActionResult::Err(e) = tree_for(&src(&sandboxed(&sandbox)), &sandboxed(&sandbox), None)
+        else {
             panic!("expected an error");
         };
         assert!(e.contains("Settings → Library"), "unhelpful: {e}");
@@ -1102,7 +1193,12 @@ mod tests {
         let settings = sandboxed(&sandbox);
         assert!(resolve_root(&[], &settings, Some(&key)).is_err());
         assert!(matches!(
-            read_for(&src(&settings), &settings, Some(key), "openspec/secret.md".into()),
+            read_for(
+                &src(&settings),
+                &settings,
+                Some(key),
+                "openspec/secret.md".into()
+            ),
             ActionResult::Err(_)
         ));
         std::fs::remove_dir_all(&sandbox).ok();
@@ -1115,16 +1211,25 @@ mod tests {
         populated_root(&repo);
         write(&sandbox.join("outside.md"), "SECRET");
         let mut settings = sandboxed(&sandbox);
-        settings.active_space_mut().library.spec.folders = vec![repo.to_string_lossy().into_owned()];
+        settings.active_space_mut().library.spec.folders =
+            vec![repo.to_string_lossy().into_owned()];
 
-        let ActionResult::Ok(Some(v)) =
-            read_for(&src(&settings), &settings, None, "openspec/specs/auth/spec.md".into())
-        else {
+        let ActionResult::Ok(Some(v)) = read_for(
+            &src(&settings),
+            &settings,
+            None,
+            "openspec/specs/auth/spec.md".into(),
+        ) else {
             panic!("expected content");
         };
         assert_eq!(v["content"], "# Auth");
         assert!(matches!(
-            read_for(&src(&settings), &settings, None, "openspec/../../outside.md".into()),
+            read_for(
+                &src(&settings),
+                &settings,
+                None,
+                "openspec/../../outside.md".into()
+            ),
             ActionResult::Err(_)
         ));
         std::fs::remove_dir_all(&sandbox).ok();
@@ -1137,10 +1242,12 @@ mod tests {
         populated_root(&repo);
         write(&sandbox.join("outside.md"), "SECRET");
         let mut settings = sandboxed(&sandbox);
-        settings.active_space_mut().library.spec.folders = vec![repo.to_string_lossy().into_owned()];
+        settings.active_space_mut().library.spec.folders =
+            vec![repo.to_string_lossy().into_owned()];
         let path = "openspec/changes/add-login/proposal.md";
 
-        let ActionResult::Ok(Some(read)) = read_for(&src(&settings), &settings, None, path.into()) else {
+        let ActionResult::Ok(Some(read)) = read_for(&src(&settings), &settings, None, path.into())
+        else {
             panic!("expected content");
         };
         let revision = read["revision"].as_str().unwrap().to_string();
@@ -1154,7 +1261,9 @@ mod tests {
         ) else {
             panic!("expected the write to land");
         };
-        let ActionResult::Ok(Some(reopened)) = read_for(&src(&settings), &settings, None, path.into()) else {
+        let ActionResult::Ok(Some(reopened)) =
+            read_for(&src(&settings), &settings, None, path.into())
+        else {
             panic!("expected content");
         };
         assert_eq!(reopened["content"], "# Why not\n");
@@ -1220,9 +1329,11 @@ mod tests {
         populated_root(&repo);
         write(&sandbox.join("outside.md"), "SECRET");
         let mut settings = sandboxed(&sandbox);
-        settings.active_space_mut().library.spec.folders = vec![repo.to_string_lossy().into_owned()];
-        let run =
-            |op: &dyn Fn(&str, &Path) -> ActionResult| super::in_root(&src(&settings), &settings, None, op);
+        settings.active_space_mut().library.spec.folders =
+            vec![repo.to_string_lossy().into_owned()];
+        let run = |op: &dyn Fn(&str, &Path) -> ActionResult| {
+            super::in_root(&src(&settings), &settings, None, op)
+        };
         let refused = |result: ActionResult| match result {
             ActionResult::Err(e) => e,
             ActionResult::Ok(_) => panic!("expected a refusal"),
@@ -1382,7 +1493,8 @@ mod tests {
         let repo = sandbox.join("specs");
         populated_root(&repo);
         let mut settings = sandboxed(&sandbox);
-        settings.active_space_mut().library.spec.folders = vec![repo.to_string_lossy().into_owned()];
+        settings.active_space_mut().library.spec.folders =
+            vec![repo.to_string_lossy().into_owned()];
         let root = resolve_root(&[], &settings, None).unwrap();
 
         let dir = scaffold_change(&root, "add-sso", "Add SSO").unwrap();
@@ -1514,6 +1626,9 @@ mod tests {
              - `design-system` at `/stores/design-system` \
              (e.g. `openspec show <spec-id> --type spec --store design-system`)\n\n"
                 .to_string()
+                + &okena_knowledge::prompts::defaults::partial_body("spec-owner-stay")
+                    .expect("spec-owner-stay")
+                + "\n\n"
                 // No context was picked, so no context block — only the line
                 // saying how to look it up, which every brief carries.
                 + &okena_knowledge::prompts::defaults::partial_body("context-lookup")
@@ -1535,7 +1650,10 @@ mod tests {
             "# Design\nSign in with Google through OAuth.\n",
         );
         let billing = sandbox.join("billing");
-        write(&billing.join("openspec/config.yaml"), "schema: spec-driven\n");
+        write(
+            &billing.join("openspec/config.yaml"),
+            "schema: spec-driven\n",
+        );
         write(
             &billing.join("openspec/specs/invoices/spec.md"),
             "# Invoices\nAn invoice is immutable once sent.\n",
@@ -1596,12 +1714,18 @@ mod tests {
         );
 
         // A word only the text has, whatever its case or padding.
-        assert_eq!(labels(&search(&settings, " OAUTH ", &[])), ["add-login/design.md"]);
+        assert_eq!(
+            labels(&search(&settings, " OAUTH ", &[])),
+            ["add-login/design.md"]
+        );
         assert_eq!(labels(&search(&settings, "immutable", &[])), ["invoices"]);
         // A file name, and a directory through the path.
         assert_eq!(
             labels(&search(&settings, "proposal", &[])),
-            ["add-login/proposal.md", "archive/2026-01-01-old-thing/proposal.md"]
+            [
+                "add-login/proposal.md",
+                "archive/2026-01-01-old-thing/proposal.md"
+            ]
         );
         assert_eq!(
             labels(&search(&settings, "changes/archive", &[])),
@@ -1622,9 +1746,15 @@ mod tests {
 
         // "spec" is in a path of both roots; the root choice keeps one.
         assert_eq!(search(&settings, "spec.md", &[]).hits.len(), 3);
-        assert_eq!(labels(&search(&settings, "spec.md", &[&plans])), ["add-login/login", "auth"]);
+        assert_eq!(
+            labels(&search(&settings, "spec.md", &[&plans])),
+            ["add-login/login", "auth"]
+        );
         // Two roots widen back to both.
-        assert_eq!(search(&settings, "spec.md", &[&plans, &billing]).hits.len(), 3);
+        assert_eq!(
+            search(&settings, "spec.md", &[&plans, &billing]).hits.len(),
+            3
+        );
 
         // A key discovery never produced names nothing.
         let outside = format!("spec:path:{}", sandbox.to_string_lossy());

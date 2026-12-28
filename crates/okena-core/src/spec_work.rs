@@ -172,6 +172,26 @@ pub fn change_from_brief(text: &str) -> Option<String> {
     None
 }
 
+/// The change `text` is about, when it names one and no other: an agent told
+/// to compare two is on neither.
+pub fn only_change_in(text: &str) -> Option<String> {
+    let change = change_from_brief(text)?;
+    let rest = text
+        .replace(&format!("OpenSpec change `{change}`"), "")
+        .replace(&format!("openspec/changes/{change}"), "");
+    change_from_brief(&rest).is_none().then_some(change)
+}
+
+/// The Linear project page `text` names, when it names one and no other.
+pub fn only_linear_project_in(text: &str) -> Option<String> {
+    let mut pages = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '"' | '`' | ','))
+        .filter(|w| w.starts_with("https://linear.app/") && w.contains("/project/"))
+        .map(|w| w.trim_end_matches(['.', '/', ';', ':']));
+    let first = pages.next()?;
+    pages.all(|p| p == first).then(|| first.to_string())
+}
+
 // ─── Sources ────────────────────────────────────────────────────────────────
 
 /// Where an idea came from.
@@ -450,12 +470,19 @@ impl SpecChangeStatus {
 
     /// Every ticket the change names: each group's, then the Verify ticket.
     pub fn ticket_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.groups.iter().filter_map(|g| g.ticket.clone()).collect();
+        let mut keys: Vec<String> = self
+            .groups
+            .iter()
+            .filter_map(|g| g.ticket.clone())
+            .collect();
         // The session's own ticket and the Verify ticket, for their chips.
         let link = self.link.as_ref();
-        for k in [link.and_then(|l| l.ticket.clone()), link.and_then(|l| l.verify_ticket.clone())]
-            .into_iter()
-            .flatten()
+        for k in [
+            link.and_then(|l| l.ticket.clone()),
+            link.and_then(|l| l.verify_ticket.clone()),
+        ]
+        .into_iter()
+        .flatten()
         {
             if !keys.contains(&k) {
                 keys.push(k);
@@ -512,7 +539,8 @@ impl SpecAttention {
             k.join(", ")
         }
         match self {
-            SpecAttention::NeedsInput { tickets, sessions } => match (tickets.is_empty(), sessions) {
+            SpecAttention::NeedsInput { tickets, sessions } => match (tickets.is_empty(), sessions)
+            {
                 (false, 0) => format!("Needs your input on {}", keys(tickets)),
                 (true, n) => format!(
                     "Needs your input: {n} agent{} waiting",
@@ -529,9 +557,7 @@ impl SpecAttention {
                 format!("Ready to test: the steps are on {v}")
             }
             SpecAttention::ReadyToTest { verify: None } => "Ready to test".to_string(),
-            SpecAttention::ReadyToArchive => {
-                "Tested: run /build to archive the change".to_string()
-            }
+            SpecAttention::ReadyToArchive => "Tested: run /build to archive the change".to_string(),
         }
     }
 
@@ -620,13 +646,19 @@ mod tests {
     fn a_ticket_brief_names_its_change() {
         let brief = "Part of OpenSpec change `add-board-export`. Project: https://linear.app/x\n\
                      Read: openspec/changes/add-board-export/proposal.md";
-        assert_eq!(change_from_brief(brief).as_deref(), Some("add-board-export"));
+        assert_eq!(
+            change_from_brief(brief).as_deref(),
+            Some("add-board-export")
+        );
     }
 
     #[test]
     fn a_brief_that_only_names_the_folder_still_links() {
         let brief = "Read openspec/changes/fix-vat-rounding/tasks.md section 2.";
-        assert_eq!(change_from_brief(brief).as_deref(), Some("fix-vat-rounding"));
+        assert_eq!(
+            change_from_brief(brief).as_deref(),
+            Some("fix-vat-rounding")
+        );
     }
 
     #[test]
@@ -896,5 +928,19 @@ mod tests {
         );
         assert_eq!(s.ticket_keys(), vec!["ENG-1", "ENG-9"]);
         assert_eq!(s.phase(), SpecPhase::Building);
+    }
+
+    #[test]
+    fn an_opening_brief_says_what_it_is_about_only_when_it_is_one_thing() {
+        let page = "https://linear.app/n/project/lab-82ea91a03892";
+        let brief = format!(
+            "The project \"Lab\" ({page}).\nChange: `openspec/changes/add-lab/`, see \
+             openspec/changes/add-lab/tasks.md. More at {page}."
+        );
+        assert_eq!(only_change_in(&brief).as_deref(), Some("add-lab"));
+        assert_eq!(only_linear_project_in(&brief).as_deref(), Some(page));
+        let two = format!("{brief} Compare openspec/changes/add-more/ and {page}x");
+        assert_eq!(only_change_in(&two), None);
+        assert_eq!(only_linear_project_in(&two), None);
     }
 }

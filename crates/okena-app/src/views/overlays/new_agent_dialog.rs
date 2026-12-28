@@ -147,14 +147,14 @@ impl NewAgentDialog {
         cx.subscribe(&pickers, |_, _, _: &LaunchPickersEvent, cx| cx.notify())
             .detach();
         if !prefill.project_ids.is_empty() || !prefill.context.is_empty() {
-            // The pickers hold the ids this client shows: a remote daemon's
-            // projects carry its connection's prefix.
+            // The pickers hold the ids this client shows, which carry their
+            // connection's prefix, this machine's daemon's too.
             let connection = client.connection_id().to_string();
             let ids: Vec<String> = prefill
                 .project_ids
                 .iter()
                 .map(|id| {
-                    if connection == okena_transport::client::LOCAL_DAEMON_CONNECTION_ID {
+                    if crate::views::host_route::connection_of(id).is_some() {
                         id.clone()
                     } else {
                         okena_transport::client::make_prefixed_id(&connection, id)
@@ -212,15 +212,15 @@ impl NewAgentDialog {
         // The session starts where its projects are (this machine or, say, a
         // devbox), with the ids as that daemon knows them: posted straight
         // through the client, past the dispatcher that would strip a prefix.
-        let (client, project_ids) =
-            match crate::views::host_route::route(&self.client, &picked, cx) {
-                Ok(routed) => routed,
-                Err(error) => {
-                    self.error = Some(error);
-                    cx.notify();
-                    return;
-                }
-            };
+        let (client, project_ids) = match crate::views::host_route::route(&self.client, &picked, cx)
+        {
+            Ok(routed) => routed,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         let task = self.task.clone();
         let purpose = self.purpose.clone();
         let brief = self.brief;

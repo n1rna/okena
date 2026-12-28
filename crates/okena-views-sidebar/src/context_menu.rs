@@ -92,6 +92,10 @@ pub enum ContextMenuEvent {
     AddTerminal {
         project_id: String,
     },
+    /// Pick an agent to start in the project.
+    NewAgent {
+        project_id: String,
+    },
     CreateWorktree {
         project_id: String,
     },
@@ -216,6 +220,12 @@ impl ContextMenu {
 
     fn add_terminal(&self, cx: &mut Context<Self>) {
         cx.emit(ContextMenuEvent::AddTerminal {
+            project_id: self.request.project_id.clone(),
+        });
+    }
+
+    fn new_agent(&self, cx: &mut Context<Self>) {
+        cx.emit(ContextMenuEvent::NewAgent {
             project_id: self.request.project_id.clone(),
         });
     }
@@ -555,6 +565,23 @@ impl Render for ContextMenu {
             .child(deferred(
                 anchored().position(position).snap_to_window().child(
                     context_menu_panel("project-context-menu", &t)
+                        // Not in a worktree: that belongs to work in flight,
+                        // which its agents' own menu starts another agent on.
+                        .when(!is_worktree, |d| {
+                            d.child(
+                                menu_item(
+                                    "context-menu-new-agent",
+                                    "icons/bot.svg",
+                                    "New agent…",
+                                    &t,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _window, cx| {
+                                        this.new_agent(cx);
+                                    },
+                                )),
+                            )
+                        })
                         // Add Terminal option
                         .child(
                             menu_item(

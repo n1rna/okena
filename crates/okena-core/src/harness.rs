@@ -62,7 +62,7 @@ impl HarnessSection {
     pub const fn label(self) -> &'static str {
         match self {
             HarnessSection::Home => "Home",
-            HarnessSection::Fleet => "Fleet",
+            HarnessSection::Fleet => "Factory",
             HarnessSection::Tasks => "Tasks",
             HarnessSection::Library => "Library",
         }
@@ -85,7 +85,9 @@ impl HarnessSection {
             HarnessSection::Home => {
                 "What is going on: agents at work, background jobs, schedules and your pull requests."
             }
-            HarnessSection::Fleet => "Every piece of work in this space, with its agents.",
+            HarnessSection::Fleet => {
+                "Every line of work in this space, its specs and their agents."
+            }
             HarnessSection::Tasks => {
                 "Epics, features and stories from your task manager — launch an agent on one."
             }
@@ -130,14 +132,17 @@ mod tests {
     #[test]
     fn the_two_sections_library_replaced_open_library() {
         // A window layout saved before QBL-440 names one of them.
-        assert_eq!(HarnessSection::from_slug("specs"), Some(HarnessSection::Library));
+        assert_eq!(
+            HarnessSection::from_slug("specs"),
+            Some(HarnessSection::Library)
+        );
         assert_eq!(
             HarnessSection::from_slug("knowledge"),
             Some(HarnessSection::Library)
         );
         // Neither is a section any more: the nav lists Library where they were.
         let labels: Vec<_> = HarnessSection::all().iter().map(|s| s.label()).collect();
-        assert_eq!(labels, ["Home", "Fleet", "Tasks", "Library"]);
+        assert_eq!(labels, ["Home", "Factory", "Tasks", "Library"]);
     }
 
     #[test]
@@ -481,6 +486,9 @@ pub enum AgentPurpose {
     // [`AgentPurpose::origin`].
     /// Drafting a new OpenSpec change in a spec origin.
     SpecDraft { root: String, change: String },
+    /// The spec owner of an OpenSpec change: the one session that answers for
+    /// it and edits it, until it is archived. Writes no product code.
+    SpecOwner { root: String, change: String },
     /// Changing one document of a spec origin, by path relative to it.
     SpecEdit { root: String, path: String },
     /// Adding to a knowledge origin.
@@ -548,9 +556,9 @@ impl AgentPurpose {
     pub fn origin(&self) -> Option<String> {
         use crate::library::{OriginType, upgrade_key};
         let key = match self {
-            AgentPurpose::SpecDraft { root, .. } | AgentPurpose::SpecEdit { root, .. } => {
-                Some(upgrade_key(OriginType::Spec, root))
-            }
+            AgentPurpose::SpecDraft { root, .. }
+            | AgentPurpose::SpecOwner { root, .. }
+            | AgentPurpose::SpecEdit { root, .. } => Some(upgrade_key(OriginType::Spec, root)),
             AgentPurpose::KnowledgeDraft { root } | AgentPurpose::KnowledgeEdit { root, .. } => {
                 Some(upgrade_key(OriginType::Knowledge, root))
             }
@@ -560,9 +568,7 @@ impl AgentPurpose {
             _ => None,
         };
         // A draft from before roots were recorded has none to name.
-        key.filter(|key| {
-            crate::library::split_key(key).is_some_and(|(_, inner)| !inner.is_empty())
-        })
+        key.filter(|key| crate::library::split_key(key).is_some_and(|(_, inner)| !inner.is_empty()))
     }
 }
 
@@ -585,7 +591,10 @@ mod purpose_tests {
 
     #[test]
     fn the_orchestrator_and_configured_residents_name_their_resident() {
-        assert_eq!(AgentPurpose::Orchestrator.resident_id(), Some("orchestrator"));
+        assert_eq!(
+            AgentPurpose::Orchestrator.resident_id(),
+            Some("orchestrator")
+        );
         assert_eq!(
             AgentPurpose::Resident { id: "jeff".into() }.resident_id(),
             Some("jeff")
