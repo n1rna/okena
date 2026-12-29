@@ -34,10 +34,11 @@ pub enum ProjectSortMode {
 /// `project_order` and the folder grouping", and nobody files agent sessions
 /// or arranges all of them — they are created by starting work and disappear
 /// when the work is done. Recency and name are the two axes that actually
-/// distinguish them.
+/// distinguish them; `Custom` is for whoever does arrange them, in the
+/// window's own order ([`WindowState::agents_custom_order`]).
 ///
 /// The few a user does want kept in place are pinned instead: pinned agents
-/// lead the list in a hand-arranged order whichever mode this is. See
+/// lead the list in a hand-arranged order in the first two. See
 /// [`crate::agent_order`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +50,8 @@ pub enum AgentSortMode {
     /// Alphabetical by session name, for a stable order that does not move
     /// under the cursor while agents work.
     Name,
+    /// As the user arranged them, pins not counted.
+    Custom,
 }
 
 impl AgentSortMode {
@@ -60,8 +63,22 @@ impl AgentSortMode {
         match self {
             AgentSortMode::Activity => "By activity",
             AgentSortMode::Name => "By name",
+            AgentSortMode::Custom => "Custom",
         }
     }
+}
+
+/// How the project headings of a window's Agents list are ordered, whatever
+/// the order of the agents under each. Agents tied to no project come last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentProjectSort {
+    #[default]
+    Name,
+    /// The project whose agents did something last comes first.
+    Activity,
+    /// As the user arranged them ([`WindowState::agent_projects_order`]).
+    Custom,
 }
 
 /// How the sidebar's Agents list is laid out in a window.
@@ -426,6 +443,13 @@ pub struct WindowState {
     /// An agent not listed here is new and goes on top.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents_custom_order: Vec<String>,
+    /// How the Agents list's project headings are ordered.
+    #[serde(default, skip_serializing_if = "is_default_agent_project_sort")]
+    pub agent_project_sort: AgentProjectSort,
+    /// The project headings as arranged by dragging, by project id. One not
+    /// listed goes after the listed ones, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_projects_order: Vec<String>,
     /// Worktrees hidden on a studio's compact worktrees card, by the studio's
     /// centre (a session's project id, or `project:<provider>:<group>`), as
     /// project ids. Presentation only: hiding one removes nothing.
@@ -444,6 +468,10 @@ pub struct WindowState {
 
 fn is_default_agent_list_view(view: &AgentListView) -> bool {
     *view == AgentListView::default()
+}
+
+fn is_default_agent_project_sort(sort: &AgentProjectSort) -> bool {
+    *sort == AgentProjectSort::default()
 }
 
 fn is_default_projects_view(view: &ProjectsView) -> bool {
@@ -523,6 +551,8 @@ impl Default for WindowState {
             agent_list_view: AgentListView::default(),
             projects_view: ProjectsView::default(),
             agents_custom_order: Vec::new(),
+            agent_project_sort: AgentProjectSort::default(),
+            agent_projects_order: Vec::new(),
             studio_hidden_worktrees: HashMap::new(),
             residents_collapsed: false,
             residents_order: Vec::new(),
@@ -705,6 +735,8 @@ mod tests {
             agent_list_view: AgentListView::Active,
             projects_view: ProjectsView::Tree,
             agents_custom_order: vec!["session".into()],
+            agent_project_sort: AgentProjectSort::Custom,
+            agent_projects_order: vec!["api".into()],
             studio_hidden_worktrees: HashMap::from([("s1".into(), vec!["w1".into()])]),
             residents_collapsed: true,
             residents_order: vec!["local-daemon:jeff".to_string()],
@@ -731,6 +763,8 @@ mod tests {
         assert_eq!(reloaded.residents_order, original.residents_order);
         assert_eq!(reloaded.sidebar_tree, original.sidebar_tree);
         assert_eq!(reloaded.agents_custom_order, original.agents_custom_order);
+        assert_eq!(reloaded.agent_project_sort, AgentProjectSort::Custom);
+        assert_eq!(reloaded.agent_projects_order, original.agent_projects_order);
         assert_eq!(
             reloaded.show_attention_section,
             original.show_attention_section

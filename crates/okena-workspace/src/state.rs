@@ -29,7 +29,7 @@ pub use okena_state::agent_order;
 pub use okena_state::session_cleanup;
 pub use okena_state::agent_tree;
 pub use okena_state::{
-    AgentListView, AgentRole, AgentSortMode, CanvasPoint, CanvasViewport, DropZone,
+    AgentListView, AgentProjectSort, AgentRole, AgentSortMode, CanvasPoint, CanvasViewport, DropZone,
     FocusedTerminalState, FolderData, HookTerminalEntry, HookTerminalStatus, MergedBranch,
     NameSource, PendingWorktreeClose, ProjectData, ProjectLayoutMode, ProjectsView,
     SidebarTreeState, WindowBounds, WindowId, WindowState, WorkspaceData, WorktreeMetadata,
@@ -2116,6 +2116,21 @@ impl Workspace {
         cx: &mut impl WorkspaceCx,
     ) {
         if self.data.set_agents_custom_order(window_id, order).is_some() {
+            self.notify_data(cx);
+        }
+    }
+
+    /// Set how a window's Agents list orders its project headings, and with
+    /// `order` how they are arranged. Per-window view state, persisted via
+    /// `notify_data`.
+    pub fn set_agent_project_sort(
+        &mut self,
+        window_id: WindowId,
+        sort: AgentProjectSort,
+        order: Option<Vec<String>>,
+        cx: &mut impl WorkspaceCx,
+    ) {
+        if self.data.set_agent_project_sort(window_id, sort, order).is_some() {
             self.notify_data(cx);
         }
     }

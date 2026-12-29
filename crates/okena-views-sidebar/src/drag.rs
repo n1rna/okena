@@ -122,6 +122,13 @@ pub struct AgentDrag {
     pub pinned: bool,
 }
 
+/// Drag payload for arranging a project heading in the Agents list.
+#[derive(Clone)]
+pub struct AgentProjectDrag {
+    pub project_id: String,
+    pub name: String,
+}
+
 /// Drag payload for a resident's face, moved within the residents' row.
 #[derive(Clone)]
 pub struct ResidentDrag {

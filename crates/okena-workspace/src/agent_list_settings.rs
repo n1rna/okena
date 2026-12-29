@@ -67,7 +67,7 @@ impl AgentCardPart {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Agent => "Agent Name",
+            Self::Agent => "Agent Type",
             Self::Status => "Status",
             Self::Ticket => "Ticket",
             Self::PullRequest => "Pull Request",
@@ -79,7 +79,7 @@ impl AgentCardPart {
 
     pub const fn describe(self) -> &'static str {
         match self {
-            Self::Agent => "Which coding agent runs in it, as its icon",
+            Self::Agent => "Which coding agent runs in it: Claude, Codex, opencode, …",
             Self::Status => "Its state in a word and what it last said. One that needs you always says so",
             Self::Ticket => "The key of the ticket it works on",
             Self::PullRequest => "Its pull request, coloured by how far it is",
@@ -170,6 +170,12 @@ impl AgentListSettings {
             .and_then(|id| self.projects.get(id)?.card.get(part))
             .or_else(|| self.card.get(part))
             .unwrap_or(part.default_on())
+    }
+
+    /// How the agents of `project` are sorted under it, in a list sorted by
+    /// `general`.
+    pub fn sort_in(&self, project: &str, general: AgentSortMode) -> AgentSortMode {
+        self.projects.get(project).and_then(|own| own.sort).unwrap_or(general)
     }
 
     /// Change what `project` does differently, forgetting one that no longer

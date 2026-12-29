@@ -15,10 +15,11 @@ use super::components::*;
 /// A project's answer for one option: as in general, or its own.
 const OWN: [(Option<bool>, &str); 3] =
     [(None, "Default"), (Some(true), "On"), (Some(false), "Off")];
-const SORTS: [(Option<AgentSortMode>, &str); 3] = [
+const SORTS: [(Option<AgentSortMode>, &str); 4] = [
     (None, "Default"),
     (Some(AgentSortMode::Name), "By name"),
     (Some(AgentSortMode::Activity), "By activity"),
+    (Some(AgentSortMode::Custom), "Custom"),
 ];
 
 fn segments<'a, T: PartialEq>(options: &'a [(T, &'static str)], current: &T) -> Vec<Segment<'a>> {
@@ -113,7 +114,7 @@ impl SettingsPanel {
         settings_row_with_desc(
             "agent-list-project-sort".to_string(),
             "Sort",
-            "In its section of the Project views",
+            "Its agents under it, in the By project view. Custom: drag them there",
             &t,
             cx,
             false,

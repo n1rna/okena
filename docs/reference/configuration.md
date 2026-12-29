@@ -253,7 +253,7 @@ no tabs to open a command in; there the key reaches the terminal program.
 | `sidebar.show_agents` | bool | `true` | Show the cross-project AGENTS section in the sidebar: agents running outside an agent session. Off hides it entirely; tab indicators and agent notifications still work |
 | `sidebar.agent_list.default_view` | string | `"project_activity"` | The Agents list's view in a new window: `"project_activity"`, `"project_name"` or `"activity"`. Choosing one in Settings also switches the open windows |
 | `sidebar.agent_list.card` | object | `{}` | What an agent's card shows and offers: `agent`, `status`, `ticket`, `pull_request`, `delete_merged` (on unless `false`), `settle`, `snooze` (off unless `true`). An agent that needs you always says so |
-| `sidebar.agent_list.projects` | object | `{}` | Per project id, the same `card` keys plus `sort` (`"name"` or `"activity"`, the order in that project's section). A key left out follows `card`. Edited with a project picked in Settings → Agent List |
+| `sidebar.agent_list.projects` | object | `{}` | Per project id, the same `card` keys plus `sort` (`"name"`, `"activity"` or `"custom"`, the order in that project's section). A key left out follows `card`. Edited with a project picked in Settings → Agent List |
 
 #### Status Bar
 

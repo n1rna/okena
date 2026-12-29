@@ -16,7 +16,7 @@
 
 use crate::window_id::WindowId;
 use crate::window_state::{
-    AgentListView, AgentSortMode, ProjectSortMode, ProjectsView, WindowBounds, WindowState,
+    AgentListView, AgentProjectSort, AgentSortMode, ProjectSortMode, ProjectsView, WindowBounds, WindowState,
 };
 use crate::workspace_data::WorkspaceData;
 
@@ -397,6 +397,7 @@ impl WorkspaceData {
             }
             window.agents_view_order.retain(|listed| listed != project_id);
             window.agents_custom_order.retain(|listed| listed != project_id);
+            window.agent_projects_order.retain(|listed| listed != project_id);
             sidebar_tree_changed |= window.sidebar_tree.remove_project(project_id);
             window.project_widths.remove(project_id);
             window.info_panel_choice.remove(project_id);
@@ -508,6 +509,25 @@ impl WorkspaceData {
             return None;
         }
         w.agents_custom_order = order;
+        Some(())
+    }
+
+    /// Set how the targeted window orders its Agents list's project headings,
+    /// and with `order` how the user arranged them. `None` for an unknown
+    /// extra, or when nothing changed.
+    pub fn set_agent_project_sort(
+        &mut self,
+        id: WindowId,
+        sort: AgentProjectSort,
+        order: Option<Vec<String>>,
+    ) -> Option<()> {
+        let w = self.window_mut(id)?;
+        let order = order.unwrap_or_else(|| w.agent_projects_order.clone());
+        if w.agent_project_sort == sort && w.agent_projects_order == order {
+            return None;
+        }
+        w.agent_project_sort = sort;
+        w.agent_projects_order = order;
         Some(())
     }
 
@@ -742,6 +762,9 @@ impl WorkspaceData {
                 .retain(|id| valid_projects.contains(id));
             window
                 .agents_custom_order
+                .retain(|id| valid_projects.contains(id));
+            window
+                .agent_projects_order
                 .retain(|id| valid_projects.contains(id));
             window
                 .sidebar_tree

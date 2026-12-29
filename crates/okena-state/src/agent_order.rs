@@ -20,8 +20,9 @@
 //! cannot disagree about the order.
 
 use crate::agent_tree::{self, AgentNode};
-use crate::{AgentSortMode, ProjectData};
-use std::collections::{HashMap, VecDeque};
+use crate::{AgentProjectSort, AgentSortMode, ProjectData};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// A live session in its place in the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +48,8 @@ fn listed_name(p: &ProjectData) -> &str {
 /// `project_order` order, then the rest sorted by `mode`.
 ///
 /// `sessions` is every live session being listed together; a session is a
-/// sub-agent only of another one in it.
+/// sub-agent only of another one in it. `Custom` needs the user's order, which
+/// only [`order_custom`] takes: here it sorts as `Activity`.
 pub fn order_live(
     sessions: &[&ProjectData],
     project_order: &[String],
@@ -65,7 +67,7 @@ pub fn order_live(
         // Most recent first. A session that has never run anything has no
         // activity stamp and sorts last rather than first, which is where a
         // just-created-but-idle session belongs.
-        AgentSortMode::Activity => sorted.sort_by(|a, b| {
+        AgentSortMode::Activity | AgentSortMode::Custom => sorted.sort_by(|a, b| {
             b.last_activity_at
                 .cmp(&a.last_activity_at)
                 .then_with(|| listed_name(a).cmp(listed_name(b)))
@@ -125,8 +127,8 @@ pub fn order_live(
 /// `base` with the groups of some projects in the order `other` has them: what
 /// a project sorted its own way asks for. `project_of` names such a project
 /// for a group's top agent, `None` for every other. Each group stays among
-/// its project's places, so the rest of the list does not move, and pinned
-/// groups keep the order they were arranged in.
+/// its project's places, so the rest of the list does not move, and groups
+/// `other` has pinned keep the order they were arranged in.
 pub fn resort_projects(
     base: Vec<OrderedAgent>,
     other: Vec<OrderedAgent>,
@@ -142,23 +144,60 @@ pub fn resort_projects(
         }
         out
     }
-    let project = |group: &[OrderedAgent]| {
-        (!group[0].pinned).then(|| project_of(&group[0].id)).flatten()
-    };
     let mut waiting: HashMap<String, VecDeque<Vec<OrderedAgent>>> = HashMap::new();
+    let mut moving: HashSet<String> = HashSet::new();
     for group in groups(other) {
-        if let Some(id) = project(&group) {
+        if group[0].pinned {
+            continue;
+        }
+        if let Some(id) = project_of(&group[0].id) {
+            moving.insert(group[0].id.clone());
             waiting.entry(id).or_default().push_back(group);
         }
     }
     groups(base)
         .into_iter()
         .flat_map(|group| {
-            project(&group)
-                .and_then(|id| waiting.get_mut(&id)?.pop_front())
+            let id = &group[0].id;
+            moving
+                .contains(id)
+                .then(|| project_of(id))
+                .flatten()
+                .and_then(|project| waiting.get_mut(&project)?.pop_front())
                 .unwrap_or(group)
         })
         .collect()
+}
+
+/// A project heading of the Agents list, as far as its place goes.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectSection<'a> {
+    /// `None` for the agents tied to no project.
+    pub id: Option<&'a str>,
+    pub name: &'a str,
+    /// When one of its agents last did something.
+    pub active_at: Option<u64>,
+}
+
+/// Which of two project headings comes first. The agents tied to no project
+/// are always last; equals go by name.
+pub fn compare_sections(
+    a: ProjectSection,
+    b: ProjectSection,
+    sort: AgentProjectSort,
+    custom: &[String],
+) -> Ordering {
+    let place = |s: ProjectSection| {
+        custom.iter().position(|id| Some(id.as_str()) == s.id).unwrap_or(usize::MAX)
+    };
+    a.id.is_none()
+        .cmp(&b.id.is_none())
+        .then_with(|| match sort {
+            AgentProjectSort::Name => Ordering::Equal,
+            AgentProjectSort::Activity => Reverse(a.active_at).cmp(&Reverse(b.active_at)),
+            AgentProjectSort::Custom => place(a).cmp(&place(b)),
+        })
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
 }
 
 /// Put the live `sessions` in the user's own order, `custom`: the top-level
@@ -338,9 +377,8 @@ pub fn plan_drop(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AgentDrop, DropPlan, arrange_custom, group_of, order_custom, order_live, plan_drop,
-    };
+    use super::{AgentDrop, DropPlan, arrange_custom, group_of, order_custom, order_live, plan_drop, ProjectSection, compare_sections, resort_projects};
+    use crate::AgentProjectSort;
     use crate::{AgentSortMode, ProjectData};
 
     /// A free-form session, last active at `at`.
@@ -789,5 +827,47 @@ mod tests {
                 .map(|row| row.id)
                 .collect();
         assert_eq!(ids, ["api-pin", "api-a", "web-b", "api-z", "api-z-sub", "web-a"]);
+    }
+
+    #[test]
+    fn a_project_arranged_by_hand_ignores_the_pins_of_the_rest() {
+        let sessions = [
+            session("a1", 1),
+            pinned(session("a2", 2)),
+            pinned(session("b1", 3)),
+            session("b2", 4),
+        ];
+        let refs: Vec<&ProjectData> = sessions.iter().collect();
+        let base = order_live(&refs, &[], AgentSortMode::Activity);
+        let custom = order_custom(&refs, &[], &order(&["b2", "a1", "a2", "b1"]));
+        let rows = resort_projects(base, custom, |id| id.starts_with('a').then(|| "a".into()));
+        let shape: Vec<(&str, bool)> = rows.iter().map(|r| (r.id.as_str(), r.pinned)).collect();
+        let of = |p: char| shape.iter().copied().filter(|r| r.0.starts_with(p)).collect::<Vec<_>>();
+        assert_eq!(of('a'), [("a1", false), ("a2", false)]);
+        assert_eq!(of('b'), [("b1", true), ("b2", false)]);
+        assert_eq!(rows.len(), 4, "none lost, none twice");
+    }
+
+    #[test]
+    fn project_headings_sort_on_their_own() {
+        let section = |id, name, active_at| ProjectSection { id, name, active_at };
+        let all = [
+            section(None, "No project", Some(99)),
+            section(Some("w"), "web", Some(5)),
+            section(Some("a"), "Api", Some(1)),
+            section(Some("d"), "docs", None),
+        ];
+        let names = |sort, custom: &[&str]| {
+            let (mut all, custom) = (all, order(custom));
+            all.sort_by(|a, b| compare_sections(*a, *b, sort, &custom));
+            all.map(|s| s.name)
+        };
+        assert_eq!(names(AgentProjectSort::Name, &[]), ["Api", "docs", "web", "No project"]);
+        assert_eq!(names(AgentProjectSort::Activity, &[]), ["web", "Api", "docs", "No project"]);
+        assert_eq!(
+            names(AgentProjectSort::Custom, &["w", "gone"]),
+            ["web", "Api", "docs", "No project"],
+            "one not arranged yet goes after, by name"
+        );
     }
 }

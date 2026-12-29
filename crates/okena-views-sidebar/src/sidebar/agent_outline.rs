@@ -17,6 +17,7 @@ use super::Sidebar;
 use super::active_agents_view::GlobalFleetMap;
 use super::agents_section::SessionRow;
 use crate::agent_card::AgentTier;
+use okena_workspace::state::AgentSortMode;
 use okena_workspace::state::active_agents;
 use okena_workspace::state::agent_groups;
 
@@ -158,7 +159,7 @@ impl Sidebar {
 
     /// The project-grouped view: the orchestrators tied to no repo on top,
     /// then the group of the session on screen under "Open", then a heading
-    /// per project (by name, no-project last), each with its orchestrator,
+    /// per project (in the window's order, no-project last), each with its orchestrator,
     /// its pinned groups, then the rest.
     fn grouped_outline(&self, cx: &App) -> Vec<OutlineRow> {
         let rows = self.outline_rows(cx);
@@ -190,7 +191,9 @@ impl Sidebar {
                 continue;
             }
             // Out of its project, on top, like the list draws it.
-            if !root.orchestrator && has_focus {
+            let by_hand = self.section_sort(repo.as_ref().map_or("", |(id, _)| id), cx)
+                == AgentSortMode::Custom;
+            if !root.orchestrator && has_focus && !by_hand {
                 open.extend(placed);
                 continue;
             }
@@ -218,11 +221,7 @@ impl Sidebar {
             };
             into.extend(placed);
         }
-        buckets.sort_by(|a, b| {
-            a.id.is_none()
-                .cmp(&b.id.is_none())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        self.sort_sections(&mut buckets, |b| (b.id.as_deref(), &b.name), cx);
 
         let row = |placed: Placed, section: &str, shown: bool| OutlineRow {
             id: placed.id,

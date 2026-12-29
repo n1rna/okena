@@ -181,11 +181,22 @@ shown verbatim.
 ### The Active view
 
 The view button in the Agents list's header, left of the closed agents button,
-shows the current view's icon and switches between four:
+shows the current view's icon. Its menu switches between three:
 
 - **Activity**: the Active view, below.
-- **Project (by name)** and **Project (by activity)** (default): agents under
-  their project, the pinned ones first as arranged, the rest in that sort.
+- **By project** (default): agents under their project, in two orders chosen
+  apart from each other, in the same menu.
+  - **Sort projects**: by name (default), by activity (the project whose agents
+    did something last comes first), or Custom, arranged by dragging the
+    headings. A project not arranged yet goes after the others; agents tied to
+    no project are always last. The window's own
+    (`WindowState::agent_project_sort`, `agent_projects_order`); a new window
+    starts with the main window's.
+  - **Sort agents in a project**: by activity (default) or by name, the pinned
+    ones first as arranged; or Custom, arranged by dragging inside the project,
+    where pins do not count and the open agent stays in its place instead of
+    going on top. It shares its order with the Custom order view below. One
+    project can have a sort of its own (Settings → Agent List).
 - **Custom order**: one flat list arranged by dragging, or with **Move to top**
   and **Move to bottom** in an agent's menu. It starts as the list was when
   first chosen. New agents land on top; nothing else moves by itself, pins do

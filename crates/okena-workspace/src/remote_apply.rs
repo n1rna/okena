@@ -535,6 +535,7 @@ pub fn apply_remote_snapshot(
         };
         outcome.sidebar_tree_changed |= window.sidebar_tree.retain_projects(may_exist);
         window.agents_custom_order.retain(|id| may_exist(id));
+        window.agent_projects_order.retain(|id| may_exist(id));
     }
 
     remote_sync.retain_status_boards(&active_conn_ids);

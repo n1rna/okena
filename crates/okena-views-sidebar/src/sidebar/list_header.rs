@@ -30,83 +30,30 @@ struct HeaderIcon {
     /// button ended up.
     capture_bounds: Option<(Entity<Sidebar>, SidebarHeaderMenu)>,
 }
-use okena_workspace::state::{AgentListView, AgentSortMode, ProjectsView, WindowId};
+use okena_workspace::state::{AgentListView, AgentProjectSort, AgentSortMode, ProjectsView, WindowId};
 
-/// What the Agents list's view button chooses between: a layout and, for the
-/// project-grouped one, its sort. One choice to the user, two settings kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AgentsView {
-    Activity,
-    ProjectByName,
-    ProjectByActivity,
-    Custom,
-}
+/// An Agents list view as the view button shows it: its id, name and icon.
+type ViewItem<T> = (T, &'static str, &'static str, &'static str);
 
-impl AgentsView {
-    const ALL: [AgentsView; 4] = [
-        AgentsView::Activity,
-        AgentsView::ProjectByName,
-        AgentsView::ProjectByActivity,
-        AgentsView::Custom,
-    ];
+const AGENT_VIEWS: [ViewItem<AgentListView>; 3] = [
+    (AgentListView::Active, "agents-view-activity", "Activity", "icons/bell.svg"),
+    (AgentListView::ByProject, "agents-view-project", "By project", "icons/folder.svg"),
+    (AgentListView::Custom, "agents-view-custom", "Custom order", "icons/arrow-up-down.svg"),
+];
 
-    fn of(view: AgentListView, sort: AgentSortMode) -> Self {
-        match (view, sort) {
-            (AgentListView::Active, _) => AgentsView::Activity,
-            (AgentListView::Custom, _) => AgentsView::Custom,
-            (AgentListView::ByProject, AgentSortMode::Name) => AgentsView::ProjectByName,
-            (AgentListView::ByProject, AgentSortMode::Activity) => AgentsView::ProjectByActivity,
-        }
-    }
+/// How the By project view orders its projects.
+const PROJECT_SORTS: [ViewItem<AgentProjectSort>; 3] = [
+    (AgentProjectSort::Name, "agents-projects-name", "By name", "icons/folder.svg"),
+    (AgentProjectSort::Activity, "agents-projects-activity", "By activity", "icons/clock.svg"),
+    (AgentProjectSort::Custom, "agents-projects-custom", "Custom", "icons/arrow-up-down.svg"),
+];
 
-    /// The layout and, where it has one, the sort it stands for.
-    fn parts(self) -> (AgentListView, Option<AgentSortMode>) {
-        match self {
-            AgentsView::Activity => (AgentListView::Active, None),
-            AgentsView::ProjectByName => (AgentListView::ByProject, Some(AgentSortMode::Name)),
-            AgentsView::ProjectByActivity => {
-                (AgentListView::ByProject, Some(AgentSortMode::Activity))
-            }
-            AgentsView::Custom => (AgentListView::Custom, None),
-        }
-    }
-
-    fn id(self) -> &'static str {
-        match self {
-            AgentsView::Activity => "agents-view-activity",
-            AgentsView::ProjectByName => "agents-view-project-name",
-            AgentsView::ProjectByActivity => "agents-view-project-activity",
-            AgentsView::Custom => "agents-view-custom",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            AgentsView::Activity => "Activity",
-            AgentsView::ProjectByName => "Project (by name)",
-            AgentsView::ProjectByActivity => "Project (by activity)",
-            AgentsView::Custom => "Custom order",
-        }
-    }
-
-    fn tooltip(self) -> &'static str {
-        match self {
-            AgentsView::Activity => "View: Activity",
-            AgentsView::ProjectByName => "View: Project (by name)",
-            AgentsView::ProjectByActivity => "View: Project (by activity)",
-            AgentsView::Custom => "View: Custom order",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            AgentsView::Activity => "icons/bell.svg",
-            AgentsView::ProjectByName => "icons/folder.svg",
-            AgentsView::ProjectByActivity => "icons/clock.svg",
-            AgentsView::Custom => "icons/arrow-up-down.svg",
-        }
-    }
-}
+/// How it orders the agents under each.
+const AGENT_SORTS: [ViewItem<AgentSortMode>; 3] = [
+    (AgentSortMode::Name, "agents-sort-name", "By name", "icons/bot.svg"),
+    (AgentSortMode::Activity, "agents-sort-activity", "By activity", "icons/clock.svg"),
+    (AgentSortMode::Custom, "agents-sort-custom", "Custom", "icons/arrow-up-down.svg"),
+];
 
 impl Sidebar {
     /// Whether the main area is showing everything in `list`.
@@ -304,13 +251,20 @@ impl Sidebar {
                     .child(self.list_tab("Projects", SidebarList::Projects, cx))
                     .child(div().flex_1().min_w_0())
                     .children(agents.then(|| {
-                        let view = self.agents_view(cx);
+                        let view = self.agent_list_view(cx);
+                        let (icon, tooltip) = match view {
+                            AgentListView::Active => ("icons/bell.svg", "View: Activity"),
+                            AgentListView::ByProject => ("icons/folder.svg", "View: By project"),
+                            AgentListView::Custom => {
+                                ("icons/arrow-up-down.svg", "View: Custom order")
+                            }
+                        };
                         let entity = entity.clone();
                         self.header_icon(
                             HeaderIcon {
                                 id: "list-view",
-                                icon: view.icon(),
-                                tooltip: view.tooltip(),
+                                icon,
+                                tooltip,
                                 active: self.header_menu == Some(SidebarHeaderMenu::View),
                                 capture_bounds: Some((entity, SidebarHeaderMenu::View)),
                             },
@@ -577,60 +531,87 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// Which of its views this window's Agents list is on.
-    fn agents_view(&self, cx: &App) -> AgentsView {
-        let sort = self
-            .workspace
-            .read(cx)
-            .data()
-            .window(self.window_id)
-            .map(|w| w.agent_sort_mode)
-            .unwrap_or_default();
-        AgentsView::of(self.agent_list_view(cx), sort)
-    }
-
     /// Put the Agents list on `view`, back on the live agents if it was
     /// showing the closed ones.
-    fn choose_agents_view(&mut self, view: AgentsView, cx: &mut Context<Self>) {
-        let (layout, sort) = view.parts();
-        let window_id = self.window_id;
+    fn choose_agents_view(&mut self, view: AgentListView, cx: &mut Context<Self>) {
         if self.show_closed_agents {
             self.show_closed_agents = false;
             self.cursor_index = None;
         }
         self.view_before_active = None;
-        // The layout first: a new Custom order starts from the list on screen.
-        self.set_agent_list_view(layout, cx);
-        if let Some(sort) = sort {
-            self.workspace.update(cx, |ws, cx| {
-                ws.set_agent_sort_mode(window_id, sort, cx);
-            });
-        }
+        self.set_agent_list_view(view, cx);
     }
 
-    /// The view button's menu: the Agents list's views, the current one checked.
+    /// The view button's menu: the Agents list's views, then how the By
+    /// project one orders its projects and the agents under each. Choosing an
+    /// order shows that view, and leaves the menu open for the other order.
     fn render_view_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let current = self.agents_view(cx);
-        let mut panel = okena_ui::menu::context_menu_panel("agents-view-menu", &t)
+        let current = self.agent_list_view(cx);
+        let (projects, agents) = {
+            let workspace = self.workspace.read(cx);
+            let window = workspace.data().window(self.window_id);
+            (
+                window.map(|w| w.agent_project_sort).unwrap_or_default(),
+                window.map(|w| w.agent_sort_mode).unwrap_or_default(),
+            )
+        };
+        let grouped = current == AgentListView::ByProject;
+        okena_ui::menu::context_menu_panel("agents-view-menu", &t)
             .min_w(px(190.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.header_menu = None;
                 cx.notify();
-            }));
-        for view in AgentsView::ALL {
-            let icon = if view == current { "icons/check.svg" } else { view.icon() };
-            panel = panel.child(
-                okena_ui::menu::menu_item(view.id(), icon, view.label(), &t)
-                    .debug_selector(move || view.id().to_string())
+            }))
+            .child(okena_ui::menu::menu_section("View", &t))
+            .children(self.view_items(AGENT_VIEWS, Some(current), Self::choose_agents_view, cx))
+            .child(okena_ui::menu::menu_section("Sort projects", &t))
+            .children(self.view_items(
+                PROJECT_SORTS,
+                grouped.then_some(projects),
+                |this, sort, cx| {
+                    this.choose_agents_view(AgentListView::ByProject, cx);
+                    this.set_project_sort(sort, cx);
+                    this.header_menu = Some(SidebarHeaderMenu::View);
+                },
+                cx,
+            ))
+            .child(okena_ui::menu::menu_section("Sort agents in a project", &t))
+            .children(self.view_items(
+                AGENT_SORTS,
+                grouped.then_some(agents),
+                |this, sort, cx| {
+                    this.choose_agents_view(AgentListView::ByProject, cx);
+                    this.set_section_sort(sort, cx);
+                    this.header_menu = Some(SidebarHeaderMenu::View);
+                },
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// One group of the view menu's choices, `current` checked.
+    fn view_items<T: Copy + PartialEq + 'static>(
+        &self,
+        items: [ViewItem<T>; 3],
+        current: Option<T>,
+        choose: fn(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = theme(cx);
+        items
+            .into_iter()
+            .map(|(value, id, label, icon)| {
+                let icon = if current == Some(value) { "icons/check.svg" } else { icon };
+                okena_ui::menu::menu_item(id, icon, label, &t)
+                    .debug_selector(move || id.to_string())
                     .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.header_menu = None;
-                        this.choose_agents_view(view, cx);
+                        choose(this, value, cx);
                         cx.notify();
-                    })),
-            );
-        }
-        panel.into_any_element()
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// The overflow menu's contents, which depend on the list it belongs to.
@@ -930,18 +911,7 @@ fn overview_is_showing(
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentsView, SidebarList, overview_is_showing, shows_history_button};
-    use okena_workspace::state::AgentSortMode;
-
-    #[test]
-    fn every_view_reads_back_as_itself() {
-        for view in AgentsView::ALL {
-            let (layout, sort) = view.parts();
-            for kept in [AgentSortMode::Name, AgentSortMode::Activity] {
-                assert_eq!(AgentsView::of(layout, sort.unwrap_or(kept)), view);
-            }
-        }
-    }
+    use super::{SidebarList, overview_is_showing, shows_history_button};
 
     #[test]
     fn only_the_agents_tab_offers_the_history() {

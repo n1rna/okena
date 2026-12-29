@@ -312,7 +312,8 @@ pub struct WindowView {
     last_data_replacement_epoch: u64,
 }
 
-/// Add a window to the workspace, on the Agents view new windows start with.
+/// Add a window to the workspace, on the Agents view new windows start with,
+/// its projects arranged as in the main window.
 pub(super) fn spawn_window(
     ws: &mut Workspace,
     bounds: Option<crate::workspace::state::WindowBounds>,
@@ -322,6 +323,9 @@ pub(super) fn spawn_window(
     let id = ws.spawn_extra_window(bounds, cx);
     ws.set_agent_list_view(id, layout, cx);
     ws.set_agent_sort_mode(id, sort, cx);
+    let main = &ws.data().main_window;
+    let (projects, order) = (main.agent_project_sort, main.agent_projects_order.clone());
+    ws.set_agent_project_sort(id, projects, Some(order), cx);
     id
 }
 

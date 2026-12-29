@@ -1100,27 +1100,112 @@ fn the_open_agent_leads_the_grouped_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_view_button_switches_between_the_four_views(cx: &mut TestAppContext) {
-    use okena_workspace::state::{AgentListView, AgentSortMode};
+fn the_view_button_sets_the_view_and_both_orders_of_the_project_one(cx: &mut TestAppContext) {
+    use okena_workspace::state::{AgentListView as View, AgentProjectSort, AgentSortMode};
     let (sidebar, _actions, vcx) = draw(cx, agents_data(), SidebarList::Agents);
-    for (item, layout, sort) in [
-        ("agents-view-activity", AgentListView::Active, None),
-        ("agents-view-project-name", AgentListView::ByProject, Some(AgentSortMode::Name)),
-        ("agents-view-project-activity", AgentListView::ByProject, Some(AgentSortMode::Activity)),
-        ("agents-view-custom", AgentListView::Custom, None),
+    let window = |vcx: &mut VisualTestContext| {
+        vcx.update(|_, cx| sidebar.read(cx).workspace.read(cx).data().main_window.clone())
+    };
+    for (item, view) in [
+        ("agents-view-activity", View::Active),
+        ("agents-view-project", View::ByProject),
+        ("agents-view-custom", View::Custom),
     ] {
         press(vcx, "list-view");
         press(vcx, item);
         assert!(vcx.debug_bounds(item).is_none(), "{item}: the menu closed");
-        let window = vcx.update(|_, cx| {
-            let ws = sidebar.read(cx).workspace.read(cx);
-            ws.data().main_window.clone()
-        });
-        assert_eq!(window.agent_list_view, layout);
-        if let Some(sort) = sort {
-            assert_eq!(window.agent_sort_mode, sort);
-        }
+        assert_eq!(window(vcx).agent_list_view, view);
     }
+    // An order is the project view's: choosing one shows it, and the menu
+    // stays for the other.
+    press(vcx, "list-view");
+    press(vcx, "agents-projects-activity");
+    press(vcx, "agents-sort-name");
+    let now = window(vcx);
+    assert_eq!(now.agent_list_view, View::ByProject);
+    assert_eq!(now.agent_project_sort, AgentProjectSort::Activity);
+    assert_eq!(now.agent_sort_mode, AgentSortMode::Name);
+}
+
+/// The project sections as drawn, top to bottom.
+fn painted_sections(vcx: &mut VisualTestContext) -> Vec<&'static str> {
+    let mut sections = ["web", "api", ""];
+    sections.sort_by_key(|id| {
+        let key: &'static str = Box::leak(format!("agent-project-project:{id}").into_boxed_str());
+        f32::from(center(vcx, key).y) as i32
+    });
+    sections.to_vec()
+}
+
+#[gpui::test]
+fn projects_are_ordered_apart_from_their_agents(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    for p in &mut data.projects {
+        p.last_activity_at = match p.id.as_str() {
+            "web-job" => Some(9),
+            "fix" => Some(1),
+            "free" => Some(99),
+            _ => None,
+        };
+    }
+    let (sidebar, actions, vcx) = draw(cx, data, SidebarList::Agents);
+    assert_eq!(painted_sections(vcx), ["api", "web", ""], "by name");
+    press(vcx, "list-view");
+    press(vcx, "agents-projects-activity");
+    assert_eq!(painted_sections(vcx), ["web", "api", ""], "no project stays last");
+    press(vcx, "agents-projects-custom");
+    press(vcx, "list-view");
+    assert_eq!(painted_sections(vcx), ["web", "api", ""], "starts as the list was");
+    drag(vcx, "agent-project-project:api", "agent-project-project:web");
+    assert_eq!(painted_sections(vcx), ["api", "web", ""]);
+    // Dropped on the agents tied to none: the last of the projects.
+    drag(vcx, "agent-project-project:api", "agent-project-project:");
+    assert_eq!(painted_sections(vcx), ["web", "api", ""]);
+    let outline: Vec<String> = vcx.update(|_, cx| {
+        sidebar.read(cx).agent_outline(cx).into_iter().map(|row| row.id).collect()
+    });
+    assert_eq!(outline, ["web-job", "fix", "free"], "Next Agent walks the list as drawn");
+    assert_eq!(dispatched(&actions), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn agents_are_arranged_by_hand_inside_their_project_only(cx: &mut TestAppContext) {
+    let mut data = agents_by_project_data();
+    for (id, at) in [("web-a", 5), ("web-b", 3)] {
+        let mut session = agent(id, id == "web-b");
+        session.path = "/w".to_string();
+        session.last_activity_at = Some(at);
+        data.project_order.push(id.to_string());
+        data.projects.push(session);
+    }
+    let (sidebar, actions, vcx) = draw(cx, data, SidebarList::Agents);
+    press(vcx, "list-view");
+    press(vcx, "agents-sort-custom");
+    press(vcx, "list-view");
+    let web = |vcx: &mut VisualTestContext| {
+        let mut ids = ["agent-card-web-job", "agent-card-web-a", "agent-card-web-b"];
+        ids.sort_by_key(|id| f32::from(center(vcx, id).y) as i32);
+        ids.map(|id| id.trim_start_matches("agent-card-"))
+    };
+    assert_eq!(web(vcx), ["web-b", "web-a", "web-job"], "starts as the list was, pinned first");
+    drag(vcx, "agent-card-web-job", "agent-card-web-b");
+    assert_eq!(web(vcx), ["web-job", "web-b", "web-a"], "above a pinned one: pins do not count");
+    drag(vcx, "agent-card-web-job", "agent-arranged-tail-web");
+    assert_eq!(web(vcx), ["web-b", "web-a", "web-job"]);
+    // Another project is no place for it.
+    let order = |vcx: &mut VisualTestContext| {
+        vcx.update(|_, cx| {
+            let ws = sidebar.read(cx).workspace.read(cx);
+            ws.data().main_window.agents_custom_order.clone()
+        })
+    };
+    let kept = order(vcx);
+    drag(vcx, "agent-card-web-a", "agent-card-fix");
+    assert_eq!(order(vcx), kept);
+    // Opening one leaves it in its place.
+    press(vcx, "agent-card-web-job");
+    assert_eq!(web(vcx), ["web-b", "web-a", "web-job"]);
+    assert_eq!(dispatched(&actions), Vec::<String>::new());
 }
 
 #[gpui::test]

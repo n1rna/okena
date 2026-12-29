@@ -21,10 +21,10 @@ use super::{Sidebar, SidebarProjectInfo};
 
 use crate::agent_card::{AgentTier, CardEmphasis, CardState, card_state};
 use okena_workspace::state::agent_groups;
-use crate::drag::{AgentDrag, AgentDragView};
+use crate::drag::{AgentDrag, AgentDragView, AgentProjectDrag};
 use crate::item_widgets::sidebar_rename_input;
 use okena_workspace::settings::AgentCardPart;
-use okena_workspace::state::AgentSortMode;
+use okena_workspace::state::{AgentProjectSort, AgentSortMode};
 use okena_core::pr_stage::{PrProgress, PrStage};
 use okena_core::api::ActionRequest;
 use okena_ui::rename_state::is_renaming;
@@ -208,8 +208,10 @@ struct ProjectBucket {
     name: String,
     /// The pinned agent groups, first under the heading, as arranged.
     pinned: Vec<AnyElement>,
-    /// The rest, in the header's sort.
+    /// The rest, in the section's sort.
     groups: Vec<AnyElement>,
+    /// Whether its agents are arranged by hand.
+    by_hand: bool,
     /// Top-level agents in it, sub-agents not counted.
     agents: usize,
     /// Whether any agent in it wants you.
@@ -228,6 +230,18 @@ pub(super) struct ClosedRow {
     pub(super) when: String,
     /// Whether this is the session currently open in the main area.
     pub(super) focused: bool,
+}
+
+/// The project section the session `id` is listed under: the project it is
+/// most about, empty when it is tied to none.
+pub(super) fn section_of(workspace: &okena_workspace::state::Workspace, id: &str) -> String {
+    workspace
+        .project(id)
+        .map(|p| okena_workspace::state::agent_links::session_repos(p, workspace.projects()))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|repo| workspace.project(repo).is_some())
+        .unwrap_or_default()
 }
 
 /// The closed agent sessions, most recently closed first.
@@ -1681,32 +1695,190 @@ impl Sidebar {
             }
             window => {
                 let sort = window.map(|w| w.agent_sort_mode).unwrap_or_default();
-                let base = agent_order::order_live(&live, project_order, sort);
-                let own = &settings.projects;
+                // Always a live sort to start from: only the sections arranged
+                // by hand leave the pins out.
+                let start = match sort {
+                    AgentSortMode::Custom => AgentSortMode::Activity,
+                    live => live,
+                };
+                let base = agent_order::order_live(&live, project_order, start);
                 // A project's own sort is for its section, so only where the
                 // list has sections.
-                let sectioned = window.is_none_or(|w| !w.agent_list_view.is_active());
-                if !sectioned || own.values().all(|o| o.sort.is_none_or(|s| s == sort)) {
+                if window.is_some_and(|w| w.agent_list_view.is_active()) {
                     return base;
                 }
-                let other = match sort {
-                    AgentSortMode::Activity => AgentSortMode::Name,
-                    AgentSortMode::Name => AgentSortMode::Activity,
-                };
-                let projects = workspace.projects();
-                agent_order::resort_projects(
-                    base,
-                    agent_order::order_live(&live, project_order, other),
-                    |id| {
-                        let session = live.iter().find(|p| p.id == id)?;
-                        okena_workspace::state::agent_links::session_repos(session, projects)
-                            .into_iter()
-                            .next()
-                            .filter(|repo| own.get(repo).is_some_and(|o| o.sort == Some(other)))
-                    },
-                )
+                let own = &settings.projects;
+                [AgentSortMode::Activity, AgentSortMode::Name, AgentSortMode::Custom]
+                    .into_iter()
+                    .filter(|mode| {
+                        *mode != start
+                            && (*mode == sort || own.values().any(|o| o.sort == Some(*mode)))
+                    })
+                    .fold(base, |base, mode| {
+                        let other = match (mode, window) {
+                            (AgentSortMode::Custom, Some(w)) => agent_order::order_custom(
+                                &live,
+                                project_order,
+                                &w.agents_custom_order,
+                            ),
+                            _ => agent_order::order_live(&live, project_order, mode),
+                        };
+                        agent_order::resort_projects(base, other, |id| {
+                            let section = section_of(workspace, id);
+                            (settings.sort_in(&section, sort) == mode).then_some(section)
+                        })
+                    })
             }
         }
+    }
+
+    /// How the agents of the project section `section` are sorted: the
+    /// project's own choice, else the window's.
+    pub(super) fn section_sort(&self, section: &str, cx: &App) -> AgentSortMode {
+        let sort = self
+            .workspace
+            .read(cx)
+            .data()
+            .window(self.window_id)
+            .map(|w| w.agent_sort_mode)
+            .unwrap_or_default();
+        self.sidebar_settings(cx).agent_list.sort_in(section, sort)
+    }
+
+    /// The top-level agents the agent `id` is arranged among by hand, top to
+    /// bottom: the whole list in the Custom view, its project's section where
+    /// that is sorted by hand. `None` where a sort or the pins place it.
+    pub(super) fn arranged_among(&self, id: &str, cx: &App) -> Option<Vec<String>> {
+        let view = self.agent_list_view(cx);
+        if view.is_custom() {
+            return Some(self.listed_roots(cx));
+        }
+        let workspace = self.workspace.read(cx);
+        let section = section_of(workspace, id);
+        if view.is_active() || self.section_sort(&section, cx) != AgentSortMode::Custom {
+            return None;
+        }
+        let mut roots = self.listed_roots(cx);
+        roots.retain(|root| section_of(workspace, root) == section);
+        Some(roots)
+    }
+
+    /// Put project sections in the order the window has them in. `heading` is
+    /// a section's project id, `None` for the agents tied to none, and name.
+    pub(super) fn sort_sections<T>(
+        &self,
+        sections: &mut [T],
+        heading: impl Fn(&T) -> (Option<&str>, &str),
+        cx: &App,
+    ) {
+        let workspace = self.workspace.read(cx);
+        let window = workspace.data().window(self.window_id);
+        let sort = window.map(|w| w.agent_project_sort).unwrap_or_default();
+        let custom = window.map(|w| w.agent_projects_order.as_slice()).unwrap_or_default();
+        // The open agent counts for its project though it is drawn above.
+        let mut active: HashMap<String, u64> = HashMap::new();
+        if sort == AgentProjectSort::Activity {
+            let mut section = String::new();
+            for agent in self.live_agent_order(workspace, cx) {
+                if agent.depth == 0 {
+                    section = section_of(workspace, &agent.id);
+                }
+                let at = workspace.project(&agent.id).and_then(|p| p.last_activity_at);
+                let latest = active.entry(section.clone()).or_default();
+                *latest = (*latest).max(at.unwrap_or(0));
+            }
+        }
+        let place = |section: &T| {
+            let (id, name) = heading(section);
+            (id.map(str::to_string), name.to_string())
+        };
+        sections.sort_by(|a, b| {
+            let (a, b) = (place(a), place(b));
+            let section = |s: &(Option<String>, String)| active.get(s.0.as_deref()?).copied();
+            agent_order::compare_sections(
+                agent_order::ProjectSection {
+                    id: a.0.as_deref(),
+                    name: &a.1,
+                    active_at: section(&a),
+                },
+                agent_order::ProjectSection {
+                    id: b.0.as_deref(),
+                    name: &b.1,
+                    active_at: section(&b),
+                },
+                sort,
+                custom,
+            )
+        });
+    }
+
+    /// The projects with agents, in the order their headings are listed.
+    fn listed_projects(&self, cx: &App) -> Vec<String> {
+        let workspace = self.workspace.read(cx);
+        let mut sections: Vec<(String, String)> = Vec::new();
+        for root in self.listed_roots(cx) {
+            let id = section_of(workspace, &root);
+            let Some(project) = workspace.project(&id) else { continue };
+            if !sections.iter().any(|(known, _)| *known == id) {
+                sections.push((id, project.name.clone()));
+            }
+        }
+        self.sort_sections(&mut sections, |(id, name)| (Some(id), name), cx);
+        sections.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Sort this window's project headings by `sort`. The first time, the
+    /// Custom order starts from the list on screen.
+    pub(super) fn set_project_sort(&mut self, sort: AgentProjectSort, cx: &mut Context<Self>) {
+        let window_id = self.window_id;
+        let unset = self
+            .workspace
+            .read(cx)
+            .data()
+            .window(window_id)
+            .is_some_and(|w| w.agent_projects_order.is_empty());
+        let order =
+            (sort == AgentProjectSort::Custom && unset).then(|| self.listed_projects(cx));
+        self.workspace.update(cx, |ws, cx| {
+            ws.set_agent_project_sort(window_id, sort, order, cx);
+        });
+        cx.notify();
+    }
+
+    /// Sort the agents under each project of this window by `sort`. The first
+    /// time, the Custom order starts from the list on screen.
+    pub(super) fn set_section_sort(&mut self, sort: AgentSortMode, cx: &mut Context<Self>) {
+        let window_id = self.window_id;
+        let unset = self
+            .workspace
+            .read(cx)
+            .data()
+            .window(window_id)
+            .is_some_and(|w| w.agents_custom_order.is_empty());
+        let seed = (sort == AgentSortMode::Custom && unset).then(|| self.listed_roots(cx));
+        self.workspace.update(cx, |ws, cx| {
+            if let Some(order) = seed {
+                ws.set_agents_custom_order(window_id, order, cx);
+            }
+            ws.set_agent_sort_mode(window_id, sort, cx);
+        });
+        cx.notify();
+    }
+
+    /// Put the project `dragged` just above `before`, or last.
+    fn arrange_project(&mut self, dragged: &str, before: Option<&str>, cx: &mut Context<Self>) {
+        let shown = self.listed_projects(cx);
+        let window_id = self.window_id;
+        self.workspace.update(cx, |ws, cx| {
+            let Some(window) = ws.data().window(window_id) else { return };
+            // One not arranged yet is listed last, and stays there.
+            let mut order = window.agent_projects_order.clone();
+            order.extend(shown.iter().filter(|id| !order.contains(id)).cloned().collect::<Vec<_>>());
+            if let Some(order) = agent_order::arrange_custom(&order, &shown, dragged, before) {
+                ws.set_agent_project_sort(window_id, AgentProjectSort::Custom, Some(order), cx);
+            }
+        });
+        cx.notify();
     }
 
     /// The top-level agents as listed now, top to bottom.
@@ -1719,14 +1891,17 @@ impl Sidebar {
     }
 
     /// Put the agent `dragged` just above `before` in the Custom order, or
-    /// last. This window's own order: nothing is sent to a daemon.
+    /// last among the ones it is arranged with. This window's own order: nothing is sent to a daemon.
     pub(super) fn arrange_agent(
         &mut self,
         dragged: &str,
         before: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.listed_roots(cx);
+        let Some(shown) = self.arranged_among(dragged, cx) else { return };
+        if before.is_some_and(|id| !shown.iter().any(|root| root == id)) {
+            return;
+        }
         let window_id = self.window_id;
         self.workspace.update(cx, |ws, cx| {
             let Some(order) = ws.data().window(window_id).and_then(|w| {
@@ -2130,30 +2305,19 @@ impl Sidebar {
             if custom {
                 let (group, used) = self.render_agent_group(&sessions[i..], None, cx);
                 i += used.max(1);
-                let target = root.info.id.clone();
-                arranged.push(
-                    div()
-                        .id(SharedString::from(format!("agent-arranged-{target}")))
-                        .w_full()
-                        .drag_over::<AgentDrag>(move |style, _, _, _| {
-                            style.border_t_2().border_color(rgb(active))
-                        })
-                        .on_drop(cx.listener(move |this, drag: &AgentDrag, _window, cx| {
-                            this.arrange_agent(&drag.project_id, Some(&target), cx);
-                        }))
-                        .child(group)
-                        .into_any_element(),
-                );
+                arranged.push(self.render_arranged_agent(&root.info.id, group, cx));
                 continue;
             }
+            let by_hand = self.section_sort(repo.as_ref().map_or("", |(id, _)| id), cx)
+                == AgentSortMode::Custom;
             let (group, used) = self.render_agent_group(
                 &sessions[i..],
                 repo.as_ref().map(|(id, _)| id.as_str()),
                 cx,
             );
-            // The group of the session open in the main area goes on top,
-            // out of its project, wherever it would sit.
-            if sessions[i..i + used.max(1)].iter().any(|row| row.focused) {
+            // The group of the session open in the main area goes on top, out
+            // of its project, unless its place there was chosen by hand.
+            if !by_hand && sessions[i..i + used.max(1)].iter().any(|row| row.focused) {
                 open = Some(group);
                 i += used.max(1);
                 continue;
@@ -2171,6 +2335,7 @@ impl Sidebar {
                         name: repo.map_or_else(|| "No project".to_string(), |(_, name)| name),
                         pinned: Vec::new(),
                         groups: Vec::new(),
+                        by_hand,
                         agents: 0,
                         attention: false,
                     });
@@ -2180,6 +2345,10 @@ impl Sidebar {
             let bucket = &mut buckets[at];
             bucket.agents += 1;
             bucket.attention |= attention;
+            if by_hand {
+                bucket.groups.push(self.render_arranged_agent(&root.info.id, group, cx));
+                continue;
+            }
             if !root.pinned {
                 bucket.groups.push(group);
                 continue;
@@ -2207,6 +2376,8 @@ impl Sidebar {
         }
 
         let has_pinned = first_pinned.is_some();
+        // Where agents are arranged by hand a pin means nothing.
+        let any_pinnable = buckets.iter().any(|b| !b.by_hand) || buckets.is_empty();
         let head = self.render_pin_zone(
             "agent-pin-head",
             match first_pinned {
@@ -2241,7 +2412,7 @@ impl Sidebar {
                     .child(self.render_agents_heading("Open", None, t.text_secondary, cx))
                     .child(group)
             }))
-            .when(!custom, |d| d.child(head))
+            .when(!custom && any_pinnable, |d| d.child(head))
             .children(empty)
             .when(custom, |d| {
                 d.child(
@@ -2250,20 +2421,7 @@ impl Sidebar {
                         .gap(px(6.0))
                         .pt(px(6.0))
                         .children(arranged)
-                        // Below the last one.
-                        .child(
-                            div()
-                                .id("agent-custom-tail")
-                                .debug_selector(|| "agent-custom-tail".to_string())
-                                .w_full()
-                                .h(px(16.0))
-                                .drag_over::<AgentDrag>(move |style, _, _, _| {
-                                    style.border_t_2().border_color(rgb(active))
-                                })
-                                .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
-                                    this.arrange_agent(&drag.project_id, None, cx);
-                                })),
-                        ),
+                        .child(self.render_arranged_tail("agent-custom-tail".into(), None, cx)),
                 )
             })
             .child(
@@ -2279,8 +2437,75 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// An agent's group where the user arranges them: another dropped on it
+    /// lands just above it.
+    fn render_arranged_agent(
+        &self,
+        id: &str,
+        group: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = theme(cx).border_active;
+        let target = id.to_string();
+        let anywhere = self.agent_list_view(cx).is_custom();
+        let (workspace, neighbour) = (self.workspace.clone(), target.clone());
+        div()
+            .id(SharedString::from(format!("agent-arranged-{target}")))
+            .w_full()
+            // An agent of another project has no place in this one.
+            .can_drop(move |drag, _, cx| {
+                drag.downcast_ref::<AgentDrag>().is_some_and(|drag| {
+                    let workspace = workspace.read(cx);
+                    anywhere
+                        || section_of(workspace, &drag.project_id)
+                            == section_of(workspace, &neighbour)
+                })
+            })
+            .drag_over::<AgentDrag>(move |style, _, _, _| {
+                style.border_t_2().border_color(rgb(active))
+            })
+            .on_drop(cx.listener(move |this, drag: &AgentDrag, _window, cx| {
+                this.arrange_agent(&drag.project_id, Some(&target), cx);
+            }))
+            .child(group)
+            .into_any_element()
+    }
+
+    /// The strip below the last arranged agent: dropped on it, one goes last.
+    /// With `section`, only for the agents of that project.
+    fn render_arranged_tail(
+        &self,
+        id: String,
+        section: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = theme(cx).border_active;
+        let selector = id.clone();
+        let workspace = self.workspace.clone();
+        div()
+            .id(SharedString::from(id))
+            .debug_selector(move || selector.clone())
+            .w_full()
+            .h(px(if section.is_some() { 6.0 } else { 16.0 }))
+            .can_drop(move |drag, _, cx| {
+                drag.downcast_ref::<AgentDrag>().is_some_and(|drag| {
+                    section
+                        .as_ref()
+                        .is_none_or(|s| section_of(workspace.read(cx), &drag.project_id) == *s)
+                })
+            })
+            .drag_over::<AgentDrag>(move |style, _, _, _| {
+                style.border_t_2().border_color(rgb(active))
+            })
+            .on_drop(cx.listener(|this, drag: &AgentDrag, _window, cx| {
+                this.arrange_agent(&drag.project_id, None, cx);
+            }))
+            .into_any_element()
+    }
+
     /// The unpinned agents under a heading per project: the project's name,
-    /// its machine, and how many agents work in it. Projects by name, agents
+    /// its machine, and how many agents work in it. Projects in the window's
+    /// order for them, dragged by their headings when that is Custom, agents
     /// tied to no repo last. A heading folds its agents away like a group's
     /// header does, kept in the same fold set under a `project:` key.
     fn render_project_buckets(
@@ -2288,16 +2513,34 @@ impl Sidebar {
         mut buckets: Vec<ProjectBucket>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        buckets.sort_by(|a, b| {
-            a.id.is_none()
-                .cmp(&b.id.is_none())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        self.sort_sections(&mut buckets, |b| (b.id.as_deref(), &b.name), cx);
         let t = theme(cx);
+        let active = t.border_active;
+        let arranging = self
+            .workspace
+            .read(cx)
+            .data()
+            .window(self.window_id)
+            .is_some_and(|w| w.agent_project_sort == AgentProjectSort::Custom);
         let folds = self
             .sidebar_tree(cx)
             .map(|tree| tree.collapsed_agent_groups.clone())
             .unwrap_or_default();
+        // Below the last project, where nothing else is there to drop on.
+        let tail = (arranging && buckets.last().is_some_and(|b| b.id.is_some())).then(|| {
+            div()
+                .id("agent-projects-tail")
+                .debug_selector(|| "agent-projects-tail".to_string())
+                .w_full()
+                .h(px(16.0))
+                .drag_over::<AgentProjectDrag>(move |style, _, _, _| {
+                    style.border_t_2().border_color(rgb(active))
+                })
+                .on_drop(cx.listener(|this, drag: &AgentProjectDrag, _window, cx| {
+                    this.arrange_project(&drag.project_id, None, cx);
+                }))
+                .into_any_element()
+        });
         buckets
             .into_iter()
             .map(|bucket| {
@@ -2312,10 +2555,28 @@ impl Sidebar {
                 } else {
                     format!("{} agents", bucket.agents)
                 };
+                let dragged = bucket.id.clone().filter(|_| arranging).map(|id| AgentProjectDrag {
+                    project_id: id,
+                    name: bucket.name.clone(),
+                });
+                let target = bucket.id.clone();
                 v_flex()
+                    .id(SharedString::from(format!("agent-section-{fold_id}")))
                     .w_full()
                     .min_w_0()
                     .gap(px(6.0))
+                    // Dropped anywhere on a project, another lands above it;
+                    // on the agents tied to none, last.
+                    .when(arranging, |d| {
+                        d.drag_over::<AgentProjectDrag>(move |style, _, _, _| {
+                            style.border_t_2().border_color(rgb(active))
+                        })
+                        .on_drop(cx.listener(
+                            move |this, drag: &AgentProjectDrag, _window, cx| {
+                                this.arrange_project(&drag.project_id, target.as_deref(), cx);
+                            },
+                        ))
+                    })
                     .child(
                         h_flex()
                             .id(SharedString::from(format!("agent-project-{fold_id}")))
@@ -2361,6 +2622,11 @@ impl Sidebar {
                                     }))
                                     .child(count),
                             )
+                            .when_some(dragged, |d, drag| {
+                                d.on_drag(drag, |drag, _position, _window, cx| {
+                                    cx.new(|_| AgentDragView { name: drag.name.clone() })
+                                })
+                            })
                             .on_click(cx.listener({
                                 let fold_id = fold_id.clone();
                                 move |this, _, _window, cx| {
@@ -2405,9 +2671,14 @@ impl Sidebar {
                                     }))
                                     .children(bucket.groups),
                             )
+                            .when(bucket.by_hand, |d| {
+                                let id = format!("agent-arranged-tail-{key}");
+                                d.child(self.render_arranged_tail(id, Some(key), cx))
+                            })
                     })
                     .into_any_element()
             })
+            .chain(tail)
             .collect()
     }
 
@@ -2454,12 +2725,14 @@ impl Sidebar {
         if let Some(placed) = placed.filter(|agent| agent.depth == 0) {
             // The Custom order has no pinned tier: its top and foot are
             // places like any other.
-            if self.agent_list_view(cx).is_custom() {
+            if let Some(among) = self.arranged_among(&id, cx) {
+                let first = among.first().cloned();
                 for (item, icon, label, to_top) in [
                     ("agent-menu-to-top", "icons/chevron-up.svg", "Move to top", true),
                     ("agent-menu-to-bottom", "icons/chevron-down.svg", "Move to bottom", false),
                 ] {
                     let id = id.clone();
+                    let before = first.clone().filter(|_| to_top);
                     panel = panel.child(
                         okena_ui::menu::menu_item(item, icon, label, &t)
                             .debug_selector(move || item.to_string())
@@ -2467,9 +2740,7 @@ impl Sidebar {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _window, cx| {
                                     this.agent_menu = None;
-                                    let first =
-                                        to_top.then(|| this.listed_roots(cx).into_iter().next());
-                                    this.arrange_agent(&id, first.flatten().as_deref(), cx);
+                                    this.arrange_agent(&id, before.as_deref(), cx);
                                     cx.notify();
                                 }),
                             ),
