@@ -86,7 +86,7 @@ pub(super) fn role_color(role: AgentRole, t: &okena_ui::theme::ThemeColors) -> u
 /// it under a `remote:<connection>:` prefix. The action goes to one daemon and
 /// is applied to that daemon's own order, so an index counted across all of
 /// them would land in the wrong place.
-fn order_of_owner(project_order: &[String], id: &str) -> Vec<String> {
+pub(super) fn order_of_owner(project_order: &[String], id: &str) -> Vec<String> {
     let owner = |id: &str| {
         id.strip_prefix("remote:")
             .and_then(|rest| rest.split_once(':'))
@@ -1870,15 +1870,21 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Put the project `dragged` just above `before`, or last.
+    /// Put the project `dragged` just above `before`, or last. Under a sort,
+    /// that makes the list on screen the Custom order, with this one moved.
     fn arrange_project(&mut self, dragged: &str, before: Option<&str>, cx: &mut Context<Self>) {
         let shown = self.listed_projects(cx);
         let window_id = self.window_id;
         self.workspace.update(cx, |ws, cx| {
             let Some(window) = ws.data().window(window_id) else { return };
-            // One not arranged yet is listed last, and stays there.
-            let mut order = window.agent_projects_order.clone();
-            order.extend(shown.iter().filter(|id| !order.contains(id)).cloned().collect::<Vec<_>>());
+            let kept = &window.agent_projects_order;
+            let (first, then) = match window.agent_project_sort {
+                // One not arranged yet is listed last, and stays there.
+                AgentProjectSort::Custom => (kept, &shown),
+                _ => (&shown, kept),
+            };
+            let mut order = first.clone();
+            order.extend(then.iter().filter(|id| !first.contains(id)).cloned());
             if let Some(order) = agent_order::arrange_custom(&order, &shown, dragged, before) {
                 ws.set_agent_project_sort(window_id, AgentProjectSort::Custom, Some(order), cx);
             }
@@ -2510,8 +2516,8 @@ impl Sidebar {
 
     /// The unpinned agents under a heading per project: the project's name,
     /// its machine, and how many agents work in it. Projects in the window's
-    /// order for them, dragged by their headings when that is Custom, agents
-    /// tied to no repo last. A heading folds its agents away like a group's
+    /// order for them, or dragged into one by their headings, agents tied to
+    /// no repo last. A heading folds its agents away like a group's
     /// header does, kept in the same fold set under a `project:` key.
     fn render_project_buckets(
         &self,
@@ -2521,18 +2527,12 @@ impl Sidebar {
         self.sort_sections(&mut buckets, |b| (b.id.as_deref(), &b.name), cx);
         let t = theme(cx);
         let active = t.border_active;
-        let arranging = self
-            .workspace
-            .read(cx)
-            .data()
-            .window(self.window_id)
-            .is_some_and(|w| w.agent_project_sort == AgentProjectSort::Custom);
         let folds = self
             .sidebar_tree(cx)
             .map(|tree| tree.collapsed_agent_groups.clone())
             .unwrap_or_default();
         // Below the last project, where nothing else is there to drop on.
-        let tail = (arranging && buckets.last().is_some_and(|b| b.id.is_some())).then(|| {
+        let tail = buckets.last().is_some_and(|b| b.id.is_some()).then(|| {
             div()
                 .id("agent-projects-tail")
                 .debug_selector(|| "agent-projects-tail".to_string())
@@ -2560,7 +2560,7 @@ impl Sidebar {
                 } else {
                     format!("{} agents", bucket.agents)
                 };
-                let dragged = bucket.id.clone().filter(|_| arranging).map(|id| AgentProjectDrag {
+                let dragged = bucket.id.clone().map(|id| AgentProjectDrag {
                     project_id: id,
                     name: bucket.name.clone(),
                 });
@@ -2572,16 +2572,12 @@ impl Sidebar {
                     .gap(px(6.0))
                     // Dropped anywhere on a project, another lands above it;
                     // on the agents tied to none, last.
-                    .when(arranging, |d| {
-                        d.drag_over::<AgentProjectDrag>(move |style, _, _, _| {
-                            style.border_t_2().border_color(rgb(active))
-                        })
-                        .on_drop(cx.listener(
-                            move |this, drag: &AgentProjectDrag, _window, cx| {
-                                this.arrange_project(&drag.project_id, target.as_deref(), cx);
-                            },
-                        ))
+                    .drag_over::<AgentProjectDrag>(move |style, _, _, _| {
+                        style.border_t_2().border_color(rgb(active))
                     })
+                    .on_drop(cx.listener(move |this, drag: &AgentProjectDrag, _window, cx| {
+                        this.arrange_project(&drag.project_id, target.as_deref(), cx);
+                    }))
                     .child(
                         h_flex()
                             .id(SharedString::from(format!("agent-project-{fold_id}")))

@@ -1139,6 +1139,7 @@ fn painted_sections(vcx: &mut VisualTestContext) -> Vec<&'static str> {
 
 #[gpui::test]
 fn projects_are_ordered_apart_from_their_agents(cx: &mut TestAppContext) {
+    use okena_workspace::state::AgentProjectSort;
     let mut data = agents_by_project_data();
     for p in &mut data.projects {
         p.last_activity_at = match p.id.as_str() {
@@ -1153,9 +1154,16 @@ fn projects_are_ordered_apart_from_their_agents(cx: &mut TestAppContext) {
     press(vcx, "list-view");
     press(vcx, "agents-projects-activity");
     assert_eq!(painted_sections(vcx), ["web", "api", ""], "no project stays last");
-    press(vcx, "agents-projects-custom");
+    press(vcx, "agents-projects-name");
     press(vcx, "list-view");
-    assert_eq!(painted_sections(vcx), ["web", "api", ""], "starts as the list was");
+    assert_eq!(painted_sections(vcx), ["api", "web", ""]);
+    // Dragged under a sort: the list on screen becomes the Custom order.
+    drag(vcx, "agent-project-project:web", "agent-project-project:api");
+    assert_eq!(painted_sections(vcx), ["web", "api", ""]);
+    let sort = vcx.update(|_, cx| {
+        sidebar.read(cx).workspace.read(cx).data().main_window.agent_project_sort
+    });
+    assert_eq!(sort, AgentProjectSort::Custom);
     drag(vcx, "agent-project-project:api", "agent-project-project:web");
     assert_eq!(painted_sections(vcx), ["api", "web", ""]);
     // Dropped on the agents tied to none: the last of the projects.
@@ -1166,6 +1174,41 @@ fn projects_are_ordered_apart_from_their_agents(cx: &mut TestAppContext) {
     });
     assert_eq!(outline, ["web-job", "fix", "free"], "Next Agent walks the list as drawn");
     assert_eq!(dispatched(&actions), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn a_project_card_is_dragged_to_another_ones_place(cx: &mut TestAppContext) {
+    let mut data = WorkspaceData::empty();
+    data.projects = ["a", "b", "c", "f1", "f2"]
+        .map(|id| project(serde_json::json!({ "id": id, "name": id, "path": format!("/{id}") })))
+        .to_vec();
+    data.projects.push(project(serde_json::json!({
+        "id": "a-tree", "name": "a-tree", "path": "/a-tree",
+        "worktree_info": { "parent_project_id": "a" },
+    })));
+    data.folders = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "folder", "name": "folder", "project_ids": ["f1", "f2"],
+        }))
+        .unwrap(),
+    ];
+    data.project_order = ["a", "a-tree", "b", "c", "folder"].map(String::from).to_vec();
+    let (sidebar, actions, vcx) = draw(cx, data, SidebarList::Projects);
+    let workspace = vcx.update(|_, cx| sidebar.read(cx).workspace.clone());
+    workspace.update(vcx, |ws, cx| {
+        ws.set_projects_view(WindowId::Main, okena_workspace::state::ProjectsView::Cards, cx);
+    });
+    vcx.run_until_parked();
+    // Down, past its own worktree, which goes along: after `c`.
+    drag(vcx, "project-card-head-a", "project-card-head-c");
+    drag(vcx, "project-card-head-c", "project-card-head-b");
+    assert_eq!(dispatched(&actions), ["move a 2", "move c 2"]);
+    drag(vcx, "project-card-head-b", "project-card-head-f1");
+    assert!(matches!(
+        actions.borrow().last(),
+        Some(ActionRequest::MoveProjectToFolder { project_id, folder_id, position: Some(1) })
+            if project_id == "b" && folder_id == "folder"
+    ));
 }
 
 #[gpui::test]

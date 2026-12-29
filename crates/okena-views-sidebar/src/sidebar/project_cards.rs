@@ -11,14 +11,17 @@
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::h_flex;
+use okena_core::api::ActionRequest;
 use okena_ui::theme::theme;
 use okena_ui::tokens::{ui_text_md, ui_text_ms};
 use okena_workspace::state::{ProjectsView, agent_links::session_repos};
 use std::collections::{HashMap, HashSet};
 
+use super::agents_section::order_of_owner;
 use super::project_agents::{ProjectAgentRow, ProjectAgents};
 use super::sections::remote_connection_of;
 use super::{Sidebar, SidebarCursorItem};
+use crate::drag::{ProjectDrag, ProjectDragView};
 
 /// The id of the card for agents whose project has no card of its own.
 const OTHER_AGENTS: &str = "\u{0}other-agents";
@@ -273,6 +276,56 @@ impl Sidebar {
         elements
     }
 
+    /// Put the project `dragged` in the place of `target`'s card: above it when
+    /// it comes from below, below it when it comes from above. The same order
+    /// the tree is arranged in, kept by the daemon that owns both.
+    fn drop_project_card(&mut self, dragged: &str, target: &str, cx: &mut Context<Self>) {
+        if dragged == target || remote_connection_of(dragged) != remote_connection_of(target) {
+            return;
+        }
+        let (cards, _) = self.collect_project_cards(cx);
+        let at = |id: &str| cards.iter().position(|card| card.id == id);
+        let (Some(from), Some(to)) = (at(dragged), at(target)) else { return };
+        let below = usize::from(from < to);
+        let action = {
+            let workspace = self.workspace.read(cx);
+            let data = workspace.data();
+            // An index counts the entries left once the project is out: with
+            // its worktrees at the top level, alone in a folder.
+            let place = |ids: &[String], alone: bool| {
+                ids.iter()
+                    .filter(|id| {
+                        id.as_str() != dragged
+                            && (alone || workspace
+                                .project(id)
+                                .and_then(|p| p.worktree_info.as_ref())
+                                .is_none_or(|wt| wt.parent_project_id != dragged))
+                    })
+                    .position(|id| id == target)
+                    .map(|at| at + below)
+            };
+            let folder = data.folders.iter().find(|f| f.project_ids.iter().any(|id| id == target));
+            match folder {
+                Some(folder) => place(&folder.project_ids, true).map(|at| {
+                    ActionRequest::MoveProjectToFolder {
+                        project_id: dragged.to_string(),
+                        folder_id: folder.id.clone(),
+                        position: Some(at),
+                    }
+                }),
+                None => place(&order_of_owner(&data.project_order, dragged), false).map(|at| {
+                    ActionRequest::MoveProject {
+                        project_id: dragged.to_string(),
+                        new_index: at,
+                    }
+                }),
+            }
+        };
+        if let Some(action) = action {
+            self.dispatch_action_for_project(dragged, action, cx);
+        }
+    }
+
     fn render_project_card(
         &self,
         card: &ProjectCard,
@@ -319,6 +372,10 @@ impl Sidebar {
         let machine = card.machine.clone();
         let heading = h_flex()
             .id(SharedString::from(format!("project-card-head-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("project-card-head-{id}")
+            })
             .h(px(26.0))
             .pl(px(4.0))
             .pr(px(8.0))
@@ -387,6 +444,12 @@ impl Sidebar {
                         }
                     }),
                 )
+                .on_drag(
+                    ProjectDrag { project_id: id.clone(), project_name: card.name.clone() },
+                    |drag, _position, _window, cx| {
+                        cx.new(|_| ProjectDragView { name: drag.project_name.clone() })
+                    },
+                )
                 .on_click(cx.listener({
                     let id = id.clone();
                     move |this, _, _window, cx| {
@@ -404,6 +467,24 @@ impl Sidebar {
             .border_1()
             .border_color(rgb(if card.focused { t.border_active } else { t.border }))
             .bg(rgb(t.bg_secondary))
+            .when(!is_other, |d| {
+                let (over, target) = (id.clone(), id.clone());
+                // Each machine keeps its own order.
+                d.can_drop(move |drag, _, _| {
+                    drag.downcast_ref::<ProjectDrag>().is_some_and(|drag| {
+                        drag.project_id != over
+                            && remote_connection_of(&drag.project_id) == remote_connection_of(&over)
+                    })
+                })
+                .drag_over::<ProjectDrag>(move |style, _, _, _| {
+                    style
+                        .border_color(rgb(t.border_active))
+                        .bg(okena_ui::theme::with_alpha(t.border_active, 0.12))
+                })
+                .on_drop(cx.listener(move |this, drag: &ProjectDrag, _window, cx| {
+                    this.drop_project_card(&drag.project_id, &target, cx);
+                }))
+            })
             .child(heading)
             .children(rows)
             .into_any_element()

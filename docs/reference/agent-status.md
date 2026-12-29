@@ -188,7 +188,8 @@ shows the current view's icon. Its menu switches between three:
   apart from each other, in the same menu.
   - **Sort projects**: by name (default), by activity (the project whose agents
     did something last comes first), or Custom, arranged by dragging the
-    headings. A project not arranged yet goes after the others; agents tied to
+    headings. Dragging one under another sort switches to Custom, starting
+    from the list on screen. A project not arranged yet goes after the others; agents tied to
     no project are always last. The window's own
     (`WindowState::agent_project_sort`, `agent_projects_order`); a new window
     starts with the main window's.
