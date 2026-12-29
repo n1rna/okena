@@ -165,13 +165,13 @@ impl Sidebar {
             }
             let Some(p) = workspace.project(&placed.id) else { continue };
             let Some(role) = p.agent_role() else { continue };
-            let mut row = self.live_session_row(p, role, workspace, focused_id.as_deref());
+            let mut row = self.live_session_row(p, role, workspace, focused_id.as_deref(), cx);
             row.pinned = placed.pinned;
             let attention = row.wants_attention();
             let focused = row.focused;
             agents
                 .rows
-                .insert(p.id.clone(), ProjectAgentRow::Live(row));
+                .insert(p.id.clone(), ProjectAgentRow::Live(Box::new(row)));
             let at = session_repos(p, projects)
                 .into_iter()
                 .find_map(|repo| card_of.get(&repo).copied());

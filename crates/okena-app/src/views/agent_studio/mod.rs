@@ -161,6 +161,25 @@ pub struct AgentStudio {
     spec: spec_page::SpecState,
 }
 
+/// The project of the run that builds the change `centre` is about, the one
+/// a project's page would show.
+fn project_building(mut runs: Vec<ProjectRun>, centre: &StudioCentre) -> Option<StudioCentre> {
+    let change = centre.change.as_deref()?;
+    runs.retain(|r| r.change() == Some(change) && !r.spec.group_id.is_empty());
+    let spec = okena_core::project_run::shown(runs)?.spec;
+    Some(StudioCentre {
+        provider: spec.provider,
+        group_id: spec.group_id,
+        title: if spec.group_name.is_empty() {
+            centre.title.clone()
+        } else {
+            spec.group_name
+        },
+        url: spec.group_url,
+        change: Some(change.to_string()),
+    })
+}
+
 impl AgentStudio {
     pub fn new(
         project_id: String,
@@ -432,10 +451,8 @@ impl AgentStudio {
     /// Read the change, its wireframes and (when stale) the tickets.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.project.as_ref().is_some_and(|c| !c.has_project()) {
-            // No tickets and no run to read or wait for: the change is all
-            // there is.
-            self.run.loaded = true;
             self.refresh_spec(None, cx);
+            self.find_project(cx);
             return;
         }
         if self.reading {
@@ -547,6 +564,47 @@ impl AgentStudio {
                         cx.notify();
                     }
                     this.load_images(cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// The project a run builds the change in: the page is about that one
+    /// once it is known. Until there is a run, the change is all there is.
+    fn find_project(&mut self, cx: &mut Context<Self>) {
+        let Some(centre) = self.project.clone().filter(|_| !self.reading) else {
+            return;
+        };
+        self.reading = true;
+        let client = self.ctx.client.clone();
+        cx.spawn(async move |this, cx| {
+            let runs = crate::blocking::unblock(move || {
+                client.post_action(ActionRequest::ProjectRunStatus { group_id: None })
+            })
+            .await
+            .and_then(|v| {
+                serde_json::from_value::<Vec<ProjectRun>>(v.unwrap_or_default()["runs"].clone())
+                    .map_err(|e| format!("unexpected runs: {e}"))
+            });
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.reading = false;
+                    if this.project.as_ref() != Some(&centre) {
+                        return;
+                    }
+                    let runs = runs.unwrap_or_else(|e| {
+                        log::debug!("[studio] could not read the runs: {e}");
+                        Vec::new()
+                    });
+                    match project_building(runs, &centre) {
+                        Some(project) => {
+                            this.project = Some(project);
+                            this.refresh(cx);
+                        }
+                        None => this.run.loaded = true,
+                    }
+                    cx.notify();
                 });
             });
         })
@@ -1261,5 +1319,34 @@ impl AgentStudio {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_building;
+    use okena_core::project_studio::StudioCentre;
+
+    #[test]
+    fn a_change_is_shown_with_the_project_that_builds_it() {
+        let run = |id: &str, status: &str, group: &str, change: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "created_at": 0, "status": status,
+                "spec": { "provider": "linear", "group_id": group, "group_name": group,
+                    "change": change },
+            }))
+            .expect("a run")
+        };
+        let runs = vec![
+            run("r1", "stopped", "old", "add-lab"),
+            run("r2", "running", "lab", "add-lab"),
+            run("r3", "running", "other", "add-other"),
+        ];
+        let centre = StudioCentre::of_change("add-lab", "Lab");
+        let found = project_building(runs.clone(), &centre).expect("a project");
+        assert_eq!((found.group_id.as_str(), found.has_project()), ("lab", true));
+        assert_eq!(found.change.as_deref(), Some("add-lab"));
+        let none = StudioCentre::of_change("add-none", "None");
+        assert_eq!(project_building(runs, &none), None);
     }
 }

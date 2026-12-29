@@ -19,7 +19,7 @@
 //! agent rows under a worktree in the Projects list (`agent_links`) — so they
 //! cannot disagree about the order.
 
-use crate::agent_tree::{self, AgentNode};
+use crate::agent_tree::{self, AgentNode, Head};
 use crate::{AgentProjectSort, AgentSortMode, ProjectData};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -55,6 +55,20 @@ pub fn order_live(
     project_order: &[String],
     mode: AgentSortMode,
 ) -> Vec<OrderedAgent> {
+    order_live_led(sessions, project_order, mode, &Heads::new())
+}
+
+/// Which sessions lead a spec change, by session id.
+pub type Heads = HashMap<String, Head>;
+
+/// [`order_live`] with the spec agent and the builder of a change, `heads`,
+/// side by side at the top of its agents.
+pub fn order_live_led(
+    sessions: &[&ProjectData],
+    project_order: &[String],
+    mode: AgentSortMode,
+    heads: &Heads,
+) -> Vec<OrderedAgent> {
     // Where each session stands in the order it was created, before sorting:
     // what anchors a group of agents on one task or one change.
     let seq: HashMap<&str, usize> = sessions
@@ -87,6 +101,7 @@ pub fn order_live(
             spec_change: p.spec_key().map(str::to_string),
             machine: p.connection_id.clone(),
             seq: seq.get(p.id.as_str()).copied().unwrap_or(usize::MAX),
+            head: heads.get(&p.id).copied(),
         })
         .collect();
     let placed = agent_tree::arrange(&nodes);
@@ -210,10 +225,11 @@ pub fn order_custom(
     sessions: &[&ProjectData],
     project_order: &[String],
     custom: &[String],
+    heads: &Heads,
 ) -> Vec<OrderedAgent> {
     let position = |order: &[String], id: &str| order.iter().position(|o| o == id);
     let mut groups: Vec<Vec<OrderedAgent>> = Vec::new();
-    for mut row in order_live(sessions, project_order, AgentSortMode::Name) {
+    for mut row in order_live_led(sessions, project_order, AgentSortMode::Name, heads) {
         row.pinned = false;
         match groups.last_mut() {
             Some(group) if row.depth > 0 => group.push(row),
@@ -473,7 +489,7 @@ mod tests {
         let custom = order(&["epic", "gone", "b", "a"]);
         let ids = |sessions: &[ProjectData]| -> Vec<String> {
             let refs: Vec<&ProjectData> = sessions.iter().collect();
-            order_custom(&refs, &created, &custom)
+            order_custom(&refs, &created, &custom, &super::Heads::new())
                 .into_iter()
                 .map(|row| row.id)
                 .collect()
@@ -839,7 +855,7 @@ mod tests {
         ];
         let refs: Vec<&ProjectData> = sessions.iter().collect();
         let base = order_live(&refs, &[], AgentSortMode::Activity);
-        let custom = order_custom(&refs, &[], &order(&["b2", "a1", "a2", "b1"]));
+        let custom = order_custom(&refs, &[], &order(&["b2", "a1", "a2", "b1"]), &super::Heads::new());
         let rows = resort_projects(base, custom, |id| id.starts_with('a').then(|| "a".into()));
         let shape: Vec<(&str, bool)> = rows.iter().map(|r| (r.id.as_str(), r.pinned)).collect();
         let of = |p: char| shape.iter().copied().filter(|r| r.0.starts_with(p)).collect::<Vec<_>>();

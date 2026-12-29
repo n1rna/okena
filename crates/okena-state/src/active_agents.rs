@@ -16,6 +16,7 @@
 //! tiers and the same idle cutoff, through [`pick_for_card`]: every live
 //! agent, a few recent ones, the rest behind a footer.
 
+use crate::agent_tree::Head;
 use okena_core::agent_activity::AgentActivity;
 
 /// How long a quiet agent stays in the Active view by default: a day. Long
@@ -247,6 +248,24 @@ pub fn gather_topics(
                 rows,
             }
         });
+    }
+    blocks
+}
+
+/// `blocks` with the groups that lead a topic first in it, by `head_of` a
+/// group's top session: the spec agent, then the builder, then the rest in
+/// their order.
+pub fn heads_first(
+    mut blocks: Vec<ActiveBlock>,
+    head_of: impl Fn(&str) -> Option<Head>,
+) -> Vec<ActiveBlock> {
+    for block in &mut blocks {
+        if let ActiveBlock::Topic { rows, .. } = block {
+            rows.sort_by_key(|(_, id)| {
+                let head = head_of(id);
+                (head.is_none(), head)
+            });
+        }
     }
     blocks
 }
@@ -667,6 +686,19 @@ mod tests {
         // No map: the order as it was.
         let plain: Vec<ActiveBlock> = order.iter().cloned().map(ActiveBlock::Single).collect();
         assert_eq!(gather_topics(&order, |_| None), plain);
+
+        // A topic's spec agent and builder are first in it.
+        let blocks = super::heads_first(gather_topics(&order, |_| Some("t".into())), |id| {
+            use crate::agent_tree::Head;
+            match id == order[1].1 {
+                true => Some(Head::Builder),
+                false => (id == order[2].1).then_some(Head::Spec),
+            }
+        });
+        let ActiveBlock::Topic { rows, .. } = &blocks[0] else {
+            panic!("one topic");
+        };
+        assert_eq!(rows[..3], [order[2].clone(), order[1].clone(), order[0].clone()]);
     }
 
     #[test]

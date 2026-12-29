@@ -30,6 +30,7 @@ use okena_core::api::ActionRequest;
 use okena_ui::rename_state::is_renaming;
 use okena_workspace::state::AgentRole;
 use okena_workspace::state::agent_order::{self, AgentDrop, OrderedAgent};
+use okena_workspace::state::agent_tree::Head;
 use std::collections::HashMap;
 
 /// The coding agent a session runs, as its icon in the agent's colour, with
@@ -138,7 +139,13 @@ impl AgentPart {
     ) -> Option<Self> {
         use okena_core::harness::AgentPurpose;
         let role = p.agent.as_ref().and_then(|a| a.orchestrator.as_ref());
-        if role.is_some_and(|r| r.on && r.builds.is_some()) {
+        // A run's lead is its builder, also one from before builders and one
+        // whose run is over.
+        let leads_run = matches!(
+            p.purpose(),
+            Some(AgentPurpose::Automation { job }) if job.starts_with("project-run:")
+        ) && role.is_none_or(|r| r.on);
+        if leads_run || role.is_some_and(|r| r.on && r.builds.is_some()) {
             return Some(Self::Builder);
         }
         if matches!(
@@ -154,6 +161,15 @@ impl AgentPart {
         // thread all the same.
         let starter = workspace.project(p.started_by.as_deref()?)?;
         (starter.is_orchestrator() || p.linked_tasks().next().is_some()).then_some(Self::Worker)
+    }
+
+    /// What it is to its change, for the two that lead one.
+    pub(super) fn head(self) -> Option<Head> {
+        match self {
+            Self::Spec => Some(Head::Spec),
+            Self::Builder => Some(Head::Builder),
+            Self::Orchestrator | Self::Worker => None,
+        }
     }
 
     /// Its icon, the one the spec's page has for it, and its name.
@@ -172,6 +188,26 @@ impl AgentPart {
             Self::Builder | Self::Orchestrator => t.term_magenta,
             Self::Worker => t.text_muted,
         }
+    }
+}
+
+/// The part `p` plays, on a machine with the software factory on. The owner of
+/// a spec may have started as something else, which only that machine's
+/// factory knows.
+pub(super) fn part_played(
+    p: &okena_workspace::state::ProjectData,
+    workspace: &okena_workspace::state::Workspace,
+    cx: &App,
+) -> Option<AgentPart> {
+    if !super::factory_has(&p.id, cx) {
+        return None;
+    }
+    match AgentPart::of(p, workspace) {
+        // The machine's own has a face among the residents.
+        _ if p.purpose() == Some(okena_core::harness::AgentPurpose::Orchestrator) => None,
+        Some(AgentPart::Builder) => Some(AgentPart::Builder),
+        _ if super::owns_spec(&p.id, cx) => Some(AgentPart::Spec),
+        part => part,
     }
 }
 
@@ -206,6 +242,8 @@ pub(super) struct SessionRow {
     pub(super) orchestrator: bool,
     /// The part it plays, as the workspace tells; see [`Sidebar::part_of`].
     pub(super) part: Option<AgentPart>,
+    /// The spec change it works on.
+    pub(super) change: Option<String>,
     /// How long ago it was last active ("5 min ago"); set by the Active view,
     /// which is ordered by it.
     pub(super) last_active: Option<String>,
@@ -377,6 +415,7 @@ impl Sidebar {
         role: AgentRole,
         workspace: &okena_workspace::state::Workspace,
         focused_id: Option<&str>,
+        cx: &App,
     ) -> SessionRow {
         let (info, subtitle) = self.session_identity(p, role, workspace);
         // Whether its agent runs, live from the registry like the project
@@ -513,7 +552,8 @@ impl Sidebar {
                 p.purpose(),
                 Some(okena_core::harness::AgentPurpose::Orchestrator)
             ),
-            part: AgentPart::of(p, workspace),
+            part: part_played(p, workspace, cx),
+            change: p.spec_key().map(str::to_string),
             last_active: None,
             spec: p
                 .agent
@@ -873,29 +913,6 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// The part `row`'s agent plays. A spec's owner may be a session that was
-    /// started as something else, which only its machine's factory knows.
-    fn part_of(&self, row: &SessionRow, cx: &App) -> Option<AgentPart> {
-        if !super::factory_has(&row.info.id, cx) {
-            return None;
-        }
-        let owns = || {
-            let factory = cx.try_global::<super::GlobalFactory>();
-            factory.into_iter().flat_map(|f| &f.0).any(|(machine, f)| {
-                let id = okena_transport::client::make_prefixed_id(machine, "");
-                let id = row.info.id.strip_prefix(id.as_str());
-                id.is_some_and(|id| f.owners.iter().any(|o| o.session == id))
-            })
-        };
-        match row.part {
-            // The machine's own has a face among the residents.
-            _ if row.orchestrator => None,
-            Some(AgentPart::Builder) => row.part,
-            _ if owns() => Some(AgentPart::Spec),
-            part => part,
-        }
-    }
-
     /// The mark of `part`; `place` keeps it apart where an agent is drawn
     /// twice.
     fn render_part(
@@ -988,7 +1005,7 @@ impl Sidebar {
             .when_some(dim, |d, dim| d.opacity(dim))
             .when(!focused, |d| d.hover(move |s| s.bg(hover_fill).opacity(1.0)))
             .child(super::look::state_indicator(&id, row.card, state_color))
-            .children(Self::render_part(self.part_of(row, cx), selector, &id, cx))
+            .children(Self::render_part(row.part, selector, &id, cx))
             .children(key.map(|key| {
                 div()
                     .flex_shrink_0()
@@ -1431,7 +1448,7 @@ impl Sidebar {
                             .min_w_0()
                             .items_center()
                             .gap(px(6.0))
-                            .children(Self::render_part(self.part_of(row, cx), "agent-card", &id, cx))
+                            .children(Self::render_part(row.part, "agent-card", &id, cx))
                             .child(if renaming {
                                 sidebar_rename_input(
                                     ElementId::Name(format!("agent-rename-{id}").into()),
@@ -1849,9 +1866,13 @@ impl Sidebar {
             })
             .collect();
         let project_order = &workspace.data().project_order;
+        let heads: agent_order::Heads = live
+            .iter()
+            .filter_map(|p| Some((p.id.clone(), part_played(p, workspace, cx)?.head()?)))
+            .collect();
         match workspace.data().window(self.window_id) {
             Some(w) if w.agent_list_view.is_custom() => {
-                agent_order::order_custom(&live, project_order, &w.agents_custom_order)
+                agent_order::order_custom(&live, project_order, &w.agents_custom_order, &heads)
             }
             window => {
                 let sort = window.map(|w| w.agent_sort_mode).unwrap_or_default();
@@ -1861,7 +1882,7 @@ impl Sidebar {
                     AgentSortMode::Custom => AgentSortMode::Activity,
                     live => live,
                 };
-                let base = agent_order::order_live(&live, project_order, start);
+                let base = agent_order::order_live_led(&live, project_order, start, &heads);
                 // A project's own sort is for its section, so only where the
                 // list has sections.
                 if window.is_some_and(|w| w.agent_list_view.is_active()) {
@@ -1880,8 +1901,9 @@ impl Sidebar {
                                 &live,
                                 project_order,
                                 &w.agents_custom_order,
+                                &heads,
                             ),
-                            _ => agent_order::order_live(&live, project_order, mode),
+                            _ => agent_order::order_live_led(&live, project_order, mode, &heads),
                         };
                         agent_order::resort_projects(base, other, |id| {
                             let section = section_of(workspace, id);
@@ -2099,7 +2121,7 @@ impl Sidebar {
             .into_iter()
             .filter_map(|p| {
                 let role = p.agent_role()?;
-                Some(self.live_session_row(p, role, workspace, focused_id.as_deref()))
+                Some(self.live_session_row(p, role, workspace, focused_id.as_deref(), cx))
             })
             .collect()
     }
@@ -2442,7 +2464,7 @@ impl Sidebar {
             .filter_map(|placed| {
                 let p = by_id.get(placed.id.as_str())?;
                 let mut row =
-                    self.live_session_row(p, p.agent_role()?, workspace, focused_id.as_deref());
+                    self.live_session_row(p, p.agent_role()?, workspace, focused_id.as_deref(), cx);
                 row.depth = placed.depth;
                 row.pinned = placed.pinned;
                 row.repos = okena_workspace::state::agent_links::session_repos(p, projects)
@@ -2975,7 +2997,7 @@ impl Sidebar {
                 .project(&id)
                 .and_then(|p| Some((p, p.agent_role()?)))
                 .is_some_and(|(p, role)| {
-                    self.live_session_row(p, role, workspace, None)
+                    self.live_session_row(p, role, workspace, None, cx)
                         .card
                         .wants_attention()
                 })

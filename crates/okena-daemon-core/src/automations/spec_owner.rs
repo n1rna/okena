@@ -96,7 +96,7 @@ impl Place {
             });
         let shaping = projects
             .iter()
-            .filter(|p| shapes(p).as_deref() == Some(change))
+            .filter(|p| shapes_among(p, projects).as_deref() == Some(change))
             .find(|p| shaping_root(p).is_none_or(|r| same(&r)))
             .map(|p| p.id.clone());
         Ok(Place {
@@ -138,6 +138,37 @@ pub(super) fn shapes(p: &ProjectData) -> Option<String> {
     link.change
         .clone()
         .filter(|c| shaping && !c.trim().is_empty())
+}
+
+/// The change `p` shapes, or took over: an agent started from the session that
+/// shaped a change goes on with the spec once that one is closed, unless it is
+/// on a ticket.
+pub(super) fn shapes_among(p: &ProjectData, projects: &[ProjectData]) -> Option<String> {
+    shapes(p).or_else(|| succeeds(p, projects))
+}
+
+fn succeeds(p: &ProjectData, projects: &[ProjectData]) -> Option<String> {
+    let link = |p: &ProjectData| p.agent.as_ref().and_then(|a| a.spec.clone());
+    if p.is_closed()
+        || !p.is_any_agent_session()
+        || p.is_orchestrator()
+        || p.agent_purpose.is_some()
+        || p.linked_tasks().next().is_some()
+    {
+        return None;
+    }
+    let mine = link(p).filter(|l| l.ticket.is_none() && l.group.is_none() && l.phase.is_none())?;
+    let change = mine.change.filter(|c| !c.trim().is_empty())?;
+    let by = p.started_by.as_deref()?;
+    let before = projects.iter().find(|q| q.id == by && q.is_closed())?;
+    let theirs = link(before)?;
+    let shaped = match before.purpose() {
+        Some(AgentPurpose::SpecDraft { .. } | AgentPurpose::SpecOwner { .. }) => true,
+        Some(_) => false,
+        None => theirs.phase.is_some_and(|phase| phase != SpecPhase::Done),
+    };
+    let on_ticket = theirs.ticket.is_some() || before.linked_tasks().next().is_some();
+    (shaped && !on_ticket && theirs.change.as_deref() == Some(change.as_str())).then_some(change)
 }
 
 /// Whether a shaping session is still at it: nothing was handed out yet.
@@ -305,7 +336,7 @@ impl Engine {
             ws.projects()
                 .iter()
                 .filter_map(|p| {
-                    let change = shapes(p)?;
+                    let change = shapes_among(p, ws.projects())?;
                     let built = || {
                         self.state
                             .runs
@@ -1023,6 +1054,24 @@ mod tests {
         assert_eq!(owners[0].session, "shape");
         assert_eq!(owners[0].root, format!("spec:path:{}", repo.path()));
         assert!(sent.lock().is_empty(), "nothing is typed at it");
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_took_over_from_a_closed_shaping_session_owns_the_change() {
+        let repo = Repo::new();
+        let (mut engine, _rx) = engine();
+        let mut shaped = repo.shaping("shape", "testing");
+        let mut next = repo.shaping("next", "shaping");
+        next.custom_session = Some("goal".into());
+        next.started_by = Some("shape".into());
+        next.agent.as_mut().unwrap().spec.as_mut().unwrap().phase = None;
+        put(&engine, vec![shaped.clone(), next.clone()]);
+        engine.adopt_shaping_sessions().await;
+        assert!(engine.state.factory.owners.is_empty(), "a helper while it is open");
+        shaped.closed_at = Some(1);
+        put(&engine, vec![shaped, next]);
+        engine.adopt_shaping_sessions().await;
+        assert_eq!(engine.state.factory.owners[0].session, "next");
     }
 
     #[tokio::test]

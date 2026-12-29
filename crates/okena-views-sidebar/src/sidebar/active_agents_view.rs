@@ -24,6 +24,8 @@ use gpui::*;
 use gpui_component::{h_flex, v_flex};
 use okena_ui::theme::theme;
 use okena_ui::tokens::ui_text_ms;
+use okena_core::project_studio::StudioCentre;
+use okena_workspace::requests::OverlayRequest;
 use okena_workspace::state::AgentListView;
 use okena_workspace::state::active_agents::{self, ActiveAgent, AgentTier, DEFAULT_IDLE_CUTOFF_MS};
 use okena_workspace::state::agent_groups;
@@ -92,6 +94,17 @@ pub fn factory_has(id: &str, cx: &gpui::App) -> bool {
     })
 }
 
+/// Whether the session `id` (a client id) is recorded as a spec's owner.
+pub(super) fn owns_spec(id: &str, cx: &gpui::App) -> bool {
+    cx.try_global::<GlobalFactory>().is_some_and(|f| {
+        f.0.iter().any(|(machine, state)| {
+            let prefix = okena_transport::client::make_prefixed_id(machine, "");
+            let session = id.strip_prefix(prefix.as_str());
+            session.is_some_and(|id| state.owners.iter().any(|o| o.session == id))
+        })
+    })
+}
+
 /// A harness view's name: the Fleet is the Factory once that is on.
 pub fn harness_label(
     section: okena_core::harness::HarnessSection,
@@ -112,6 +125,39 @@ pub(super) struct NeedsYouLine {
     /// The pane's terminal, for an agent in a pane of the session's window.
     pub(super) pane: Option<String>,
     pub(super) last_activity_at: Option<u64>,
+}
+
+/// What a folded topic is kept as, among the sidebar's folded agent groups.
+fn topic_fold(id: &str) -> String {
+    format!("{}{id}", okena_state::TOPIC_FOLD)
+}
+
+/// The topic a group is drawn on: its top session's, else a member's. The
+/// builder of a spec is on the topic of its spec agent, wherever the curator
+/// put it, so the two are always in one box.
+pub(super) fn topic_of_group(
+    groups: &HashMap<String, Vec<SessionRow>>,
+    group: &str,
+    topic_of: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    use okena_workspace::state::agent_tree::Head;
+    let own = |rows: &[SessionRow]| rows.iter().find_map(|row| topic_of(&row.info.id));
+    let rows = groups.get(group)?;
+    let top = rows.first()?;
+    let beside = (top.part.and_then(|p| p.head()) == Some(Head::Builder) && top.change.is_some())
+        .then(|| {
+            groups
+                .values()
+                .filter(|rows| {
+                    rows.first().is_some_and(|row| {
+                        row.part.and_then(|p| p.head()) == Some(Head::Spec)
+                            && row.change == top.change
+                    })
+                })
+                .min_by_key(|rows| rows[0].info.id.clone())
+        })
+        .flatten();
+    beside.and_then(|rows| own(rows)).or_else(|| own(rows))
 }
 
 impl Sidebar {
@@ -200,7 +246,7 @@ impl Sidebar {
             let Some(role) = p.agent_role() else {
                 continue;
             };
-            let mut row = self.live_session_row(p, role, workspace, focused_id.as_deref());
+            let mut row = self.live_session_row(p, role, workspace, focused_id.as_deref(), cx);
             row.depth = agent.depth;
             row.repos = okena_workspace::state::agent_links::session_repos(p, projects)
                 .into_iter()
@@ -292,6 +338,25 @@ impl Sidebar {
             }
             by_group.insert(group.root, members);
         }
+        // A spec's agent and its builder are shown together: neither is left
+        // out as quiet while the other is not.
+        let leads = |id: &str| {
+            let top = by_group.get(id)?.first()?;
+            top.part?.head()?;
+            top.change.clone()
+        };
+        let mut last: HashMap<String, Option<u64>> = HashMap::new();
+        for entry in &entries {
+            if let Some(change) = leads(&entry.id) {
+                let at = last.entry(change).or_default();
+                *at = (*at).max(entry.last_activity_at);
+            }
+        }
+        for entry in &mut entries {
+            if let Some(at) = leads(&entry.id).and_then(|change| last.get(&change)) {
+                entry.last_activity_at = *at;
+            }
+        }
         let list = active_agents::arrange_by_recency(
             entries,
             now,
@@ -336,12 +401,9 @@ impl Sidebar {
             .flat_map(|topic| topic.sessions.iter().map(move |s| (s.as_str(), topic)))
             .collect();
         let blocks = active_agents::gather_topics(&held, |group| {
-            // A group is on its top session's topic, else on a member's.
-            rows.get(group)?
-                .iter()
-                .find_map(|row| topic_of_session.get(row.info.id.as_str()))
-                .map(|topic| topic.id.clone())
+            topic_of_group(&rows, group, |id| topic_of_session.get(id).map(|t| t.id.clone()))
         });
+        let blocks = active_agents::heads_first(blocks, |group| rows.get(group)?.first()?.part?.head());
         // The open agent first, with its whole topic, wherever it would sit.
         let (first, rest) = active_agents::open_block_first(blocks, open.as_deref());
         if let Some(block) = first
@@ -411,17 +473,25 @@ impl Sidebar {
                 topic,
                 rows: members,
             } => {
-                let groups: Vec<AnyElement> = members
+                let groups: Vec<Vec<SessionRow>> = members
                     .iter()
                     .filter_map(|(_, id)| rows.remove(id))
                     .filter(|group| !group.is_empty())
-                    .map(|group| self.render_agent_group(&group, None, cx).0)
                     .collect();
                 if groups.is_empty() {
                     return None;
                 }
-                match map.and_then(|map| map.topics.iter().find(|t| t.id == topic)) {
-                    Some(topic) => Some(self.render_topic(topic, groups, cx)),
+                let topic = map.and_then(|map| map.topics.iter().find(|t| t.id == topic));
+                let page = topic.and_then(|t| self.topic_page(t, &groups, cx));
+                let folded = topic.is_some_and(|t| self.topic_folded(&t.id, cx));
+                let count = groups.len();
+                let groups: Vec<AnyElement> = groups
+                    .iter()
+                    .filter(|_| !folded)
+                    .map(|group| self.render_agent_group(group, None, cx).0)
+                    .collect();
+                match topic {
+                    Some(topic) => Some(self.render_topic(topic, count, page, folded, groups, cx)),
                     None => Some(
                         v_flex()
                             .w_full()
@@ -434,12 +504,60 @@ impl Sidebar {
         }
     }
 
-    /// A fleet curator's topic with its groups: a one-line heading (its
-    /// title, the curator's state, how many groups), its summary and next
-    /// step on hover, the cards under it along a guide.
+    /// Whether the box of the topic `id` is folded to its heading.
+    pub(super) fn topic_folded(&self, id: &str, cx: &App) -> bool {
+        self.sidebar_tree(cx)
+            .is_some_and(|tree| tree.collapsed_agent_groups.contains(&topic_fold(id)))
+    }
+
+    /// The page a topic's heading opens, the one the Factory has for the
+    /// work, and the machine to read it from: its project's, else that of the
+    /// spec its agents lead or it links. `None` for work with neither.
+    fn topic_page(
+        &self,
+        topic: &okena_core::fleet_map::MapTopic,
+        groups: &[Vec<SessionRow>],
+        cx: &App,
+    ) -> Option<(Option<String>, StudioCentre)> {
+        use okena_core::work_facts::{topic_change, topic_project};
+        let tops = || groups.iter().filter_map(|group| group.first());
+        let head = tops().find(|row| {
+            row.change.is_some() && row.part.is_some_and(|part| part.head().is_some())
+        });
+        let centre = match topic_project(topic) {
+            Some((provider, id, name)) => StudioCentre {
+                provider: provider.to_string(),
+                group_id: id.to_string(),
+                title: if name.is_empty() { &topic.title } else { name }.to_string(),
+                ..Default::default()
+            },
+            None => {
+                let change = head
+                    .and_then(|row| row.change.clone())
+                    .or_else(|| topic_change(topic).map(str::to_string))?;
+                StudioCentre::of_change(change, topic.title.clone())
+            }
+        };
+        let session = head.or_else(|| tops().next())?;
+        let machine = self
+            .workspace
+            .read(cx)
+            .project(&session.info.id)
+            .and_then(|p| p.connection_id.clone());
+        Some((machine, centre))
+    }
+
+    /// A fleet curator's topic with its `count` groups: a one-line heading
+    /// (its title, the curator's state, how many groups), its summary and
+    /// next step on hover, the cards under it along a guide. The arrow folds
+    /// it to the heading; the heading opens the topic's `page`, or folds too
+    /// when there is none.
     fn render_topic(
         &self,
         topic: &okena_core::fleet_map::MapTopic,
+        count: usize,
+        page: Option<(Option<String>, StudioCentre)>,
+        folded: bool,
         groups: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -456,8 +574,36 @@ impl Sidebar {
             None => format!("{}\n{}", topic.title, topic.summary),
         }
         .into();
-        let count = groups.len();
         let id = topic.id.clone();
+        let fold = topic_fold(&id);
+        let fold_too = fold.clone();
+        let arrow = {
+            let id = id.clone();
+            div()
+                .id(SharedString::from(format!("agent-topic-fold-{id}")))
+                .debug_selector(move || format!("agent-topic-fold-{id}"))
+                .flex_shrink_0()
+                .p(px(3.0))
+                .m(px(-3.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(t.bg_hover)))
+                .child(
+                    svg()
+                        .path(if folded {
+                            "icons/chevron-right.svg"
+                        } else {
+                            "icons/chevron-down.svg"
+                        })
+                        .size(px(9.0))
+                        .text_color(rgb(t.text_muted)),
+                )
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.toggle_agent_group(&fold, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+        };
         // A framed box, tinted like the sidebar's headers, so the agents in
         // it read as one piece of work.
         v_flex()
@@ -477,8 +623,29 @@ impl Sidebar {
                     .py(px(5.0))
                     .gap(px(6.0))
                     .items_center()
-                    .border_b_1()
-                    .border_color(rgb(t.border))
+                    .cursor_pointer()
+                    .rounded_t(px(7.0))
+                    .hover(|s| s.bg(rgb(t.bg_hover)))
+                    .when(folded, |d| d.rounded_b(px(7.0)))
+                    .when(!folded, |d| d.border_b_1().border_color(rgb(t.border)))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        let Some((connection_id, centre)) = page.clone() else {
+                            this.toggle_agent_group(&fold_too, cx);
+                            cx.notify();
+                            return;
+                        };
+                        this.request_broker.update(cx, |broker, cx| {
+                            broker.push_overlay_request(
+                                OverlayRequest::ProjectStudio {
+                                    connection_id,
+                                    centre,
+                                },
+                                cx,
+                            );
+                        });
+                    }))
+                    .child(arrow)
                     .child(
                         svg()
                             .path("icons/folder.svg")
@@ -517,14 +684,16 @@ impl Sidebar {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     }),
             )
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .p(px(6.0))
-                    .gap(px(6.0))
-                    .children(groups),
-            )
+            .when(!folded, |d| {
+                d.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .p(px(6.0))
+                        .gap(px(6.0))
+                        .children(groups),
+                )
+            })
             .into_any_element()
     }
 

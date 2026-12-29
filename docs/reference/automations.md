@@ -608,6 +608,7 @@ A way of working that is off until you turn it on, for each machine: **Settings
 | Orchestrators | The machine's own, and a run's lead | Any agent can have [the role](#the-orchestrator-role) |
 | Spec owners, [revisions](#revisions), lines, notes between agents | None | Yes |
 | Agent marks in the sidebar | None | Spec, builder, orchestrator, worker |
+| Agents of one spec in the sidebar | Under the earliest of them | The spec agent and the builder (or the lead of an older run) side by side in one box, the spec agent first; the rest under the agent that started them, else under the builder when they have a ticket and the spec agent when not |
 
 The daemon decides. While it is off `FactoryCall::Get` answers `null`, every
 other factory call and tool is refused, and `okena mcp` does not list the

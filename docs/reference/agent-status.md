@@ -248,7 +248,10 @@ published, groups the curator put on one topic are drawn together, where the
 topic's first group sits in the order, in a framed box headed by the topic's
 title, how many groups it holds and the curator's state for it; its summary
 and next step on hover (`active_agents::gather_topics`). A group is on its top
-session's topic, else on a member's. A topic with one group listed gets no
+session's topic, else on a member's. The arrow folds the box to its heading,
+kept per window. A click on the heading opens the work's page, the one the
+Factory has for it: its project's, else its spec's, which finds the project
+a run builds it in. With neither, the heading folds the box. A topic with one group listed gets no
 heading, and groups the map does not place stay where they are. The desktop
 reads the map from the local daemon (`fleet_map_get`) every 10 s
 (`GlobalFleetMap`); without one the list is as above.
@@ -343,6 +346,12 @@ terminal, state and session panel. A session's group is everything
 3. the earliest session (workspace order) on the **same task**;
 4. the earliest session on the **same OpenSpec change** (the session's spec
    link, else the change it drafts: `ProjectData::spec_key`).
+
+With the [software factory](automations.md#software-factory) on, the spec
+agent and the builder of a change (`agent_tree::Head`) lead it side by side:
+both at the top level, even when one started the other. An agent that hangs
+from nothing by 1 to 3 goes under the builder when it has a ticket, else under
+the spec agent.
 
 3 and 4 group only sessions on the same machine, and only under a session
 that hangs from nothing itself, so a group never loops. The pure parts —

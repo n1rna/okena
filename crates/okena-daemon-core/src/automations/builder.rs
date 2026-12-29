@@ -21,7 +21,7 @@ use okena_knowledge::prompts::Vars;
 use okena_state::ProjectData;
 use serde_json::{Value, json};
 
-use super::spec_owner::shapes;
+use super::spec_owner::shapes_among;
 use super::{Engine, now_secs};
 use crate::workspace_cx::DaemonWorkspaceCx;
 
@@ -451,7 +451,7 @@ impl Engine {
             .filter_map(|s| ws.project(&s.project_id))
             .filter(|p| p.id != lead && p.started_by.is_none())
             .filter(|p| !run.gathered.contains(&p.id) && run.close.session.as_ref() != Some(&p.id))
-            .filter(|p| !self.is_spec_owner(&p.id) && shapes(p).is_none())
+            .filter(|p| !self.is_spec_owner(&p.id) && shapes_among(p, ws.projects()).is_none())
             .filter(|p| {
                 !matches!(
                     p.agent_purpose,

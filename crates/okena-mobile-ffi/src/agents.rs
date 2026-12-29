@@ -106,6 +106,7 @@ pub fn agent_groups(state: &StateResponse, now: u64) -> Vec<AgentGroup> {
             spec_change: spec_key(p).map(str::to_string),
             machine: None,
             seq: *seq,
+            head: None,
         })
         .collect();
     let placed = agent_tree::arrange(&nodes);

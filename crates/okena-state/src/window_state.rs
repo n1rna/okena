@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+/// How a folded topic of the Active view starts in
+/// [`SidebarTreeState::collapsed_agent_groups`]; the topic's id follows.
+pub const TOPIC_FOLD: &str = "topic:";
+
 /// How the sidebar orders projects in a window.
 ///
 /// `Manual` (default) follows the persisted `project_order` and folder
@@ -227,11 +231,13 @@ impl SidebarTreeState {
         removed
     }
 
+    /// Drop what is kept of projects `keep` does not know. A folded topic is
+    /// no project's.
     pub fn retain_projects(&mut self, mut keep: impl FnMut(&str) -> bool) -> bool {
         let mut changed = false;
         for set in self.project_sets_mut() {
             let old_len = set.len();
-            set.retain(|id| keep(id));
+            set.retain(|id| id.starts_with(TOPIC_FOLD) || keep(id));
             changed |= set.len() != old_len;
         }
         changed
@@ -933,5 +939,15 @@ mod tests {
         let reloaded: WindowState = serde_json::from_value(json).unwrap();
         assert_eq!(reloaded.project_layout, ProjectLayoutMode::Grid);
         assert_eq!(reloaded.project_widths, original.project_widths);
+    }
+
+    #[test]
+    fn a_folded_topic_outlives_the_projects() {
+        let mut tree = super::SidebarTreeState::default();
+        for id in ["topic:erp", "gone"] {
+            tree.collapsed_agent_groups.insert(id.into());
+        }
+        assert!(tree.retain_projects(|_| false));
+        assert_eq!(tree.collapsed_agent_groups, ["topic:erp".to_string()].into());
     }
 }

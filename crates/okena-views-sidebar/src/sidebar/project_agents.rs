@@ -20,8 +20,8 @@ use super::{Sidebar, SidebarCursorItem};
 /// One agent row's contents, built once per render and drawn under each row
 /// the session is placed under.
 pub(super) enum ProjectAgentRow {
-    Live(SessionRow),
-    Closed(ClosedRow),
+    Live(Box<SessionRow>),
+    Closed(Box<ClosedRow>),
 }
 
 /// Where the agents go and what each one shows.
@@ -74,18 +74,18 @@ impl Sidebar {
             }
             let Some(role) = p.agent_role() else { continue };
             let row = if p.is_closed() {
-                ProjectAgentRow::Closed(self.closed_session_row(
+                ProjectAgentRow::Closed(Box::new(self.closed_session_row(
                     p,
                     role,
                     workspace,
                     focused_id.as_deref(),
                     now,
-                ))
+                )))
             } else {
-                let mut row = self.live_session_row(p, role, workspace, focused_id.as_deref());
+                let mut row = self.live_session_row(p, role, workspace, focused_id.as_deref(), cx);
                 // The pin it has in the Agents list, which placed it here.
                 row.pinned = placement.is_pinned(&p.id);
-                ProjectAgentRow::Live(row)
+                ProjectAgentRow::Live(Box::new(row))
             };
             rows.insert(p.id.clone(), row);
         }

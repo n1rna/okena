@@ -49,6 +49,17 @@ pub struct AgentNode {
     /// the anchor of a group made by a shared task or change, so the anchor
     /// does not change as the list re-sorts.
     pub seq: usize,
+    /// What it is to its change, for the two that lead one.
+    pub head: Option<Head>,
+}
+
+/// The two sessions that lead the work on a spec change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Head {
+    /// Answers for the spec, or is writing it.
+    Spec,
+    /// The orchestrator that gets it built.
+    Builder,
 }
 
 /// A session placed in the tree.
@@ -74,6 +85,12 @@ pub struct PlacedAgent {
 /// same spec change, on the same machine. Only a session that has neither
 /// parent itself can be such an anchor, so a derived group never loops back
 /// into the tree it hangs from.
+///
+/// The spec agent and the builder of a change ([`Head`]) lead it side by side:
+/// both at the top level, the spec agent first, even when one started the
+/// other. A session on the change that hangs from nothing else goes under one
+/// of them, also from another machine: with a task of its own under the
+/// builder, else under the spec agent.
 ///
 /// Incoming order is preserved among siblings and among roots, so whatever the
 /// caller sorted by — activity, name — survives inside each level.
@@ -108,6 +125,9 @@ pub fn arrange(nodes: &[AgentNode]) -> Vec<PlacedAgent> {
                 session_for_task.get(parent_task).copied()
             };
             let parent = starter.or_else(by_task)?;
+            if leads_beside(nodes, node, parent) {
+                return None;
+            }
             (parent != node.id).then_some((node.id.as_str(), parent))
         })
         .collect();
@@ -128,8 +148,13 @@ pub fn arrange(nodes: &[AgentNode]) -> Vec<PlacedAgent> {
     let derived: Vec<(&str, &str)> = free
         .iter()
         .filter_map(|node| {
+            if heads_change(node) {
+                return None;
+            }
             let parent = match anchor(|n| n.task_id.as_deref(), node) {
                 Some(a) if a != node.id => a,
+                // A head hangs from nothing, so nothing can loop through it.
+                _ if head_for(&free, node).is_some() => head_for(&free, node)?,
                 // The anchor of its task's agents stays one: hanging it under
                 // a change's anchor could bring its own group back above it.
                 Some(_) if shares_task(&free, node) => return None,
@@ -154,6 +179,14 @@ pub fn arrange(nodes: &[AgentNode]) -> Vec<PlacedAgent> {
         if parent_of.contains_key(node.id.as_str()) {
             continue;
         }
+        // A change's two heads together, where the first of them is.
+        if heads_change(node) {
+            for head in [Head::Spec, Head::Builder] {
+                if let Some(id) = head_of(&free, node, head) {
+                    place(id, 0, &children, &mut placed, &mut out);
+                }
+            }
+        }
         place(&node.id, 0, &children, &mut placed, &mut out);
     }
     // Anything left is in a cycle. It is still work someone is doing, so it
@@ -164,6 +197,48 @@ pub fn arrange(nodes: &[AgentNode]) -> Vec<PlacedAgent> {
         }
     }
     out
+}
+
+fn heads_change(node: &AgentNode) -> bool {
+    node.head.is_some() && node.spec_change.is_some()
+}
+
+/// Whether `node` leads its change beside `parent`, or beside its other head,
+/// rather than under `parent`.
+fn leads_beside(nodes: &[AgentNode], node: &AgentNode, parent: &str) -> bool {
+    heads_change(node)
+        && nodes.iter().any(|other| {
+            other.id != node.id
+                && other.spec_change == node.spec_change
+                && (other.id == parent
+                    || (other.head.is_some()
+                        && other.head != node.head
+                        && other.machine == node.machine))
+        })
+}
+
+/// The `head` of `node`'s change: the earliest on its machine, else the only
+/// one there is.
+fn head_of<'a>(free: &[&'a AgentNode], node: &AgentNode, head: Head) -> Option<&'a str> {
+    let change = node.spec_change.as_deref()?;
+    let all: Vec<&AgentNode> = free
+        .iter()
+        .copied()
+        .filter(|n| n.head == Some(head) && n.spec_change.as_deref() == Some(change))
+        .collect();
+    let here = all.iter().filter(|n| n.machine == node.machine);
+    here.min_by_key(|n| n.seq)
+        .or_else(|| all.first().filter(|_| all.len() == 1))
+        .map(|n| n.id.as_str())
+}
+
+/// The head a session on a change goes under, by what it works on.
+fn head_for<'a>(free: &[&'a AgentNode], node: &AgentNode) -> Option<&'a str> {
+    let (first, second) = match node.task_id {
+        Some(_) => (Head::Builder, Head::Spec),
+        None => (Head::Spec, Head::Builder),
+    };
+    head_of(free, node, first).or_else(|| head_of(free, node, second))
 }
 
 /// Whether another free session in `free` is on `node`'s task, on its machine.
@@ -506,6 +581,52 @@ mod tests {
         assert_eq!(
             shape(&[child, late, epic]),
             [("epic".into(), 0), ("child".into(), 1), ("late".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn a_changes_spec_agent_and_builder_lead_it_side_by_side() {
+        use super::Head;
+        let head = |id: &str, seq, head| AgentNode {
+            head: Some(head),
+            ..on_spec(id, "add-lab", seq)
+        };
+        let ticket = AgentNode {
+            task_id: Some("T".into()),
+            machine: Some("devbox".into()),
+            ..on_spec("ticket", "add-lab", 0)
+        };
+        let nodes = [
+            head("build", 9, Head::Builder),
+            node("loose", None, None),
+            started("qa", None, None, "build"),
+            ticket.clone(),
+            on_spec("helper", "add-lab", 1),
+            head("spec", 5, Head::Spec),
+        ];
+        let want: Vec<(String, usize)> = [
+            ("spec", 0),
+            ("helper", 1),
+            ("build", 0),
+            ("qa", 1),
+            ("ticket", 1),
+            ("loose", 0),
+        ]
+        .map(|(id, depth)| (id.to_string(), depth))
+        .to_vec();
+        assert_eq!(shape(&nodes), want);
+
+        // Whichever started the other.
+        for (by, of) in [(5, 0), (0, 5)] {
+            let mut nodes = nodes.clone();
+            nodes[of].started_by = Some(nodes[by].id.clone());
+            assert_eq!(shape(&nodes), want);
+        }
+        // With one of them, everybody is under that one.
+        let alone = [nodes[0].clone(), ticket, nodes[4].clone()];
+        assert_eq!(
+            shape(&alone),
+            [("build".into(), 0), ("ticket".into(), 1), ("helper".into(), 1)]
         );
     }
 

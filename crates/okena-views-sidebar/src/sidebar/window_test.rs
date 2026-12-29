@@ -1686,3 +1686,128 @@ fn a_row_marks_the_part_its_agent_plays(cx: &mut TestAppContext) {
     }
     assert!(!marked("remote:off:lead"), "nobody has a part there");
 }
+
+/// The spec agent and the builder of a spec are on one level, the spec agent
+/// first, whichever was active last, and also when the builder is the lead of
+/// an older project run.
+#[gpui::test]
+fn a_specs_agent_and_its_builder_are_side_by_side(cx: &mut TestAppContext) {
+    let with = |id: &str, more: serde_json::Value| {
+        let mut p = serde_json::json!({
+            "id": format!("remote:local-daemon:{id}"), "name": id, "path": "/projects",
+            "custom_session": "goal",
+            "agent": { "spec": { "change": "add-login" } },
+        });
+        let fields = p.as_object_mut().expect("an object");
+        fields.extend(more.as_object().expect("an object").clone());
+        project(p)
+    };
+    let mut data = WorkspaceData::empty();
+    data.projects = vec![
+        with(
+            "run",
+            serde_json::json!({ "agent_purpose": { "kind": "automation", "job": "project-run:r" } }),
+        ),
+        with(
+            "spec",
+            serde_json::json!({ "started_by": "remote:local-daemon:run", "agent_purpose": {
+                "kind": "spec_owner", "root": "spec:store:plans", "change": "add-login",
+            } }),
+        ),
+        with("qa", serde_json::json!({ "started_by": "remote:local-daemon:run" })),
+    ];
+    let now = okena_ui::ago::now_millis();
+    for (i, p) in data.projects.iter_mut().enumerate() {
+        p.last_activity_at = Some(now - 1000 * i as u64);
+    }
+    // Quiet for days, and still beside its builder.
+    data.projects[1].last_activity_at = Some(now - 5 * 24 * 3_600_000);
+    data.project_order = data.projects.iter().map(|p| p.id.clone()).collect();
+    data.main_window.agent_list_view = okena_workspace::state::AgentListView::Active;
+    cx.update(|cx| {
+        cx.set_global(super::GlobalFactory(
+            [("local-daemon".to_string(), Default::default())].into(),
+        ));
+    });
+    // The curator has them on two topics.
+    let topic = |id: &str, session: &str| {
+        serde_json::json!({ "id": id, "area": "a", "title": id, "summary": "s",
+            "state": "in_progress", "sessions": [format!("remote:local-daemon:{session}")] })
+    };
+    let map = serde_json::from_value(serde_json::json!({
+        "headline": "h", "areas": [{ "id": "a", "title": "A", "summary": "s" }],
+        "topics": [topic("one", "run"), topic("two", "spec")],
+    }));
+    let map: okena_core::fleet_map::FleetMap = map.expect("a map");
+    cx.update(|cx| cx.set_global(super::GlobalFleetMap(Some(map.into()))));
+    let (sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    let spec = vcx.debug_bounds("agent-card-part-remote:local-daemon:spec").expect("a spec card");
+    let run = vcx.debug_bounds("agent-card-part-remote:local-daemon:run").expect("a builder card");
+    assert_eq!(spec.left(), run.left());
+    assert!(spec.top() < run.top());
+    let outline: Vec<(String, usize)> = sidebar.read_with(vcx, |s, cx| {
+        let rows = s.agent_outline(cx).into_iter();
+        rows.map(|r| (r.id, r.depth)).collect()
+    });
+    let want = [("spec", 0), ("run", 0), ("qa", 1)];
+    assert_eq!(outline, want.map(|(id, d)| (format!("remote:local-daemon:{id}"), d)));
+}
+
+/// A topic's box opens the page of its spec from the heading and folds with
+/// the arrow; one with no page folds from the heading too.
+#[gpui::test]
+fn a_topics_heading_opens_its_page_and_its_arrow_folds_it(cx: &mut TestAppContext) {
+    use okena_workspace::requests::OverlayRequest;
+    let mut data = active_view_data();
+    let now = okena_ui::ago::now_millis();
+    for id in ["a1", "a2", "b1", "b2"] {
+        let mut p = agent(id, false);
+        p.last_activity_at = Some(now - 1000);
+        data.projects.push(p);
+        data.project_order.push(id.to_string());
+    }
+    let topic = |id: &str, sessions: [&str; 2], links: serde_json::Value| {
+        serde_json::json!({ "id": id, "area": "a", "title": id, "summary": "s",
+            "state": "in_progress", "sessions": sessions, "links": links })
+    };
+    let change = okena_core::fleet_map::TopicLink::Change { id: "add-lab".into() };
+    let map = serde_json::json!({ "areas": [], "topics": [
+        topic("lab", ["a1", "a2"], serde_json::json!([change])),
+        topic("loose", ["b1", "b2"], serde_json::json!([])),
+    ]});
+    let map: okena_core::fleet_map::FleetMap = serde_json::from_value(map).expect("a map");
+    cx.update(|cx| cx.set_global(super::GlobalFleetMap(Some(map.into()))));
+    let (sidebar, _actions, vcx) = draw(cx, data, SidebarList::Agents);
+    let opened = |vcx: &mut VisualTestContext| -> Vec<Option<String>> {
+        let asked = vcx.update(|_, cx| {
+            let broker = sidebar.read(cx).request_broker.clone();
+            broker.update(cx, |broker, _| broker.drain_overlay_requests())
+        });
+        let pages = asked.into_iter().filter_map(|request| match request {
+            OverlayRequest::ProjectStudio { centre, .. } => Some(centre.change),
+            _ => None,
+        });
+        pages.collect()
+    };
+    let shown = |vcx: &mut VisualTestContext, id: &str| {
+        sidebar.read_with(vcx, |s, cx| {
+            s.agent_outline(cx).iter().any(|row| row.id == id && row.shown)
+        })
+    };
+
+    press(vcx, "agent-topic-lab");
+    assert_eq!(opened(vcx), [Some("add-lab".to_string())]);
+    assert!(vcx.debug_bounds("agent-card-a1").is_some(), "still open");
+
+    press(vcx, "agent-topic-fold-lab");
+    assert_eq!(opened(vcx), [], "the arrow only folds");
+    assert!(vcx.debug_bounds("agent-topic-lab").is_some());
+    assert!(vcx.debug_bounds("agent-card-a1").is_none());
+    assert!(!shown(vcx, "a1") && shown(vcx, "b1"));
+    press(vcx, "agent-topic-fold-lab");
+    assert!(vcx.debug_bounds("agent-card-a1").is_some());
+
+    press(vcx, "agent-topic-loose");
+    assert_eq!(opened(vcx), []);
+    assert!(vcx.debug_bounds("agent-card-b1").is_none());
+}

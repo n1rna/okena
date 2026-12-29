@@ -125,7 +125,7 @@ impl Sidebar {
             .filter_map(|placed| {
                 let p = workspace.project(&placed.id)?;
                 let mut row =
-                    self.live_session_row(p, p.agent_role()?, workspace, focused.as_deref());
+                    self.live_session_row(p, p.agent_role()?, workspace, focused.as_deref(), cx);
                 row.depth = placed.depth;
                 row.pinned = placed.pinned;
                 row.repos = okena_workspace::state::agent_links::session_repos(p, projects)
@@ -156,10 +156,10 @@ impl Sidebar {
             .and_then(|parent| Some((parent, parent.agent_role()?)))
             .is_some_and(|(parent, role)| {
                 agent_groups::parent_takes_reports(
-                    self.live_session_row(parent, role, workspace, None).card,
+                    self.live_session_row(parent, role, workspace, None, cx).card,
                 )
             });
-        self.live_session_row(p, role, workspace, None)
+        self.live_session_row(p, role, workspace, None, cx)
             .tier_for_you(parent_takes)
             == AgentTier::NeedsYou
     }
@@ -370,19 +370,21 @@ impl Sidebar {
             })
             .collect();
         let blocks = active_agents::gather_topics(&order, |group| {
-            groups
-                .get(group)?
-                .iter()
-                .find_map(|row| topic_of_session.get(row.info.id.as_str()))
-                .map(|topic| topic.to_string())
+            super::active_agents_view::topic_of_group(&groups, group, |id| {
+                topic_of_session.get(id).map(|topic| topic.to_string())
+            })
         });
+        let blocks =
+            active_agents::heads_first(blocks, |group| groups.get(group)?.first()?.part?.head());
         let (first, rest) = active_agents::open_block_first(blocks, open.as_deref());
-        let block_groups = |block: active_agents::ActiveBlock| -> Vec<String> {
+        // A block's groups, and whether they are drawn: not in a folded topic.
+        let block_groups = |block: active_agents::ActiveBlock| -> (Vec<String>, bool) {
             match block {
-                active_agents::ActiveBlock::Single((_, id)) => vec![id],
-                active_agents::ActiveBlock::Topic { rows, .. } => {
-                    rows.into_iter().map(|(_, id)| id).collect()
-                }
+                active_agents::ActiveBlock::Single((_, id)) => (vec![id], true),
+                active_agents::ActiveBlock::Topic { topic, rows } => (
+                    rows.into_iter().map(|(_, id)| id).collect(),
+                    !self.topic_folded(&topic, cx),
+                ),
             }
         };
         let folds: HashSet<String> = self
@@ -408,11 +410,12 @@ impl Sidebar {
             .map(|block| (OPEN_SECTION, block))
             .chain(rest.into_iter().map(|block| (RECENT_SECTION, block)));
         for (section, block) in sections {
-            for root in block_groups(block) {
+            let (roots, drawn) = block_groups(block);
+            for root in roots {
                 let Some(rows) = groups.get(&root).filter(|rows| !rows.is_empty()) else {
                     continue;
                 };
-                let (placed, _) = self.outline_group(rows, false, true, &folds, cx);
+                let (placed, _) = self.outline_group(rows, false, drawn, &folds, cx);
                 for p in placed {
                     if seen.insert(p.id.clone()) {
                         out.push(OutlineRow {
