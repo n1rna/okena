@@ -3,6 +3,7 @@
 //! and, while it carries no change, an agent that shapes one
 //! (`SpecBuildStart`). Each is one click and opens the agent's terminal; what
 //! it should do is said there.
+//! Without the software factory it is `project_launcher`'s form.
 //! See `docs/reference/automations.md#builds`.
 
 use super::HarnessPane;
@@ -23,7 +24,7 @@ use okena_core::tasks::{Task, TaskGroup};
 use std::time::Duration;
 
 /// The project as an agent is told it: name, page, write-up, open tickets.
-fn project_context(group: &TaskGroup, description: Option<&str>, tasks: &[Task]) -> String {
+pub(super) fn project_context(group: &TaskGroup, description: Option<&str>, tasks: &[Task]) -> String {
     let mut out = format!("The Linear project \"{}\"", group.name);
     if let Some(url) = &group.url {
         out.push_str(&format!(" ({url})"));
@@ -57,7 +58,7 @@ fn spec_description(project: &str, container: &str) -> String {
 
 /// The spec origin to shape a change in: the healthy one at the repository's
 /// path. `None` leaves it to the machine's default origin.
-fn spec_root_for(origins: &LibraryOrigins, repo_path: &str) -> Option<String> {
+pub(super) fn spec_root_for(origins: &LibraryOrigins, repo_path: &str) -> Option<String> {
     let repo_path = repo_path.trim_end_matches('/');
     origins
         .origins
@@ -87,7 +88,7 @@ enum Start {
 
 impl HarnessPane {
     /// The project's write-up, when it was read.
-    fn project_description(&self, group: &TaskGroup) -> Option<String> {
+    pub(super) fn project_description(&self, group: &TaskGroup) -> Option<String> {
         self.tasks
             .projects
             .detail
@@ -307,6 +308,11 @@ impl HarnessPane {
         if let Some((machine, run)) = shown {
             body = body.child(self.render_run_card(machine, run, cx));
         }
+        let factory = okena_views_sidebar::factory_here(cx);
+        if !factory && let Some(l) = &pane.launcher {
+            let active = shown.is_some_and(|(_, r)| r.status.is_active());
+            body = body.child(self.render_launcher(group, l, change.clone(), tasks, active, cx));
+        }
 
         let button = |id: &'static str, icon: &'static str, label: &'static str, primary: bool| {
             let (bg, over, fg) = if primary {
@@ -336,7 +342,7 @@ impl HarnessPane {
         };
         let builder = self.project_builder(group, change.as_deref(), cx);
         let mut row = h_flex().gap(px(8.0)).flex_wrap().items_center();
-        row = row.child(match builder {
+        row = row.children(factory.then(|| match builder {
             Some(id) => button(
                 "project-open-orchestrator",
                 "icons/network.svg",
@@ -360,8 +366,8 @@ impl HarnessPane {
                     this.start_builder(&group, change.clone(), cx)
                 }))
             }
-        });
-        if change.is_none() {
+        }));
+        if factory && change.is_none() {
             let (group, tasks) = (group.clone(), tasks.to_vec());
             row = row.child(
                 button(

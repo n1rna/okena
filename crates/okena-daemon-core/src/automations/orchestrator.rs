@@ -314,7 +314,8 @@ impl Engine {
                 );
             }
         }
-        let leads = caller_session.is_some_and(|id| {
+        let leads = self.factory_on()
+            && caller_session.is_some_and(|id| {
             let ws = self.workspace.lock();
             ws.project(id)
                 .and_then(|p| p.agent.as_ref())
@@ -2159,7 +2160,7 @@ pub(super) mod tests {
         let (workspace_tick, _) = tokio::sync::watch::channel(0);
         let mut engine = Engine {
             workspace: Arc::new(Mutex::new(Workspace::new(data))),
-            settings: Arc::new(Mutex::new(AppSettings::default())),
+            settings: factory_settings(),
             bridge,
             activity: Arc::default(),
             hook_monitor: None,
@@ -2171,6 +2172,13 @@ pub(super) mod tests {
         };
         engine.state.orchestrator.session = Some("orch".into());
         (engine, rx)
+    }
+
+    /// Settings with the software factory turned on.
+    fn factory_settings() -> Arc<Mutex<AppSettings>> {
+        let mut settings = AppSettings::default();
+        settings.automations.factory.enabled = true;
+        Arc::new(Mutex::new(settings))
     }
 
     fn config(mode: Mode) -> AutomationsConfig {
@@ -2672,7 +2680,7 @@ pub(super) mod tests {
         let (workspace_tick, _) = tokio::sync::watch::channel(0);
         let engine = Engine {
             workspace: Arc::new(Mutex::new(Workspace::new(data))),
-            settings: Arc::new(Mutex::new(AppSettings::default())),
+            settings: factory_settings(),
             bridge,
             activity: Arc::default(),
             hook_monitor: None,

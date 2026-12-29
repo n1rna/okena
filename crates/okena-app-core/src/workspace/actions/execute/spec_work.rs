@@ -93,6 +93,7 @@ pub(super) fn start(
         &context_items,
         install.loaded(),
         &prompts,
+        settings.automations.factory.enabled,
     );
     let shell = super::specs::spec_agent_shell(
         settings,
@@ -152,6 +153,7 @@ fn brief(
     context_items: &[okena_core::context::ContextItem],
     loaded: bool,
     prompts: &briefs::PromptRoots,
+    factory: bool,
 ) -> String {
     let mut vars = Vars::new();
     vars.insert("title", title.to_string());
@@ -181,6 +183,13 @@ fn brief(
     vars.insert(
         "context",
         briefs::context_block(context_items, loaded, prompts),
+    );
+    vars.insert(
+        "owner_note",
+        match factory {
+            true => briefs::block(&briefs::fragment("spec-owner-stay", prompts, &Vars::new())),
+            false => String::new(),
+        },
     );
     briefs::build(Flow::SpecBuild, prompts, &vars).rendered.text
 }
@@ -1129,6 +1138,7 @@ mod tests {
             &[],
             false,
             &prompts,
+            true,
         );
         assert!(text.contains("Run `/build`"), "{text}");
         assert!(text.contains("scripts/openspec.sh"), "{text}");
@@ -1162,6 +1172,7 @@ mod tests {
             &[],
             false,
             &prompts,
+            true,
         );
         assert!(text.contains("no `/build` skill"), "{text}");
         assert!(text.contains("openspec new change"), "{text}");

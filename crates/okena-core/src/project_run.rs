@@ -489,7 +489,12 @@ pub struct ProjectRun {
     /// Closing the change after QA passed. Absent on a run from before it.
     #[serde(default, skip_serializing_if = "CloseState::is_untouched")]
     pub close: CloseState,
-    /// The builder: the orchestrator session every agent of the build is
+    /// A build: its builder decides what starts (the software factory).
+    /// Otherwise a project run: okena starts every ticket itself, in order,
+    /// then QA and the close-out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub led: bool,
+    /// The builder, or a project run's lead: the session every agent of it is
     /// nested under (`started_by`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
@@ -550,6 +555,7 @@ impl ProjectRun {
             notes: Vec::new(),
             qa: QaState::default(),
             close: CloseState::default(),
+            led: false,
             lead: None,
             lead_opened: false,
             repo_id: String::new(),

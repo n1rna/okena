@@ -21,7 +21,7 @@ pub mod status_picker;
 pub mod worktree_list;
 
 pub use sidebar::{
-    GlobalFactory, GlobalFleetMap, Sidebar, is_resident, is_system_agent, look, placed_map,
+    GlobalFactory, factory_has, factory_here, factory_on, harness_label, GlobalFleetMap, Sidebar, is_resident, is_system_agent, look, placed_map,
     resident_face,
 };
 

@@ -34,6 +34,8 @@ pub(crate) struct RunPane {
     pub(super) loaded_for: Option<String>,
     loading: bool,
     polling: bool,
+    /// What starts work on the shown project without the factory.
+    pub(super) launcher: Option<super::project_launcher::Launcher>,
     /// While an agent is being started on the shown project.
     pub(super) starting: bool,
     /// The machines that answered they are older than builds.
@@ -52,7 +54,10 @@ pub(crate) fn summary(run: &ProjectRun) -> String {
     let (done, total) = run.progress();
     if total == 0 {
         return if run.status.is_active() {
-            "No tickets yet".to_string()
+            match run.led {
+                true => "No tickets yet".to_string(),
+                false => "No tickets yet: the lead is breaking the project down".to_string(),
+            }
         } else {
             "No tickets were built".to_string()
         };
@@ -369,6 +374,16 @@ impl HarnessPane {
                         .collect::<Vec<_>>(),
                 ),
             );
+        }
+        // A project run's lead, the orchestrator its workers are nested under.
+        if let Some(lead) = run.lead.as_ref().filter(|_| !run.led) {
+            let ws = self.workspace.read(cx);
+            let prefixed = okena_transport::client::make_prefixed_id(machine, lead);
+            let found = ws.project(&prefixed).or_else(|| ws.project(lead));
+            if let Some(p) = found {
+                let state = if p.is_closed() { " (closed)" } else { "" };
+                card = card.child(muted(format!("Lead: {}{state}", p.name)));
+            }
         }
         for line in run.attention() {
             card = card.child(

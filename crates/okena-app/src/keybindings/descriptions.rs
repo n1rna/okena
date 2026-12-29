@@ -895,8 +895,8 @@ pub fn get_action_descriptions() -> HashMap<&'static str, ActionDescription> {
     map.insert(
         "ShowFleet",
         ActionDescription {
-            name: "Show Factory",
-            description: "Open the Factory: your lines, their specs and every agent in this space",
+            name: "Show Fleet",
+            description: "Open the Fleet: every piece of work in this space, with its agents",
             category: "Views",
             factory: || Box::new(ShowFleet),
         },

@@ -1,5 +1,9 @@
 # Specs (OpenSpec)
 
+> Spec owners, revisions and builders need the
+> [software factory](automations.md#software-factory), which is off by default.
+> Without it a project in the Tasks view has the **Agent / Spec / Run** form.
+
 A **spec origin** is an OpenSpec root: a folder holding an `openspec/` tree of
 capabilities and changes ([OpenSpec](https://github.com/Fission-AI/OpenSpec)).
 Spec origins are one of the three origin types of the

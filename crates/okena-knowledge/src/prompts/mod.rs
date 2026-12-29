@@ -504,7 +504,7 @@ mod tests {
             SpecDetect => Some("haiku"),
             // The orchestrator runs the model its settings name, else the CLI's.
             // A builder too: it is sent within `agent-session`.
-            AgentSession | Orchestrator | Builder | SpecClose | SpecOwner => None,
+            AgentSession | Orchestrator | Builder | ProjectRunLead | SpecClose | SpecOwner => None,
             // Reading and grouping, every few minutes: not the dearest model.
             FleetCurator => Some("sonnet"),
             // Sent into a session already running on its own model.
@@ -1077,6 +1077,39 @@ mod tests {
     }
 
     #[test]
+    fn a_run_lead_is_told_the_run_its_tickets_and_not_to_start_workers() {
+        let b = brief(
+            Flow::ProjectRunLead,
+            &[],
+            &vars(&[
+                ("project", "Search"),
+                ("url", "https://linear.app/acme/project/search"),
+                ("change", ""),
+                ("machine", "devbox"),
+                ("repo", "acme-web"),
+                ("goal", "merged"),
+                ("max_parallel", "3"),
+                ("tickets", "- ENG-1 Data model: queued"),
+                ("mode_rule", "you may look at sessions."),
+            ]),
+        );
+        assert!(b.rendered.is_complete(), "{:?}", b.rendered.unknown);
+        for needle in [
+            "`devbox`",
+            "`acme-web`",
+            "up to 3 at a time",
+            "- ENG-1 Data model: queued",
+            "Do not start workers yourself",
+            "okena_answer_question",
+            "okena_wake_me",
+            "you may look at sessions.",
+        ] {
+            assert!(b.text().contains(needle), "missing {needle}: {}", b.text());
+        }
+        assert_eq!(Flow::ProjectRunLead.sent_within(), Some(Flow::AgentSession));
+    }
+
+    #[test]
     fn a_builder_is_told_its_tickets_and_that_it_starts_them() {
         let b = brief(
             Flow::Builder,
@@ -1201,11 +1234,10 @@ mod tests {
             }
         }
         for flow in [Flow::SpecBuild, Flow::SpecDraft] {
-            let text = brief(flow, &[], &Vars::new()).rendered.text;
-            assert!(
-                text.contains("Stay on as this change's **spec owner**"),
-                "{flow}"
-            );
+            let text = brief(flow, &[], &vars(&[("owner_note", " STAY")])).rendered.text;
+            assert!(text.contains(" STAY"), "{flow}");
+            let off = brief(flow, &[], &vars(&[("owner_note", "")])).rendered.text;
+            assert!(!off.contains("spec owner"), "{flow}");
         }
     }
 

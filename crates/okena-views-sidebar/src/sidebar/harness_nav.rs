@@ -155,7 +155,7 @@ impl Sidebar {
             self.nav_entry(
                 id,
                 Some(section_icon(section)),
-                section.label(),
+                super::harness_label(section, cx),
                 shortcut_label(section_action(section), cx),
                 Trailing::None,
                 is_active,

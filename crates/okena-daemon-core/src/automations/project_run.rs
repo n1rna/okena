@@ -221,12 +221,14 @@ fn qa_results(run: &okena_core::api::VerificationRun) -> String {
 }
 
 impl Engine {
-    /// Follow the tickets of a project for its builder: refused while loops
-    /// are off here, or while they are followed already.
+    /// Start a project run, or, `led`, follow the project's tickets for its
+    /// builder. Refused while loops are off here, or while the project has an
+    /// active one.
     pub(super) async fn project_run_start(
         &mut self,
         config: &AutomationsConfig,
         mut spec: ProjectRunSpec,
+        led: bool,
     ) -> Result<String, String> {
         if !config.loops.enabled {
             return Err("loops are turned off on this machine (automations.loops.enabled)".into());
@@ -303,15 +305,31 @@ impl Engine {
         run.repo_id = repo.0;
         run.repo_path = repo.1;
         run.host = self.host();
+        run.led = led;
         decide::merge_tickets(&mut run, &tasks, &blockers, now);
         let (_, total) = run.progress();
-        run.log(
-            now,
-            format!("Build opened on {}: {total} tickets", run.host),
-        );
+        let opened = if led {
+            format!("Build opened on {}: {total} tickets", run.host)
+        } else {
+            let tickets = match total {
+                0 => "no tickets yet (its lead breaks the project down)".to_string(),
+                n => format!("{n} tickets"),
+            };
+            format!(
+                "Started on {}: {tickets}, up to {} at a time, to {}, with {}",
+                run.host,
+                run.spec.max_parallel,
+                run.spec.goal.label(),
+                run.spec.agent_command.as_deref().unwrap_or_default()
+            )
+        };
+        run.log(now, opened);
         let change = run.change().map(str::to_string);
         self.state.runs.push(run);
         self.save();
+        if !self.factory_on() {
+            return Ok(id);
+        }
         if let Some(change) = change {
             self.settle_origins(&change, "").await;
         }
@@ -403,7 +421,11 @@ impl Engine {
             }
         }
 
-        let adopted = self.adopt_sessions(&mut run, now);
+        // A project run leaves tickets with an agent of their own alone.
+        let adopted = match run.led {
+            true => self.adopt_sessions(&mut run, now),
+            false => Vec::new(),
+        };
 
         // Follow the workers and QA.
         let goal = run.spec.goal;
@@ -431,13 +453,17 @@ impl Engine {
 
         // The run's lead, before anything new starts, so it nests under it.
         let lead_opened_now = self.lead_minute(config, &mut run, now).await;
-        self.link_lead(&run).await;
+        if run.led {
+            self.link_lead(&run).await;
+        }
         if !lead_opened_now && let Some(lead) = run.lead.clone() {
             for session in adopted {
                 self.nest_adopted(&run, &session, &lead).await;
             }
         }
-        self.gather(&mut run).await;
+        if run.led {
+            self.gather(&mut run).await;
+        }
 
         self.write_back(&mut run).await;
         okena_automations::revisions::apply(&mut run, &self.state.factory.revisions);
@@ -462,7 +488,11 @@ impl Engine {
             let text = match &waiting {
                 Some(why) => format!("Build tickets wait: {why}"),
                 None if run.wireframe_gate.is_some() => {
-                    "The wireframe is approved: build tickets can start".into()
+                    if run.led {
+                        "The wireframe is approved: build tickets can start".into()
+                    } else {
+                        "The wireframe is approved: build tickets start".into()
+                    }
                 }
                 None => String::new(),
             };
@@ -505,7 +535,11 @@ impl Engine {
             let events = decide::fresh_events(&run, before.as_ref());
             if !events.is_empty() {
                 let vars = okena_knowledge::prompts::Vars::from([("events", events.join("\n"))]);
-                let text = self.render_text("{>builder-update}", &vars);
+                let update = match run.led {
+                    true => "{>builder-update}",
+                    false => "{>project-run-lead-update}",
+                };
+                let text = self.render_text(update, &vars);
                 self.tell_lead(&run, text).await;
             }
         }
@@ -522,20 +556,31 @@ impl Engine {
         now: i64,
     ) -> bool {
         // One a person made a plain agent again is no builder either.
-        let open = run.lead.as_deref().is_some_and(|l| self.can_build(l));
+        let open = run.lead.as_deref().is_some_and(|l| match run.led {
+            true => self.can_build(l),
+            false => is_open(self, l),
+        });
         match decide::lead_step(run, open) {
             decide::LeadStep::Open => match self.open_lead(config, run, now).await {
                 Ok(()) => return true,
                 Err(e) => {
                     log::warn!("[automations] run {}: opening its lead: {e}", run.id);
-                    run.last_error = Some(format!("could not open the builder: {e}"));
+                    run.last_error = Some(match run.led {
+                        true => format!("could not open the builder: {e}"),
+                        false => format!("could not open the run's lead: {e}"),
+                    });
                 }
             },
             decide::LeadStep::Gone => {
                 run.lead = None;
+                let gone = run.led;
                 run.log(
                     now,
-                    "The builder is gone: nothing new starts until one is opened",
+                    if gone {
+                        "The builder is gone: nothing new starts until one is opened"
+                    } else {
+                        "The run's lead was closed: the run carries on without one"
+                    },
                 );
             }
             decide::LeadStep::Keep | decide::LeadStep::Nothing => {}
@@ -662,7 +707,7 @@ impl Engine {
         let mut start = serde_json::json!({
             "action": "agent_start_session",
             "goal": brief,
-            "name": format!("Builder: {name}"),
+            "name": if run.led { format!("Builder: {name}") } else { format!("Run: {name}") },
             "root": run.repo_path,
             "project_ids": [run.repo_id],
             "purpose": { "kind": "automation", "job": okena_core::project_run::lead_job(&run.id) },
@@ -678,7 +723,13 @@ impl Engine {
             .ok_or("the builder's session started without an id")?;
         run.lead = Some(lead.clone());
         run.lead_opened = true;
-        run.log(now, "Opened the builder");
+        run.log(
+            now,
+            match run.led {
+                true => "Opened the builder",
+                false => "Opened the run's lead",
+            },
+        );
         self.nest_workers(run, &lead).await;
         Ok(())
     }
@@ -726,9 +777,17 @@ impl Engine {
                 oc.mode.id()
             )
         } else {
-            "you may start agents, and message, answer, loop, stop and close the ones under \
-             you."
-                .to_string()
+            match run.led {
+                true => {
+                    "you may start agents, and message, answer, loop, stop and close the ones \
+                     under you."
+                }
+                false => {
+                    "you may look at sessions, and message and answer the agents nested under \
+                     you; nothing more while the orchestrator is turned off."
+                }
+            }
+            .to_string()
         };
         let vars = okena_knowledge::prompts::Vars::from([
             ("project", run.spec.group_name.clone()),
@@ -740,12 +799,19 @@ impl Engine {
             ("max_parallel", run.spec.max_parallel.to_string()),
             (
                 "tickets",
-                self.lead_tickets(run, description) + &self.others_on(run),
+                match run.led {
+                    true => self.lead_tickets(run, description) + &self.others_on(run),
+                    false => self.lead_tickets(run, description),
+                },
             ),
             ("mode_rule", mode_rule),
             ("spec_rule", self.spec_rule(run, "{>builder-spec-rule}")),
         ]);
-        self.render_flow(okena_knowledge::prompts::Flow::Builder, &vars)
+        let flow = match run.led {
+            true => okena_knowledge::prompts::Flow::Builder,
+            false => okena_knowledge::prompts::Flow::ProjectRunLead,
+        };
+        self.render_flow(flow, &vars)
     }
 
     /// The run's tickets for its lead's brief; with none yet, what the lead
@@ -770,7 +836,13 @@ impl Engine {
                 },
             ),
         ]);
-        self.render_text("{>builder-empty}", &vars)
+        self.render_text(
+            match run.led {
+                true => "{>builder-empty}",
+                false => "{>project-run-lead-empty}",
+            },
+            &vars,
+        )
     }
 
     /// Send `text` to the run's lead, when it is open.
@@ -802,7 +874,11 @@ impl Engine {
     async fn tell_lead_the_end(&mut self, run: &ProjectRun) {
         let vars =
             okena_knowledge::prompts::Vars::from([("status", run.status.label().to_string())]);
-        let text = self.render_text("{>builder-end}", &vars);
+        let end = match run.led {
+            true => "{>builder-end}",
+            false => "{>project-run-lead-end}",
+        };
+        let text = self.render_text(end, &vars);
         self.tell_lead(run, text).await;
     }
 
@@ -957,7 +1033,13 @@ impl Engine {
             ("spec_rule", self.spec_rule(run, "{>build-spec-rule}")),
             ("notes", notes),
         ]);
-        self.render_text("{>build-note}", &vars)
+        self.render_text(
+            match run.led {
+                true => "{>build-note}",
+                false => "{>project-run-note}",
+            },
+            &vars,
+        )
     }
 
     fn change_clause(&self, run: &ProjectRun) -> String {

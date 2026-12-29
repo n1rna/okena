@@ -23,6 +23,7 @@ pub(crate) mod markdown;
 mod new_task_form;
 mod project_detail;
 mod project_run;
+mod project_launcher;
 mod project_start;
 mod roots_page;
 mod sections;

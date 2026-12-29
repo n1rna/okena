@@ -46,6 +46,7 @@ pub const fn file(flow: Flow) -> &'static str {
         Flow::SpecClose => include_str!("templates/briefs/spec-close.md"),
         Flow::SpecOwner => include_str!("templates/briefs/spec-owner.md"),
         Flow::Builder => include_str!("templates/briefs/builder.md"),
+        Flow::ProjectRunLead => include_str!("templates/briefs/project-run-lead.md"),
         Flow::WireframeCreate => include_str!("templates/briefs/wireframe-create.md"),
     }
 }
@@ -201,6 +202,22 @@ pub const PARTIALS: &[(&str, &str)] = &[
     (
         "fleet-sort",
         include_str!("templates/partials/fleet-sort.md"),
+    ),
+    (
+        "project-run-lead-empty",
+        include_str!("templates/partials/project-run-lead-empty.md"),
+    ),
+    (
+        "project-run-lead-end",
+        include_str!("templates/partials/project-run-lead-end.md"),
+    ),
+    (
+        "project-run-lead-update",
+        include_str!("templates/partials/project-run-lead-update.md"),
+    ),
+    (
+        "project-run-note",
+        include_str!("templates/partials/project-run-note.md"),
     ),
     (
         "build-change",

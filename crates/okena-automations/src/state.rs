@@ -21,6 +21,10 @@ pub struct AutomationsState {
     pub fleet: crate::fleet::FleetState,
     /// Lines, spec owners and spec revisions.
     pub factory: okena_core::factory::FactoryState,
+    /// What `factory` held when the person turned the factory off, for when
+    /// they turn it on again. Off, `factory` is empty, so nothing acts on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factory_off: Option<okena_core::factory::FactoryState>,
     /// Sessions that shaped a change and became its spec owner without being
     /// told yet: they are with the next message sent to them.
     #[serde(skip_serializing_if = "Vec::is_empty")]

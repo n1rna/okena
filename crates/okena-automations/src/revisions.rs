@@ -767,6 +767,7 @@ mod tests {
             ticket("A-1", TicketPhase::Queued),
             ticket("A-2", TicketPhase::Queued),
         ]);
+        run.led = true;
         let mut r = revision(
             2,
             RevisionStatus::Proposed,

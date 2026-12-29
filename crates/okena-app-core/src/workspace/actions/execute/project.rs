@@ -651,6 +651,7 @@ pub(super) fn set_started_by(
     ws: &mut Workspace,
     project_id: String,
     started_by: Option<String>,
+    leads: bool,
     cx: &mut impl WorkspaceCx,
 ) -> ActionResult {
     let is_session = |ws: &Workspace, id: &str| {
@@ -677,7 +678,7 @@ pub(super) fn set_started_by(
             steps += 1;
         }
     }
-    ws.set_project_started_by(&project_id, started_by, cx);
+    ws.set_project_started_by(&project_id, started_by, leads, cx);
     ActionResult::Ok(None)
 }
 

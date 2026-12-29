@@ -3093,6 +3093,7 @@ pub async fn daemon_command_loop(
                 | ActionRequest::OrchestratorStatus
                 | ActionRequest::FleetSort { .. }
                 | ActionRequest::FleetMapGet
+                | ActionRequest::ProjectRunStart { .. }
                 | ActionRequest::Factory { .. }
                 | ActionRequest::FactoryTool { .. }
                 | ActionRequest::FleetCuratorTool { .. }
@@ -3189,6 +3190,11 @@ pub async fn daemon_command_loop(
                                 .and_then(|r| r)
                         }
                         ActionRequest::FleetMapGet => ask(Request::FleetMapGet).await,
+                        ActionRequest::ProjectRunStart { spec } => {
+                            ask(|reply| Request::ProjectRunStart { spec, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
                         ActionRequest::Factory { call } => {
                             ask(|reply| Request::Factory { call, reply })
                                 .await

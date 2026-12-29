@@ -4003,7 +4003,17 @@ pub enum ActionRequest {
         goal: String,
     },
 
-    // ─── Builds (docs/reference/automations.md#builds) ───
+    // ─── Project runs and builds (docs/reference/automations.md#project-runs) ───
+    /// Run every ticket of one project (a Linear project, as `/build` files
+    /// an OpenSpec change): agents in blocked-by order, up to
+    /// `spec.max_parallel` at a time, each looped to `spec.goal`, then QA on
+    /// the Verify ticket. Run by the daemon's supervisor loop, so it goes on
+    /// with no client connected. Refused while loops are off
+    /// on this machine, or while another run on the same project is active.
+    /// Replies the [`crate::project_run::ProjectRun`].
+    ProjectRunStart {
+        spec: crate::project_run::ProjectRunSpec,
+    },
     /// The builds on this machine, active first, then the newest that ended:
     /// `{runs: [ProjectRun]}`. With `group_id`, only that project's.
     ProjectRunStatus {

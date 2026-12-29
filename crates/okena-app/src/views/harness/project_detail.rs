@@ -99,6 +99,7 @@ impl HarnessPane {
             self.tasks.projects.error = None;
         }
         self.tasks.selected_project = Some(group.clone());
+        self.ensure_launcher(&group, cx);
         self.load_project_detail(group.id.clone(), cx);
         self.request_project_change(&group, cx);
         self.load_runs(cx);
@@ -562,7 +563,8 @@ impl HarnessPane {
         }
 
         let change = spec.as_ref().map(|s| s.found.change.clone());
-        body = body.child(self.detail_label("BUILD", cx));
+        let factory = okena_views_sidebar::factory_here(cx);
+        body = body.child(self.detail_label(if factory { "BUILD" } else { "START" }, cx));
         body = body.child(self.render_project_start(&group, change, &tasks, cx));
 
         if !sessions.is_empty() {
@@ -582,7 +584,15 @@ impl HarnessPane {
         let counts = state_counts(&tasks);
         body = body.child(self.detail_label_with_count("TASKS", Some(tasks.len()), cx));
         if counts.is_empty() {
-            body = body.child(muted("No tickets yet".into()));
+            body = body.child(muted(
+                if factory {
+                    "No tickets yet"
+                } else {
+                    "No tickets yet. Start an agent or a spec above, or a run, whose lead breaks \
+                     the project down."
+                }
+                .into(),
+            ));
         } else {
             let mut row = h_flex().gap(px(4.0)).flex_wrap().children(
                 counts

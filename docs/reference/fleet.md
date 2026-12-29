@@ -1,5 +1,9 @@
 # Fleet (the Factory view)
 
+> The factory is off until it is turned on
+> ([software factory](automations.md#software-factory)). While it is off this view
+> is called **Fleet** and is the canvas described under **All agents**.
+
 The second entry of the sidebar's HARNESS nav, after Home, called **Factory**:
 every piece of work in the **active space**. It opens on
 [the factory](#the-factory), which has two sides: **Specs** (what needs you,

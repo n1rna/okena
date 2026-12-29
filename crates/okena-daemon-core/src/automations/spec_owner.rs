@@ -833,6 +833,7 @@ mod tests {
         spec.change = Some(CHANGE.into());
         spec.agent_command = Some("codex".into());
         let mut run = ProjectRun::new("r1", spec, 1);
+        run.led = true;
         run.repo_id = "repo".into();
         run.repo_path = repo.path();
         run

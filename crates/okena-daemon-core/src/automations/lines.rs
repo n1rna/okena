@@ -20,6 +20,9 @@ impl Engine {
     /// Make the first lines from the map the curator published, once. Where
     /// it put the work becomes its proposals, so nothing falls off its area.
     pub(super) fn seed_lines(&mut self) {
+        if !self.factory_on() {
+            return;
+        }
         let Some(map) = &mut self.state.fleet.map else {
             return;
         };

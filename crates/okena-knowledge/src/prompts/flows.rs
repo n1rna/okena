@@ -129,6 +129,11 @@ pub enum Flow {
     /// agent per ticket, answers and unblocks them and keeps the person told.
     /// Rendered into `agent-session`'s goal.
     Builder,
+    /// The lead of a project run: an orchestrator scoped to one run, opened
+    /// in the repository's main checkout, that watches the workers the run
+    /// starts, answers and unblocks them and keeps the person told. Rendered
+    /// into `agent-session`'s goal.
+    ProjectRunLead,
     /// Drawing a wireframe of a UI change and getting it reviewed in okena
     /// before the UI is built (`docs/reference/wireframes.md`): sent to the
     /// session's own agent, or the brief of a wireframe agent started for it.
@@ -177,6 +182,7 @@ impl Flow {
             Flow::SpecClose => "spec-close",
             Flow::SpecOwner => "spec-owner",
             Flow::Builder => "builder",
+            Flow::ProjectRunLead => "project-run-lead",
             Flow::WireframeCreate => "wireframe-create",
         }
     }
@@ -219,6 +225,7 @@ impl Flow {
             Flow::SpecClose => "Build: close the spec",
             Flow::SpecOwner => "Spec owner",
             Flow::Builder => "Builder",
+            Flow::ProjectRunLead => "Project run: lead",
             Flow::WireframeCreate => "Draw a wireframe",
         }
     }
@@ -325,6 +332,9 @@ impl Flow {
                 "root_path",
                 "store_note",
                 "references",
+                // That it stays on as the change's owner (`spec-owner-stay`),
+                // as a block; empty while the factory is off.
+                "owner_note",
                 "context",
             ],
             Flow::KnowledgeDraft => &["request", "path", "what", "commit_note", "context"],
@@ -391,6 +401,9 @@ impl Flow {
                 // when the repository has its own `/build`, else
                 // `spec-build-cli`.
                 "workflow",
+                // That it stays on as the change's owner (`spec-owner-stay`),
+                // as a block; empty while the factory is off.
+                "owner_note",
                 "context",
             ],
             Flow::TestEnvDetect => &[
@@ -469,6 +482,18 @@ impl Flow {
                 // empty.
                 "message",
             ],
+            Flow::ProjectRunLead => &[
+                // As for the builder, of a run that starts its own workers.
+                "project",
+                "url",
+                "change",
+                "machine",
+                "repo",
+                "goal",
+                "max_parallel",
+                "tickets",
+                "mode_rule",
+            ],
             Flow::Builder => &[
                 // The Linear project, its page, and the OpenSpec change it
                 // carries (the `build-change` partial, or empty).
@@ -545,6 +570,7 @@ impl Flow {
             Flow::SpecClose,
             Flow::SpecOwner,
             Flow::Builder,
+            Flow::ProjectRunLead,
             Flow::WireframeCreate,
         ]
     }
@@ -555,7 +581,9 @@ impl Flow {
     pub const fn sent_within(self) -> Option<Flow> {
         match self {
             Flow::TaskVerify | Flow::ProjectVerify => Some(Flow::TaskStart),
-            Flow::Builder | Flow::SpecClose | Flow::SpecOwner => Some(Flow::AgentSession),
+            Flow::Builder | Flow::ProjectRunLead | Flow::SpecClose | Flow::SpecOwner => {
+                Some(Flow::AgentSession)
+            }
             _ => None,
         }
     }

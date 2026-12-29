@@ -1474,17 +1474,19 @@ fn parts_data() -> WorkspaceData {
     };
     let mut data = WorkspaceData::empty();
     data.projects = vec![
-        with("spec", serde_json::json!({ "agent_purpose": {
+        with("remote:m:spec", serde_json::json!({ "agent_purpose": {
             "kind": "spec_owner", "root": "spec:store:plans", "change": "add-login",
         } })),
-        with("builder", serde_json::json!({ "agent": { "orchestrator": {
+        with("remote:m:builder", serde_json::json!({ "agent": { "orchestrator": {
             "on": true, "builds": "change:add-login",
         } } })),
-        with("worker", serde_json::json!({ "started_by": "builder" })),
-        with("lead", serde_json::json!({ "agent": { "orchestrator": { "on": true } } })),
-        with("thread", serde_json::json!({})),
-        with("beside", serde_json::json!({ "started_by": "thread" })),
+        with("remote:m:worker", serde_json::json!({ "started_by": "remote:m:builder" })),
+        with("remote:m:lead", serde_json::json!({ "agent": { "orchestrator": { "on": true } } })),
+        with("remote:m:thread", serde_json::json!({})),
+        with("remote:m:beside", serde_json::json!({ "started_by": "remote:m:thread" })),
         with("remote:m:adopted", serde_json::json!({})),
+        // On a machine with the factory off.
+        with("remote:off:lead", serde_json::json!({ "agent": { "orchestrator": { "on": true } } })),
     ];
     let now = okena_ui::ago::now_millis();
     for (i, p) in data.projects.iter_mut().enumerate() {
@@ -1511,10 +1513,11 @@ fn a_row_marks_the_part_its_agent_plays(cx: &mut TestAppContext) {
             vcx.debug_bounds(key).is_some()
         })
     };
-    for id in ["spec", "builder", "lead", "worker", "remote:m:adopted"] {
-        assert!(marked(id), "{id} has its mark");
+    for id in ["spec", "builder", "lead", "worker", "adopted"] {
+        assert!(marked(&format!("remote:m:{id}")), "{id} has its mark");
     }
     for id in ["thread", "beside"] {
-        assert!(!marked(id), "{id} is a thread of its own");
+        assert!(!marked(&format!("remote:m:{id}")), "{id} is a thread of its own");
     }
+    assert!(!marked("remote:off:lead"), "nobody has a part there");
 }

@@ -43,11 +43,15 @@ impl Global for GlobalFleetMap {}
 
 /// The curator's map with the agents it has not sorted yet put on the work
 /// they say they are on; with no curator, the agents of each spec together.
+/// Without the factory, the curator's map as it is.
 pub fn placed_map(
     projects: &[okena_workspace::state::ProjectData],
     cx: &gpui::App,
 ) -> Option<okena_core::fleet_map::FleetMap> {
     let map = cx.try_global::<GlobalFleetMap>().and_then(|g| g.0.clone());
+    if !factory_here(cx) {
+        return map.as_deref().cloned();
+    }
     okena_state::spec_index::SpecIndex::new(projects).place_new(map.as_deref(), true)
 }
 
@@ -65,6 +69,37 @@ impl GlobalFactory {
         self.0
             .get(okena_transport::client::LOCAL_DAEMON_CONNECTION_ID)
             .map(|s| &s.book)
+    }
+}
+
+/// Whether the software factory is on for the machine behind `connection`.
+pub fn factory_on(connection: &str, cx: &gpui::App) -> bool {
+    cx.try_global::<GlobalFactory>()
+        .is_some_and(|f| f.0.contains_key(connection))
+}
+
+/// Whether it is on for the person's own machine: the views that show every
+/// machine at once are the factory's then.
+pub fn factory_here(cx: &gpui::App) -> bool {
+    factory_on(okena_transport::client::LOCAL_DAEMON_CONNECTION_ID, cx)
+}
+
+/// Whether it is on for the machine the session `id` (a client id) is on.
+pub fn factory_has(id: &str, cx: &gpui::App) -> bool {
+    cx.try_global::<GlobalFactory>().is_some_and(|f| {
+        f.0.keys()
+            .any(|machine| id.starts_with(&okena_transport::client::make_prefixed_id(machine, "")))
+    })
+}
+
+/// A harness view's name: the Fleet is the Factory once that is on.
+pub fn harness_label(
+    section: okena_core::harness::HarnessSection,
+    cx: &gpui::App,
+) -> &'static str {
+    match section {
+        okena_core::harness::HarnessSection::Fleet if factory_here(cx) => "Factory",
+        section => section.label(),
     }
 }
 

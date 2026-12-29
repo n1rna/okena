@@ -439,7 +439,7 @@ impl WindowView {
     /// Keep every connected machine's factory state in `GlobalFactory`
     /// (lines, spec owners, revisions), read every `FACTORY_EVERY` for as
     /// long as this window lives. A machine that does not answer keeps its
-    /// last state; one too old to know the factory has none.
+    /// last state; one with the factory off, or too old to know it, has none.
     pub(super) fn read_factory(&self, cx: &mut Context<Self>) {
         use crate::views::factory_mirror;
         const FACTORY_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -472,8 +472,8 @@ impl WindowView {
                                     FACTORY_TIMEOUT,
                                 )
                                 .ok()
-                                .flatten()
-                                .and_then(|v| serde_json::from_value(v).ok())
+                                // No state is the answer of a factory that is off.
+                                .and_then(|v| serde_json::from_value(v.unwrap_or_default()).ok())
                         })
                     },
                     |machine, before, state, cx| {

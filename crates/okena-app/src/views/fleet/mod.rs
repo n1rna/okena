@@ -77,6 +77,8 @@ pub struct FleetView {
     /// The last of **Specs** and **Threads** that was shown: what a line's
     /// page and the canvas go back to.
     home: Page,
+    /// Whether the software factory is on: without it the canvas is the view.
+    factory: bool,
     /// The thread the keyboard is on, or whose terminal was opened last.
     thread: Option<String>,
     /// How far the page is scrolled, and whether it is to show `thread`.
@@ -185,6 +187,7 @@ impl FleetView {
             terminals,
             page: Page::Factory,
             home: Page::Factory,
+            factory: true,
             thread: None,
             scroll: ScrollHandle::new(),
             reveal: Rc::default(),
@@ -571,6 +574,22 @@ impl FleetView {
                 .is_some_and(|p| collect::is_standing(ws, p))
         });
         (floor, collected)
+    }
+
+    /// Keep to the canvas while the factory is off, and open on the factory
+    /// once it is on.
+    fn follow_factory(&mut self, cx: &App) {
+        let on = okena_views_sidebar::factory_here(cx);
+        if self.factory == on {
+            return;
+        }
+        self.factory = on;
+        self.page = if on { self.home.clone() } else { Page::Canvas };
+        self.form = None;
+        self.removing = false;
+        self.placing = None;
+        // What had the keyboard may be gone.
+        self.focus_pending = true;
     }
 
     /// Go to another page of the view.
@@ -1264,6 +1283,10 @@ mod tests {
             ));
             let harness = cx.new(|_| harness_state::HarnessState::new());
             cx.set_global(harness_state::GlobalHarnessState(harness));
+            // The software factory is on.
+            cx.set_global(okena_views_sidebar::GlobalFactory(
+                [(LOCAL_DAEMON_CONNECTION_ID.to_string(), Default::default())].into(),
+            ));
             harness_state::set_active_harness(WindowId::Main, Some(HarnessSection::Fleet), cx);
         });
         let mut data = WorkspaceData::empty();
@@ -1466,6 +1489,26 @@ mod tests {
         book.lines.push(line);
         cx.update(|_, cx| super::lines::show_book(book, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn without_the_factory_the_canvas_is_the_view(cx: &mut TestAppContext) {
+        let (view, _, cx) = factory(vec![session("s1", "NAN-1")], cx);
+        assert!(cx.debug_bounds("factory-page").is_some());
+        let turn = |on: bool, cx: &mut VisualTestContext| {
+            let on = on.then(|| (LOCAL_DAEMON_CONNECTION_ID.to_string(), Default::default()));
+            cx.update(|window, cx| {
+                cx.set_global(okena_views_sidebar::GlobalFactory(on.into_iter().collect()));
+                window.refresh();
+            });
+            cx.run_until_parked();
+        };
+        turn(false, cx);
+        view.update(cx, |v, _| assert_eq!(v.page, Page::Canvas));
+        assert!(cx.debug_bounds("factory-page").is_none());
+        assert!(cx.debug_bounds("fleet-factory").is_none());
+        turn(true, cx);
+        assert!(cx.debug_bounds("factory-page").is_some());
     }
 
     #[gpui::test]

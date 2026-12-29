@@ -867,6 +867,9 @@ impl Sidebar {
     /// The part `row`'s agent plays. A spec's owner may be a session that was
     /// started as something else, which only its machine's factory knows.
     fn part_of(&self, row: &SessionRow, cx: &App) -> Option<AgentPart> {
+        if !super::factory_has(&row.info.id, cx) {
+            return None;
+        }
         let owns = || {
             let factory = cx.try_global::<super::GlobalFactory>();
             factory.into_iter().flat_map(|f| &f.0).any(|(machine, f)| {
@@ -2978,6 +2981,7 @@ impl Sidebar {
             .project(&id)
             .filter(|p| !p.is_closed())
             .filter(|p| p.purpose() != Some(okena_core::harness::AgentPurpose::Orchestrator))
+            .filter(|_| super::factory_has(&id, cx))
             .map(|p| p.is_orchestrator());
         if let Some(leads) = leads {
             let for_role = id.clone();

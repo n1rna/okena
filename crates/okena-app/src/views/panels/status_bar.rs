@@ -1582,7 +1582,7 @@ impl StatusBar {
                 .border_color(rgb(t.border))
                 .hover(|s| s.bg(rgb(t.bg_hover)))
                 .text_color(rgb(t.text_primary))
-                .child(format!("← {}", section.label()))
+                .child(format!("← {}", okena_views_sidebar::harness_label(section, cx)))
                 .on_click(move |_, _, cx| {
                     broker.update(cx, |b, cx| {
                         b.push_workbench_request(

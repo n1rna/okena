@@ -92,6 +92,9 @@ impl Engine {
         config: &AutomationsConfig,
         session: &str,
     ) -> Result<bool, String> {
+        if !self.factory_on() {
+            return Err(super::factory::OFF.into());
+        }
         let agent = {
             let ws = self.workspace.lock();
             let p = ws.project(session).ok_or("this session is gone")?;
@@ -233,7 +236,7 @@ impl Engine {
                     .builder_repo(&ask, change.as_deref(), Some(project))
                     .map(|(id, _)| id)
                     .unwrap_or_default();
-                match self.project_run_start(config, spec).await {
+                match self.project_run_start(config, spec, true).await {
                     Ok(id) => Some(id),
                     // It can still be talked to, and tries again itself.
                     Err(e) => {
@@ -257,6 +260,7 @@ impl Engine {
                     .unwrap_or_default();
                 spec.group_url = project.as_ref().and_then(|p| p.url.clone());
                 let mut run = ProjectRun::new(key.clone(), spec, now_secs());
+                run.led = true;
                 let repo = self.builder_repo(&ask, change.as_deref(), project.as_ref());
                 (run.repo_id, run.repo_path) = match repo {
                     Some(repo) => repo,
@@ -274,6 +278,8 @@ impl Engine {
             }
         };
 
+        // A project run that gets a builder is that builder's from now on.
+        run.led = true;
         let started = session.is_none();
         if started || new_to_it {
             // Its brief says what can start, so it is not told again.

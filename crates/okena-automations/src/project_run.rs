@@ -336,7 +336,8 @@ fn sync_verify(run: &mut ProjectRun) {
 /// What the daemon should do this minute.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Tickets somebody asked for, to start now, by issue id, in order.
+    /// Tickets to start now, by issue id, in order: those somebody asked for,
+    /// and in a project run whatever is ready.
     pub start: Vec<String>,
     /// Tickets the builder may start now, by issue id, in order: nothing
     /// blocks them and there is room for another agent.
@@ -365,7 +366,7 @@ fn close_step(run: &mut ProjectRun) -> bool {
         return false;
     }
     match run.close.phase {
-        ClosePhase::Waiting if !run.close.asked => {
+        ClosePhase::Waiting if run.led && !run.close.asked => {
             if !run.close.told {
                 run.close.told = true;
                 run.events.insert(
@@ -408,8 +409,9 @@ pub fn end_text(run: &ProjectRun, status: RunStatus) -> String {
     }
 }
 
-/// What to do this minute. Nothing starts unless the builder or a person
-/// asked for it; what could start is told to the builder once, in the log.
+/// What to do this minute. In a build nothing starts unless the builder or a
+/// person asked for it; what could start is told to the builder once, in the
+/// log. A project run starts it itself.
 /// `claimed` are the issue ids whose ticket carries the
 /// claim label (another machine, a session started by hand or from outside
 /// okena): they are left alone. A ticket left for its claim comes back
@@ -474,7 +476,11 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
             continue;
         } else if slots > 0 {
             slots -= 1;
-            out.ready.push(t.issue_id.clone());
+            if run.led {
+                out.ready.push(t.issue_id.clone());
+            } else {
+                out.start.push(t.issue_id.clone());
+            }
         }
     }
     let now = run.updated_at;
@@ -507,7 +513,7 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
     match run.qa.phase {
         // A round a revision made void: the same agent tests again.
         QaPhase::Waiting if run.qa.session.is_some() => out.rerun_qa = true,
-        QaPhase::Waiting if run.qa.asked => out.start_qa = true,
+        QaPhase::Waiting if run.qa.asked || !run.led => out.start_qa = true,
         QaPhase::Waiting => {
             if !run.qa.told {
                 run.qa.told = true;
@@ -521,6 +527,7 @@ pub fn plan(run: &mut ProjectRun, claimed: &[String]) -> Plan {
         QaPhase::Passed => {
             // It ends on the tick after the close-out was tried.
             out.close = close_step(run);
+            // A build's change waits to be asked for.
             let open = run.change().is_some() && run.close.phase == ClosePhase::Waiting;
             if !open {
                 out.finished = Some(RunStatus::Done);
@@ -996,6 +1003,7 @@ mod tests {
         let mut spec = ProjectRunSpec::new("linear", "p1");
         spec.max_parallel = 2;
         let mut r = ProjectRun::new("r1", spec, 0);
+        r.led = true;
         let tasks = vec![
             task("a", "ENG-1", "Data model", TaskState::Todo),
             task("b", "ENG-2", "Search API", TaskState::Todo),
@@ -1097,6 +1105,28 @@ mod tests {
     }
 
     #[test]
+    fn a_project_run_starts_its_tickets_qa_and_close_out_by_itself() {
+        let mut r = run();
+        r.led = false;
+        r.spec.change = Some("add-search".into());
+        r.spec.max_parallel = 1;
+        let p = plan(&mut r, &[]);
+        assert_eq!(p.start, vec!["a"], "up to its limit, in order");
+        assert!(p.ready.is_empty() && !p.start_qa);
+        assert!(!r.events.iter().any(|e| e.text.starts_with("Can start")));
+
+        for t in r.tickets.iter_mut().filter(|t| t.role != TicketRole::Verify) {
+            t.phase = TicketPhase::Done;
+        }
+        assert!(plan(&mut r, &[]).start_qa);
+        r.qa.phase = QaPhase::Passed;
+        let p = plan(&mut r, &[]);
+        assert!(p.close && p.finished.is_none());
+        r.close.phase = ClosePhase::Started;
+        assert_eq!(plan(&mut r, &[]).finished, Some(RunStatus::Done));
+    }
+
+    #[test]
     fn nothing_starts_until_the_builder_asks_and_it_is_held_to_what_waits() {
         let mut r = run();
         let p = plan(&mut r, &[]);
@@ -1131,6 +1161,7 @@ mod tests {
     #[test]
     fn a_blocker_outside_the_run_counts_by_its_state() {
         let mut r = ProjectRun::new("r", ProjectRunSpec::new("linear", "p"), 0);
+        r.led = true;
         let tasks = vec![task("a", "ENG-1", "One", TaskState::Todo)];
         let mut outside = blocks("x", "OPS-9", "a");
         merge_tickets(&mut r, &tasks, std::slice::from_ref(&outside), 0);

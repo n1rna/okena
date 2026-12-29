@@ -872,8 +872,14 @@ pub fn execute_action(
         ActionRequest::AgentSetStartedBy {
             project_id,
             started_by,
-        } => project::set_started_by(ws, project_id, started_by, cx),
+        } => {
+            let leads = settings.automations.factory.enabled;
+            project::set_started_by(ws, project_id, started_by, leads, cx)
+        }
         ActionRequest::AgentSetOrchestrator { project_id, on } => {
+            if !settings.automations.factory.enabled {
+                return ActionResult::Err("the software factory is turned off".into());
+            }
             project::set_orchestrator(ws, project_id, on, cx)
         }
         ActionRequest::ReorderWorktree {
@@ -1532,6 +1538,7 @@ pub fn execute_action(
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }
         | ActionRequest::FleetMapGet
+        | ActionRequest::ProjectRunStart { .. }
         | ActionRequest::Factory { .. }
         | ActionRequest::FactoryTool { .. }
         | ActionRequest::FleetCuratorTool { .. }

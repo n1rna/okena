@@ -1185,7 +1185,7 @@ impl AgentStudio {
                 if okena_workspace::harness_state::active_harness(window, cx)
                     == Some(back.section) =>
             {
-                format!("← {}", back.section.label())
+                format!("← {}", okena_views_sidebar::harness_label(back.section, cx))
             }
             _ => "Close".to_string(),
         }

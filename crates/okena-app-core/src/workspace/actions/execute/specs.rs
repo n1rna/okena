@@ -673,6 +673,7 @@ fn date_string(date: time::Date) -> String {
 /// how its agents are briefed without a release. What stays here is the part a
 /// template cannot decide: whether this root is a store worth naming, and
 /// which referenced stores exist to cite.
+#[allow(clippy::too_many_arguments)]
 fn brief(
     idea: &str,
     change: &str,
@@ -681,6 +682,7 @@ fn brief(
     context_items: &[okena_core::context::ContextItem],
     loaded: bool,
     prompts: &PromptRoots,
+    factory: bool,
 ) -> String {
     let mut vars = Vars::new();
     vars.insert("idea", idea.to_string());
@@ -692,6 +694,13 @@ fn brief(
     vars.insert(
         "context",
         briefs::context_block(context_items, loaded, prompts),
+    );
+    vars.insert(
+        "owner_note",
+        match factory {
+            true => briefs::block(&briefs::fragment("spec-owner-stay", prompts, &Vars::new())),
+            false => String::new(),
+        },
     );
     briefs::build(Flow::SpecDraft, prompts, &vars).rendered.text
 }
@@ -924,6 +933,7 @@ pub(super) fn draft_change(
                     &context_items,
                     install.loaded(),
                     &prompts,
+                    settings.automations.factory.enabled,
                 ),
                 &install,
                 &briefs::launch_model(Flow::SpecDraft, &prompts, model),
@@ -1597,6 +1607,7 @@ mod tests {
             &[],
             false,
             &Vec::new(),
+            true,
         );
         assert!(b.contains("openspec/changes/add-login"));
         for f in okena_core::specs::CHANGE_ARTIFACTS {
@@ -1618,6 +1629,7 @@ mod tests {
             &[],
             false,
             &Vec::new(),
+            true,
         );
         assert!(b.contains("--change add-login --store team-plans"));
         assert!(b.contains("`design-system` at `/stores/design-system`"));
@@ -1636,6 +1648,7 @@ mod tests {
             &[],
             false,
             &Vec::new(),
+            true,
         );
         assert_eq!(
             b,

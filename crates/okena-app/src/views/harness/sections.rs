@@ -209,7 +209,7 @@ impl HarnessPane {
                     .flex_shrink_0()
                     .text_size(ui_text(13.0, cx))
                     .text_color(rgb(t.text_primary))
-                    .child(self.section.label()),
+                    .child(okena_views_sidebar::harness_label(self.section, cx)),
             )
             .child(div().flex_1().min_w_0())
             .children(actions)

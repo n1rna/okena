@@ -41,7 +41,7 @@ mod project_cards_test;
 #[cfg(test)]
 mod window_test;
 
-pub use active_agents_view::{GlobalFactory, GlobalFleetMap, placed_map};
+pub use active_agents_view::{GlobalFactory, factory_has, factory_here, factory_on, harness_label, GlobalFleetMap, placed_map};
 pub use harness_nav::{harness_nav_entries, nav_shortcut_actions};
 
 use gpui::*;

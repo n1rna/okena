@@ -2305,18 +2305,20 @@ impl Workspace {
 
     /// Record which session started `project_id` (`None`: none did).
     /// The caller checks the link makes sense; see `ProjectData::started_by`.
+    /// With `leads` the starter becomes an orchestrator, as an agent with
+    /// agents under it is while the software factory is on.
     pub fn set_project_started_by(
         &mut self,
         project_id: &str,
         started_by: Option<String>,
+        leads: bool,
         cx: &mut impl WorkspaceCx,
     ) {
         if let Some(project) = self.project_mut(project_id)
             && project.started_by != started_by
         {
             project.started_by = started_by.clone();
-            // An agent with agents under it runs them.
-            if let Some(parent) = started_by.and_then(|id| self.project_mut(&id)) {
+            if let Some(parent) = started_by.filter(|_| leads).and_then(|id| self.project_mut(&id)) {
                 let _ = parent
                     .agent
                     .get_or_insert_with(Default::default)

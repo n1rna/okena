@@ -994,7 +994,8 @@ fn start_work_with(
     let several = work.len() > 1;
 
     // ── An agent a person made a plain one starts none ───────────────────────
-    if let Some(starter) = started_by.as_deref().and_then(|id| ws.project(id))
+    if settings.automations.factory.enabled
+        && let Some(starter) = started_by.as_deref().and_then(|id| ws.project(id))
         && starter
             .agent
             .as_ref()
@@ -1336,6 +1337,7 @@ fn start_work_with(
                 // An agent that starts others runs them.
                 if let Some(starter) = started_by
                     .as_ref()
+                    .filter(|_| settings.automations.factory.enabled)
                     .and_then(|id| ws.data.projects.iter_mut().find(|p| &p.id == id))
                 {
                     let _ = starter
@@ -3918,7 +3920,7 @@ pub(super) fn start_custom_session(
         // What the person asked for names the spec or the project it is on:
         // it is listed with the others there from the first snapshot, and
         // its agent learns of them as it starts.
-        if purpose.is_none() && brief.is_none() {
+        if settings.automations.factory.enabled && purpose.is_none() && brief.is_none() {
             let link = okena_core::spec_work::SpecLink {
                 change: okena_core::spec_work::only_change_in(&goal),
                 linear_project: okena_core::spec_work::only_linear_project_in(&goal),

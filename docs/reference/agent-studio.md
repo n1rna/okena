@@ -1,5 +1,9 @@
 # Agent studio
 
+> The spec's page, the builder and revisions need the
+> [software factory](automations.md#software-factory), which is off by default.
+> Without it a project's studio opens on its board or canvas.
+
 A canvas centred on one agent session, with every entity related to it as a
 card: the agents around it, its project and worktrees, its task, its OpenSpec
 change and wireframes, its pull requests with CI and the PR loop, its

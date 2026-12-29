@@ -2983,6 +2983,10 @@ mod tests {
             |_, _| None,
             |_, _, _| {},
         ));
+        // The software factory is on.
+        cx.set_global(okena_views_sidebar::GlobalFactory(
+            [(LOCAL.to_string(), Default::default())].into(),
+        ));
     }
 
     fn config(port: u16) -> okena_transport::RemoteConnectionConfig {
@@ -3058,6 +3062,15 @@ mod tests {
             ));
         });
         page.change(|_| {});
+    }
+
+    #[gpui::test]
+    fn without_the_factory_a_project_opens_on_its_canvas(cx: &mut TestAppContext) {
+        let mut p = open(Some(run()), 1440.0, cx);
+        assert!(p.shows("spec-page"));
+        p.cx.update(|_, cx| cx.set_global(okena_views_sidebar::GlobalFactory::default()));
+        p.change(|_| {});
+        assert!(!p.shows("spec-page") && !p.shows("studio-spec"));
     }
 
     #[gpui::test]

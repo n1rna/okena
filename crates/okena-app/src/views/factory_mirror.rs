@@ -42,17 +42,21 @@ pub(crate) fn change(machine: &str, cx: &mut App, change: impl FnOnce(&mut Facto
     cx.refresh_windows();
 }
 
-/// Show what a read of `machine` brought. `before` is [`changes`] from when
-/// it began: a read older than the last change here is dropped.
-pub(crate) fn show_read(machine: &str, state: FactoryState, before: u64, cx: &mut App) {
+/// Show what a read of `machine` brought: nothing, when the factory is off
+/// there. `before` is [`changes`] from when it began: a read older than the
+/// last change here is dropped.
+pub(crate) fn show_read(machine: &str, state: Option<FactoryState>, before: u64, cx: &mut App) {
     if changes(machine, cx) != before {
         return;
     }
     let mut all = states(cx);
-    if all.get(machine).is_some_and(|had| **had == state) {
+    if all.get(machine).map(|had| &**had) == state.as_ref() {
         return;
     }
-    all.insert(machine.to_string(), Arc::new(state));
+    match state {
+        Some(state) => all.insert(machine.to_string(), Arc::new(state)),
+        None => all.remove(machine),
+    };
     cx.set_global(GlobalFactory(all));
     cx.refresh_windows();
 }
@@ -148,16 +152,21 @@ mod tests {
             let before = changes("a", cx);
             let elsewhere = changes("b", cx);
             change("a", cx, |s| *s = state("edited"));
-            show_read("a", state("old"), before, cx);
+            show_read("a", Some(state("old")), before, cx);
             assert_eq!(shown("a", cx).as_deref(), Some("edited"));
 
             // Another machine's read is as good as it was.
-            show_read("b", state("b"), elsewhere, cx);
+            show_read("b", Some(state("b")), elsewhere, cx);
             assert_eq!(shown("b", cx).as_deref(), Some("b"));
 
             // The next read of the edited machine counts again.
-            show_read("a", state("new"), changes("a", cx), cx);
+            show_read("a", Some(state("new")), changes("a", cx), cx);
             assert_eq!(shown("a", cx).as_deref(), Some("new"));
+
+            // Turned off there: nothing of it stays.
+            show_read("a", None, changes("a", cx), cx);
+            assert_eq!(shown("a", cx), None);
+            show_read("a", Some(state("on")), changes("a", cx), cx);
 
             keep_only(&["b".to_string()].into(), cx);
             assert_eq!(shown("a", cx), None);
@@ -186,7 +195,7 @@ mod tests {
                         }
                     }
                 },
-                |id, before, state, cx| show_read(id, state, before, cx),
+                |id, before, state, cx| show_read(id, Some(state), before, cx),
                 &cx.to_async(),
             );
             cx.run_until_parked();

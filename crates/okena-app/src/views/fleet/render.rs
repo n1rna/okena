@@ -83,6 +83,7 @@ impl Render for FleetView {
             // Read now rather than at the next tick: the view was just shown.
             cx.defer_in(window, |this, _, cx| this.refresh(cx));
         }
+        self.follow_factory(cx);
         if std::mem::take(&mut self.focus_pending) {
             window.focus(&self.focus_handle, cx);
         }
@@ -815,7 +816,10 @@ impl FleetView {
                                 graph
                                     .headline
                                     .clone()
-                                    .unwrap_or_else(|| "All agents".to_string()),
+                                    .unwrap_or_else(|| {
+                                        let name = if self.factory { "All agents" } else { "Fleet" };
+                                        name.to_string()
+                                    }),
                             ),
                     ),
             )
@@ -881,14 +885,16 @@ impl FleetView {
             .gap(px(8.0))
             .child(
                 floating_bar(t)
-                    .child(
-                        toolbar_button("fleet-factory", "Factory", t, cx)
-                            .debug_selector(|| "fleet-factory".into())
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.show(this.home.clone(), cx);
-                            })),
-                    )
-                    .child(bar_divider(t))
+                    .when(self.factory, |bar| {
+                        bar.child(
+                            toolbar_button("fleet-factory", "Factory", t, cx)
+                                .debug_selector(|| "fleet-factory".into())
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.show(this.home.clone(), cx);
+                                })),
+                        )
+                        .child(bar_divider(t))
+                    })
                     .child(
                         h_flex()
                             .w(px(230.0))

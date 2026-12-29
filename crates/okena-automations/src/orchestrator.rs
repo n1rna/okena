@@ -347,7 +347,7 @@ pub fn permit(caller: Caller, tool: Tool) -> Result<(), String> {
         Caller::Session | Caller::Lead => Err(format!(
             "okena_{} is only for an orchestrator; other sessions may only list and read \
              sessions, and message, answer, settle, loop, stop and close the sessions they \
-             started. okena_become_orchestrator makes this one an orchestrator. Nothing was done.",
+             started. Nothing was done.",
             tool.name()
         )),
     }

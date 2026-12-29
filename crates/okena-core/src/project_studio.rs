@@ -272,7 +272,8 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
             hub.progress = Some(r.progress());
             // The run's lead: the orchestrator its workers are nested under.
             if let Some(lead) = r.lead.as_ref().and_then(|l| input.sessions.get(l)) {
-                let mut row = NodeRow::new(format!("Builder: {}", lead.name));
+                let part = if r.led { "Builder" } else { "Lead" };
+                let mut row = NodeRow::new(format!("{part}: {}", lead.name));
                 if lead.closed {
                     row = row.detail("closed").tone(Tone::Muted);
                 } else if let Some(a) = lead.activity {
@@ -282,7 +283,7 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
                     .push(row.action(StudioAction::FocusSession(lead.project_id.clone())));
                 if !lead.closed {
                     hub.buttons.push((
-                        "Builder".into(),
+                        part.into(),
                         StudioAction::FocusSession(lead.project_id.clone()),
                     ));
                 }
@@ -1241,7 +1242,9 @@ mod tests {
     #[test]
     fn the_hub_shows_the_builder_and_opens_it() {
         let mut i = input();
-        i.run.as_mut().unwrap().lead = Some("lead".into());
+        let run = i.run.as_mut().unwrap();
+        run.lead = Some("lead".into());
+        run.led = true;
         i.sessions.insert(
             "lead".to_string(),
             SessionFacts {
@@ -1257,6 +1260,12 @@ mod tests {
         let row = hub.rows.iter().find(|r| r.text == "Builder: Add search");
         assert_eq!(row.and_then(|r| r.action.clone()), Some(open.clone()));
         assert!(hub.buttons.contains(&("Builder".into(), open)));
+
+        // A project run has a lead beside it.
+        i.run.as_mut().unwrap().led = false;
+        let g = assemble(&i);
+        let mut rows = g.node(AGENT).unwrap().rows.iter();
+        assert!(rows.any(|r| r.text == "Lead: Add search"));
     }
 
     #[test]

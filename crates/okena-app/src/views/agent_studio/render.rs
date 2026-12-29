@@ -80,7 +80,11 @@ impl Render for AgentStudio {
         {
             return self.with_drawer(page, &t, cx);
         }
-        if self.page != StudioPage::Map
+        // The spec as a page is the factory's; without it a project's studio
+        // is its canvas.
+        let factory = okena_views_sidebar::factory_on(self.ctx.client.connection_id(), cx);
+        if factory
+            && self.page != StudioPage::Map
             && let Some(input) = self.project_input(cx)
         {
             let page = self.render_page(&input, &t, window, cx);
@@ -1165,11 +1169,12 @@ impl AgentStudio {
                 cx.notify();
             })
         };
+        let factory = okena_views_sidebar::factory_on(self.ctx.client.connection_id(), cx);
         let right = floating_bar(t)
             .when_some(modes, |bar, (board_button, map_button)| {
                 bar.child(board_button).child(map_button).child(bar_divider(t))
             })
-            .when(self.project.is_some(), |bar| {
+            .when(self.project.is_some() && factory, |bar| {
                 bar.child(
                     toolbar_button("studio-spec", "Spec", t, cx)
                         .debug_selector(|| "studio-spec".into())

@@ -62,7 +62,7 @@ impl HarnessSection {
     pub const fn label(self) -> &'static str {
         match self {
             HarnessSection::Home => "Home",
-            HarnessSection::Fleet => "Factory",
+            HarnessSection::Fleet => "Fleet",
             HarnessSection::Tasks => "Tasks",
             HarnessSection::Library => "Library",
         }
@@ -85,9 +85,7 @@ impl HarnessSection {
             HarnessSection::Home => {
                 "What is going on: agents at work, background jobs, schedules and your pull requests."
             }
-            HarnessSection::Fleet => {
-                "Every line of work in this space, its specs and their agents."
-            }
+            HarnessSection::Fleet => "Every piece of work in this space, with its agents.",
             HarnessSection::Tasks => {
                 "Epics, features and stories from your task manager — launch an agent on one."
             }
@@ -142,7 +140,7 @@ mod tests {
         );
         // Neither is a section any more: the nav lists Library where they were.
         let labels: Vec<_> = HarnessSection::all().iter().map(|s| s.label()).collect();
-        assert_eq!(labels, ["Home", "Factory", "Tasks", "Library"]);
+        assert_eq!(labels, ["Home", "Fleet", "Tasks", "Library"]);
     }
 
     #[test]

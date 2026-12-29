@@ -19,7 +19,7 @@ This is QA round {round}. The work you are testing:
    - When there is no such file, or no change, plan the whole project's acceptance yourself: what the proposal and each ticket promised.
 
    Prove each step with `okena_test_step_start` and `okena_test_step_result`, with evidence.
-4. For every failure, file one fix ticket before you finish, with `okena_create_task`: a short title, what you did, what you expected and what happened, with `parent` set to {key}. the builder puts an agent on it; then you are asked to test again.
+4. For every failure, file one fix ticket before you finish, with `okena_create_task`: a short title, what you did, what you expected and what happened, with `parent` set to {key}. An agent is put on it; then you are asked to test again.
 5. Close the run with `okena_test_run_finish`: `passed` only when every step passed except those left to a person; `inconclusive` when you could not run one of yours. Name the steps left to a person in the summary, with how to do each. When it passed and no step is left to a person, also move {key} to Done with `okena_set_task_state`; with one left, leave {key} open and list those steps in a comment on it (`okena_comment_task`).
 
-Do not archive the change either: that comes after you pass. Do not fix the code yourself: the builder's agents do that on their own branches.
+Do not archive the change either: that comes after you pass. Do not fix the code yourself: other agents do that on their own branches.
