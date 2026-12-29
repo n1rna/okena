@@ -3138,7 +3138,8 @@ mod tests {
                     projects: vec![helper, on("shape", None)],
                     ..WorkspaceData::empty()
                 };
-                ws.replace_data(&mut FocusManager::new(), data, cx);
+                *ws = Workspace::new(data);
+                cx.notify();
             });
             s.project = Some(StudioCentre::of_change("add-lab", "Add lab"));
             s.reset(cx);
