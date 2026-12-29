@@ -30,8 +30,8 @@ use crate::studio_worktrees::WorktreeFacts;
 use crate::test_env::{EnvState, Target, TestEnvRecord};
 use std::collections::{BTreeMap, HashMap};
 
-/// What a project's studio is centred on: a group of a task provider (a
-/// Linear project), named for the toolbar.
+/// What a spec's page is about, named for the toolbar: a group of a task
+/// provider (a Linear project), or a change no project was made for yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StudioCentre {
     /// The task connection the group is read from.
@@ -39,6 +39,24 @@ pub struct StudioCentre {
     pub group_id: String,
     pub title: String,
     pub url: Option<String>,
+    /// The change, when there is no project: `group_id` is empty then.
+    pub change: Option<String>,
+}
+
+impl StudioCentre {
+    /// The spec `change` before it has a project.
+    pub fn of_change(change: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            change: Some(change.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Whether a task project stands behind it, with tickets and maybe a run.
+    pub fn has_project(&self) -> bool {
+        !self.group_id.is_empty()
+    }
 }
 
 /// What the client knows of an agent session the run started.
@@ -187,7 +205,7 @@ fn loop_words(phase: LoopPhase) -> &'static str {
 }
 
 /// A key's number, for ordering: `ENG-12` after `ENG-9`.
-fn key_number(key: &str) -> u64 {
+pub(crate) fn key_number(key: &str) -> u64 {
     key.rsplit('-')
         .next()
         .and_then(|n| n.parse().ok())
@@ -254,7 +272,8 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
             hub.progress = Some(r.progress());
             // The run's lead: the orchestrator its workers are nested under.
             if let Some(lead) = r.lead.as_ref().and_then(|l| input.sessions.get(l)) {
-                let mut row = NodeRow::new(format!("Lead: {}", lead.name));
+                let part = if r.led { "Builder" } else { "Lead" };
+                let mut row = NodeRow::new(format!("{part}: {}", lead.name));
                 if lead.closed {
                     row = row.detail("closed").tone(Tone::Muted);
                 } else if let Some(a) = lead.activity {
@@ -264,7 +283,7 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
                     .push(row.action(StudioAction::FocusSession(lead.project_id.clone())));
                 if !lead.closed {
                     hub.buttons.push((
-                        "Lead".into(),
+                        part.into(),
                         StudioAction::FocusSession(lead.project_id.clone()),
                     ));
                 }
@@ -792,7 +811,7 @@ fn assemble_slotted(input: &ProjectStudioInput) -> (StudioGraph, HashMap<String,
     if let Some(r) = run {
         let qa = match r.qa.phase {
             QaPhase::Abandoned => Some("QA stopped without a verdict"),
-            QaPhase::GaveUp => Some("QA failed every round; the run gave up"),
+            QaPhase::GaveUp => Some("QA failed every round and gave up"),
             _ => None,
         };
         if let (Some(title), Some(v)) = (qa, r.verify()) {
@@ -1221,14 +1240,16 @@ mod tests {
     }
 
     #[test]
-    fn the_hub_shows_the_runs_lead_and_opens_it() {
+    fn the_hub_shows_the_builder_and_opens_it() {
         let mut i = input();
-        i.run.as_mut().unwrap().lead = Some("lead".into());
+        let run = i.run.as_mut().unwrap();
+        run.lead = Some("lead".into());
+        run.led = true;
         i.sessions.insert(
             "lead".to_string(),
             SessionFacts {
                 project_id: "remote:local:lead".into(),
-                name: "Run: Add search".into(),
+                name: "Add search".into(),
                 activity: Some(AgentActivity::Waiting),
                 ..Default::default()
             },
@@ -1236,9 +1257,15 @@ mod tests {
         let g = assemble(&i);
         let hub = g.node(AGENT).unwrap();
         let open = StudioAction::FocusSession("remote:local:lead".into());
-        let row = hub.rows.iter().find(|r| r.text == "Lead: Run: Add search");
+        let row = hub.rows.iter().find(|r| r.text == "Builder: Add search");
         assert_eq!(row.and_then(|r| r.action.clone()), Some(open.clone()));
-        assert!(hub.buttons.contains(&("Lead".into(), open)));
+        assert!(hub.buttons.contains(&("Builder".into(), open)));
+
+        // A project run has a lead beside it.
+        i.run.as_mut().unwrap().led = false;
+        let g = assemble(&i);
+        let mut rows = g.node(AGENT).unwrap().rows.iter();
+        assert!(rows.any(|r| r.text == "Lead: Add search"));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::workspace::focus::FocusManager;
 use crate::workspace::persistence::AppSettings;
 use crate::workspace::state::{HookTerminalStatus, WindowId, Workspace};
 use okena_core::api::WorktreeLayout;
+use okena_core::harness::{OrchestratorRole, RoleGiver};
 use okena_core::theme::FolderColor;
 use okena_terminal::TerminalsRegistry;
 use okena_terminal::backend::{TerminalBackend, TerminalLaunchPlan};
@@ -650,6 +651,7 @@ pub(super) fn set_started_by(
     ws: &mut Workspace,
     project_id: String,
     started_by: Option<String>,
+    leads: bool,
     cx: &mut impl WorkspaceCx,
 ) -> ActionResult {
     let is_session = |ws: &Workspace, id: &str| {
@@ -676,7 +678,32 @@ pub(super) fn set_started_by(
             steps += 1;
         }
     }
-    ws.set_project_started_by(&project_id, started_by, cx);
+    ws.set_project_started_by(&project_id, started_by, leads, cx);
+    ActionResult::Ok(None)
+}
+
+/// A person makes a session an orchestrator, or a plain agent again.
+pub(super) fn set_orchestrator(
+    ws: &mut Workspace,
+    project_id: String,
+    on: bool,
+    cx: &mut impl WorkspaceCx,
+) -> ActionResult {
+    let is_session = ws
+        .project(&project_id)
+        .is_some_and(|p| p.agent_role().is_some() && p.worktree_info.is_none());
+    if !is_session {
+        return ActionResult::Err(format!("`{project_id}` is not an agent session"));
+    }
+    ws.set_project_orchestrator(
+        &project_id,
+        Some(OrchestratorRole {
+            on,
+            by: RoleGiver::Person,
+            builds: None,
+        }),
+        cx,
+    );
     ActionResult::Ok(None)
 }
 

@@ -1,6 +1,6 @@
 ---
 name: spec-close
-description: Brief the agent that closes a project run's OpenSpec change once QA passed - a draft archive PR with the evidence, for a person to accept
+description: Brief the agent that closes a built OpenSpec change once QA passed - a draft archive PR with the evidence, for a person to accept
 for: spec-close
 ---
 Close the OpenSpec change `{change}`. Every build ticket of its Linear project {project} ({url}) is finished and QA is over (Verify ticket {key}). Archive the change, so `openspec/specs/` says what the system does now, in a pull request that I accept.

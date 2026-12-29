@@ -28,6 +28,9 @@ pub struct OrchestratorConfig {
     /// What agents on other connected machines may do to sessions on this
     /// machine. Default: `Observe`.
     pub remote_access: RemoteAccess,
+    /// Any agent may become an orchestrator by itself, by starting agents of
+    /// its own. Off: a person makes them one.
+    pub self_promote: bool,
 }
 
 impl Default for OrchestratorConfig {
@@ -40,6 +43,7 @@ impl Default for OrchestratorConfig {
             agent_command: None,
             project: String::new(),
             remote_access: RemoteAccess::Observe,
+            self_promote: true,
         }
     }
 }
@@ -309,6 +313,9 @@ pub fn permit_remote(access: RemoteAccess, tool: Tool) -> Result<(), String> {
 pub enum Caller {
     /// This machine's orchestrator session, with the configured mode.
     Orchestrator(Mode),
+    /// A session that is an orchestrator of its own agents
+    /// (`okena_core::harness::OrchestratorRole`).
+    Lead,
     /// Any other session, or the orchestrator while it is turned off.
     Session,
 }
@@ -326,19 +333,21 @@ pub fn permit(caller: Caller, tool: Tool) -> Result<(), String> {
             needed.id(),
             mode.id(),
         )),
-        Caller::Session if needed == Mode::Observe => Ok(()),
+        Caller::Session | Caller::Lead if needed == Mode::Observe => Ok(()),
+        // Its reach is the agents under it, whatever the machine's mode.
+        Caller::Lead if matches!(tool, Tool::StartSession | Tool::WakeMe | Tool::Notify) => Ok(()),
         // Any session may start one: it is listed under its starter, which
         // may then steer and close it. `okena_start_work` needs a task.
         Caller::Session if tool == Tool::StartSession => Ok(()),
-        Caller::Session if tool.for_own_sessions() => Err(format!(
+        Caller::Session | Caller::Lead if tool.for_own_sessions() => Err(format!(
             "okena_{} works on the sessions you started (and the ones they started); this \
              one is not among them. Nothing was done.",
             tool.name()
         )),
-        Caller::Session => Err(format!(
-            "okena_{} is only for this machine's orchestrator session; other sessions may only \
-             list, read and start sessions, and message, answer, settle, loop, stop and close the \
-             sessions they started. Nothing was done.",
+        Caller::Session | Caller::Lead => Err(format!(
+            "okena_{} is only for an orchestrator; other sessions may only list and read \
+             sessions, and message, answer, settle, loop, stop and close the sessions they \
+             started. Nothing was done.",
             tool.name()
         )),
     }

@@ -199,6 +199,10 @@ pub enum OverlayRequest {
     NewAgentDialog(Box<NewAgentPrefill>),
     /// The agent launcher: pick where, and start.
     AgentLauncher,
+    /// The agent launcher with this project already picked.
+    AgentLauncherIn {
+        project_id: String,
+    },
     /// The agent studio for a session: a canvas of everything related to it.
     /// With `for_change`, centred on the session that drives the session's
     /// OpenSpec change instead, so every agent on it is around the middle.
@@ -220,6 +224,16 @@ pub enum OverlayRequest {
     DeleteAgentSession {
         project_id: String,
         ask: bool,
+    },
+    /// The page of one revision of a spec (`<change>/<number>`), read from
+    /// the machine `connection_id` names (`None`: this machine's daemon). It
+    /// opens over the studio of `project`, else of `session`, where its Back
+    /// goes; with neither it stands on its own.
+    SpecRevision {
+        connection_id: Option<String>,
+        revision: String,
+        project: Option<okena_core::project_studio::StudioCentre>,
+        session: Option<String>,
     },
     /// Offer to remove a worktree, through the close-worktree dialog.
     CloseWorktree {
@@ -310,6 +324,12 @@ pub enum WorkbenchRequest {
         provider: String,
         external_id: String,
     },
+    /// Open Harness → Tasks with a project's heading selected, where a spec
+    /// or a run is started on it.
+    OpenTaskProject {
+        provider: String,
+        group: okena_core::tasks::TaskGroup,
+    },
     /// Open the form that adds a space: a name, a task backend connection
     /// (reused or new) and the filters to scope it to.
     AddSpace,
@@ -339,11 +359,22 @@ pub enum WorkbenchRequest {
 pub enum ResidentForm {
     Add,
     /// Edit the resident with this id; the orchestrator's sets how it is shown.
-    Edit { resident: String },
+    Edit {
+        resident: String,
+    },
     /// Confirm removing it. Never the orchestrator, which settings turn off.
-    Remove { resident: String, name: String },
+    Remove {
+        resident: String,
+        name: String,
+    },
     /// Make the running session `project_id`, called `name`, a resident.
-    Adopt { project_id: String, name: String },
+    Adopt {
+        project_id: String,
+        name: String,
+    },
     /// Confirm turning it back into an ordinary agent, which runs on.
-    Release { resident: String, name: String },
+    Release {
+        resident: String,
+        name: String,
+    },
 }

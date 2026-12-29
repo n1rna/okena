@@ -1,10 +1,12 @@
-//! Drawing the fleet: lane headers and topic cards on the canvas, a toolbar
-//! that does not move with it, and the answer box over the canvas.
+//! Drawing **All agents**: lane headers and topic cards on the canvas, and a
+//! toolbar that does not move with it. The factory's pages are in `factory`
+//! and `threads`; the terminal drawer beside either is
+//! here.
 
-use super::{DOTS_BELOW_ZOOM, FleetView, fitted};
+use super::{DOTS_BELOW_ZOOM, FleetView, Page, fitted};
 use crate::theme::{theme, with_alpha};
-use crate::ui::tokens::{ui_text_md, ui_text_ms, ui_text_sm};
-use crate::views::canvas_kit::{Rect, View, muted, toolbar_button};
+use crate::ui::tokens::{ui_text_md, ui_text_ms};
+use crate::views::canvas_kit::{Rect, View, toolbar_button};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{h_flex, v_flex};
@@ -15,6 +17,9 @@ use okena_core::fleet::{
 use okena_core::fleet_map::{TopicLink, TopicState};
 use okena_core::theme::ThemeColors;
 use std::time::Instant;
+
+/// The least the drawer leaves of a page beside it.
+const LIST_MIN: f32 = 340.0;
 
 /// A heat's colour: the sidebar's for the same states, so an agent reads
 /// the same everywhere — amber wants you, green works, blue waits.
@@ -78,6 +83,7 @@ impl Render for FleetView {
             // Read now rather than at the next tick: the view was just shown.
             cx.defer_in(window, |this, _, cx| this.refresh(cx));
         }
+        self.follow_factory(cx);
         if std::mem::take(&mut self.focus_pending) {
             window.focus(&self.focus_handle, cx);
         }
@@ -86,11 +92,65 @@ impl Render for FleetView {
             let canvas = f32::from(self.bounds.borrow().size.width);
             if canvas > 0.0 {
                 self.drawer_width = crate::views::terminal_drawer::TerminalDrawer::clamp_width(
-                    self.drawer_width,
+                    match self.page {
+                        Page::Canvas => self.drawer_width,
+                        // A list next to it stays wide enough to read.
+                        _ => self.drawer_width.min(canvas + self.drawer_width - LIST_MIN),
+                    },
                     canvas + self.drawer_width,
                 );
             }
         }
+        let layer = match self.page {
+            Page::Canvas => self.render_canvas(window, cx),
+            _ => self.render_page(cx),
+        };
+        h_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            // Keys reach here from the filter and a line's form too: the page's own keys only while it has the keyboard.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.focus_handle.is_focused(window) {
+                    match this.page {
+                        Page::Canvas => this.key_down(event, window, cx),
+                        _ => this.page_key_down(event, window, cx),
+                    }
+                }
+            }))
+            .when(self.drawer.is_some(), |root| {
+                // The main area's right edge: canvas, 5 px edge, drawer.
+                let canvas = *self.bounds.borrow();
+                let right = f32::from(canvas.origin.x)
+                    + f32::from(canvas.size.width)
+                    + 5.0
+                    + self.drawer_width;
+                root.on_mouse_move(
+                    cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                        if this.drawer_resizing {
+                            this.drawer_width = right - f32::from(event.position.x);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                        if this.drawer_resizing {
+                            this.drawer_resizing = false;
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
+            .child(layer)
+            .children(self.render_drawer(&t, cx))
+    }
+}
+
+impl FleetView {
+    /// The canvas of topics, with its toolbar.
+    fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
         let (graph, _, at) = self.model(cx);
         if self.view.is_none() {
             self.view = fitted(&graph, &at, self.size());
@@ -212,49 +272,11 @@ impl Render for FleetView {
                     .child("No agents in this space. Agents you start show up here, under what they work on."),
             );
         }
-        let layer = layer
+        layer
             .child(self.render_toolbar(&graph, view, &t, cx))
-            .children(self.render_answer(&graph, &t, cx));
-
-        h_flex()
-            .size_full()
-            .track_focus(&self.focus_handle)
-            // Keys reach here from the filter and the answer box too: the
-            // canvas's own keys only while the canvas itself has the keyboard.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.focus_handle.is_focused(window) {
-                    this.key_down(event, window, cx);
-                }
-            }))
-            .when(self.drawer.is_some(), |root| {
-                // The main area's right edge: canvas, 5 px edge, drawer.
-                let canvas = *self.bounds.borrow();
-                let right = f32::from(canvas.origin.x)
-                    + f32::from(canvas.size.width)
-                    + 5.0
-                    + self.drawer_width;
-                root.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
-                    if this.drawer_resizing {
-                        this.drawer_width = right - f32::from(event.position.x);
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                        if this.drawer_resizing {
-                            this.drawer_resizing = false;
-                            cx.notify();
-                        }
-                    }),
-                )
-            })
-            .child(layer)
-            .children(self.render_drawer(&t, cx))
+            .into_any_element()
     }
-}
 
-impl FleetView {
     /// The drawer with an agent's live terminal, and its draggable edge.
     fn render_drawer(&self, t: &ThemeColors, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(drawer) = self.drawer.clone() else {
@@ -461,12 +483,16 @@ impl FleetView {
             .child(header);
         if !folded && !dots {
             card = card.child(
-                v_flex().py(px(3.0 * z)).border_t_1().border_color(with_alpha(t.border, 0.7)).children(
-                    topic
-                        .rows
-                        .iter()
-                        .map(|row| self.render_row(topic, row, z, t, cx)),
-                ),
+                v_flex()
+                    .py(px(3.0 * z))
+                    .border_t_1()
+                    .border_color(with_alpha(t.border, 0.7))
+                    .children(
+                        topic
+                            .rows
+                            .iter()
+                            .map(|row| self.render_row(topic, row, z, t, cx)),
+                    ),
             );
         }
 
@@ -544,7 +570,7 @@ impl FleetView {
     }
 
     /// One agent on a topic card. Clicking it opens its terminal; **Studio**
-    /// opens its studio, **Answer** (when it waits on you) a box to answer it.
+    /// opens its studio. **Answer** says that it waits on you there.
     fn render_row(
         &self,
         topic: &Topic,
@@ -668,7 +694,7 @@ impl FleetView {
                             MouseButton::Left,
                             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.toggle_answer(&answer, window, cx);
+                                this.open_terminal(&answer, window, cx);
                             }),
                         ),
                 )
@@ -679,9 +705,7 @@ impl FleetView {
                     cx.stop_propagation();
                     // Its terminal opens beside the map; one with none to
                     // show leaves for its column.
-                    if !this.open_drawer(&session, window, cx) {
-                        this.open_session(&session, cx);
-                    }
+                    this.open_terminal(&session, window, cx);
                 }),
             )
             .into_any_element()
@@ -727,7 +751,12 @@ impl FleetView {
                         .flex_shrink_0()
                         .gap(px(5.0))
                         .items_center()
-                        .child(div().size(px(7.0)).rounded_full().bg(rgb(heat_color(heat, t))))
+                        .child(
+                            div()
+                                .size(px(7.0))
+                                .rounded_full()
+                                .bg(rgb(heat_color(heat, t))),
+                        )
                         .child(
                             div()
                                 .font_family("monospace")
@@ -783,7 +812,15 @@ impl FleetView {
                             .text_size(ui_text_md(cx))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_primary))
-                            .child(graph.headline.clone().unwrap_or_else(|| "Fleet".to_string())),
+                            .child(
+                                graph
+                                    .headline
+                                    .clone()
+                                    .unwrap_or_else(|| {
+                                        let name = if self.factory { "All agents" } else { "Fleet" };
+                                        name.to_string()
+                                    }),
+                            ),
                     ),
             )
             .child(
@@ -809,13 +846,16 @@ impl FleetView {
                     })),
             );
 
-        let lane = |id: &'static str, label: &'static str, lanes: LaneBy, cx: &mut Context<Self>| {
-            let on = self.lanes() == lanes;
-            toolbar_button(id, label, t, cx)
-                .when(on, |b| b.bg(rgb(t.bg_selection)).text_color(rgb(t.text_primary)))
-                .when(!on, |b| b.text_color(rgb(t.text_secondary)))
-                .on_click(cx.listener(move |this, _, _window, cx| this.set_lanes(lanes, cx)))
-        };
+        let lane =
+            |id: &'static str, label: &'static str, lanes: LaneBy, cx: &mut Context<Self>| {
+                let on = self.lanes() == lanes;
+                toolbar_button(id, label, t, cx)
+                    .when(on, |b| {
+                        b.bg(rgb(t.bg_selection)).text_color(rgb(t.text_primary))
+                    })
+                    .when(!on, |b| b.text_color(rgb(t.text_secondary)))
+                    .on_click(cx.listener(move |this, _, _window, cx| this.set_lanes(lanes, cx)))
+            };
         let mut lanes_bar = floating_bar(t);
         if self.map().is_some() {
             lanes_bar = lanes_bar.child(lane("fleet-lanes-area", "Area", LaneBy::Area, cx));
@@ -827,7 +867,11 @@ impl FleetView {
             lanes_bar = lanes_bar.child(bar_divider(t)).child(
                 toolbar_button(
                     "fleet-done",
-                    if self.show_done { "Hide done" } else { "Show done" },
+                    if self.show_done {
+                        "Hide done"
+                    } else {
+                        "Show done"
+                    },
                     t,
                     cx,
                 )
@@ -841,6 +885,16 @@ impl FleetView {
             .gap(px(8.0))
             .child(
                 floating_bar(t)
+                    .when(self.factory, |bar| {
+                        bar.child(
+                            toolbar_button("fleet-factory", "Factory", t, cx)
+                                .debug_selector(|| "fleet-factory".into())
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.show(this.home.clone(), cx);
+                                })),
+                        )
+                        .child(bar_divider(t))
+                    })
                     .child(
                         h_flex()
                             .w(px(230.0))
@@ -924,83 +978,5 @@ impl FleetView {
             .child(right)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .into_any_element()
-    }
-
-    /// The box an answer is typed in, at the bottom of the canvas while
-    /// open: whom it goes to and what they asked.
-    fn render_answer(
-        &self,
-        graph: &FleetGraph,
-        t: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let (session, input) = self.answering.clone()?;
-        let row = graph
-            .topics
-            .iter()
-            .flat_map(|topic| &topic.rows)
-            .find(|r| r.session_id == session);
-        let name = row.map(|r| r.name.clone()).unwrap_or_default();
-        let asked = row.and_then(|r| r.doing.clone());
-        Some(
-            div()
-                .absolute()
-                .bottom(px(24.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    v_flex()
-                        .w(px(560.0))
-                        .gap(px(8.0))
-                        .p(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(rgb(t.bg_secondary))
-                        .border_2()
-                        .border_color(rgb(t.warning))
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .text_size(ui_text_sm(cx))
-                                .text_color(rgb(t.text_muted))
-                                .child(format!("ANSWER {}", name.to_uppercase())),
-                        )
-                        .children(asked.map(|q| {
-                            div()
-                                .text_size(ui_text_ms(cx))
-                                .text_color(rgb(t.text_primary))
-                                .child(q)
-                        }))
-                        .child(
-                            okena_ui::input::input_container(t, Some(true))
-                                .on_key_down(cx.listener(
-                                    |this, event: &KeyDownEvent, window, cx| {
-                                        match event.keystroke.key.as_str() {
-                                            "enter" => {
-                                                cx.stop_propagation();
-                                                this.submit_answer(cx);
-                                            }
-                                            "escape" => {
-                                                cx.stop_propagation();
-                                                this.answering = None;
-                                                window.focus(&this.focus_handle, cx);
-                                                cx.notify();
-                                            }
-                                            _ => {}
-                                        }
-                                    },
-                                ))
-                                .child(
-                                    okena_ui::simple_input::SimpleInput::new(&input)
-                                        .text_size(ui_text_md(cx)),
-                                )
-                                .when(self.sending, |b| b.opacity(0.6)),
-                        )
-                        .child(muted("Enter sends · Esc closes", t, cx)),
-                )
-                .into_any_element(),
-        )
     }
 }

@@ -80,7 +80,7 @@ pub use spec_work::{
     resolve_link as spec_link_of, sessions_on_change, studio_facts as agent_studio_facts,
     task_change,
 };
-pub use specs::spec_sources;
+pub use specs::{spec_origin, spec_sources};
 
 pub use files::{
     PreparedContentSearch, execute_prepared_content_search,
@@ -872,7 +872,16 @@ pub fn execute_action(
         ActionRequest::AgentSetStartedBy {
             project_id,
             started_by,
-        } => project::set_started_by(ws, project_id, started_by, cx),
+        } => {
+            let leads = settings.automations.factory.enabled;
+            project::set_started_by(ws, project_id, started_by, leads, cx)
+        }
+        ActionRequest::AgentSetOrchestrator { project_id, on } => {
+            if !settings.automations.factory.enabled {
+                return ActionResult::Err("the software factory is turned off".into());
+            }
+            project::set_orchestrator(ws, project_id, on, cx)
+        }
         ActionRequest::ReorderWorktree {
             parent_id,
             worktree_id,
@@ -979,7 +988,7 @@ pub fn execute_action(
         }
         // Likewise: the daemon looks for a change off the lock.
         ActionRequest::SpecChangeLocate { change } => {
-            spec_work::locate_change(&ws.data.projects, &change)
+            spec_work::locate_change(&ws.data.projects, settings, &change)
         }
         // Likewise a disk read the daemon answers off the lock.
         ActionRequest::AgentStudio { project_id } => {
@@ -1529,8 +1538,10 @@ pub fn execute_action(
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }
         | ActionRequest::FleetMapGet
-        | ActionRequest::FleetCuratorTool { .. }
         | ActionRequest::ProjectRunStart { .. }
+        | ActionRequest::Factory { .. }
+        | ActionRequest::FactoryTool { .. }
+        | ActionRequest::FleetCuratorTool { .. }
         | ActionRequest::ProjectRunStatus { .. }
         | ActionRequest::ProjectRunControl { .. } => {
             ActionResult::Err("the supervisor is handled by the daemon".to_string())
@@ -3772,6 +3783,44 @@ mod agent_close_tests {
             panic!("expected the resume");
         };
         assert_eq!(args, ["--resume", "abc"]);
+    }
+
+    #[test]
+    fn a_spec_owner_is_on_its_change_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let mut d = Daemon::new(workspace(path, "claude", &["--session-id", "abc"]));
+        let started = d.run(ActionRequest::AgentStartSession {
+            goal: "You are the spec owner.".into(),
+            brief: None,
+            name: "Spec owner: add-login".into(),
+            root: path.into(),
+            project_ids: Vec::new(),
+            agent_command: Some("claude".into()),
+            model: None,
+            task_draft: None,
+            task: None,
+            purpose: Some(okena_core::harness::AgentPurpose::SpecOwner {
+                root: format!("spec:path:{path}"),
+                change: "add-login".into(),
+            }),
+            context: Vec::new(),
+            launch: None,
+        });
+        let ActionResult::Ok(Some(reply)) = started else {
+            panic!("expected a start");
+        };
+        let projects = &d.ws.data.projects;
+        let id = reply["project_id"].as_str().unwrap();
+        let owner = projects.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(
+            owner.agent_role(),
+            Some(okena_workspace::state::AgentRole::Spec)
+        );
+        let on_change = super::sessions_on_change(projects, "add-login");
+        assert_eq!(on_change.len(), 1);
+        assert_eq!(on_change[0].project_id, id);
+        assert_eq!(on_change[0].link.root.as_deref(), Some(path));
     }
 
     #[test]

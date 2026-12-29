@@ -432,9 +432,10 @@ an override of your own stays where you put it and simply stops applying.
 | `loop-queue` | A loop telling its agent the PR was thrown out of the merge queue: why, and what failed on the queue's commit | `pr`, `number`, `url`, `base`, `reason`, `checks`, `log` |
 | `loop-not-done` | A loop answering an agent that reported done before the goal holds | `pr`, `number`, `url`, `goal`, `missing` |
 | `loop-stalled` | A loop nudging an agent idle with its goal unmet | `pr`, `number`, `url`, `goal`, `missing`, `minutes` |
-| `project-verify` | QA at the end of a [project run](automations.md#project-runs): the Verify ticket's agent tests the base branch with a test environment and the `okena_test_*` tools, files a fix ticket under the Verify ticket for each failure, and records a verdict. Sent within `task-start` as its note. `tickets` lists what the run built; `previous` is the last round's failures, else empty | `project`, `url`, `project_id`, `change`, `key`, `title`, `tickets`, `round`, `previous` |
-| `spec-close` | Closing the OpenSpec change of a [project run](automations.md#closing-the-change) whose QA passed: a draft archive PR with each step's evidence, for a person to accept. Rendered into `agent-session`'s goal. `results` is QA's steps or the `spec-close-no-qa` partial; `workflow` is `spec-close-skill` or `spec-close-cli` | `change`, `project`, `url`, `key`, `results`, `workflow` |
-| `project-run-lead` | The lead of a [project run](automations.md#project-runs): an orchestrator scoped to one run, in the repository's main checkout. It watches the workers the run starts (all nested under it), answers and unblocks them with the orchestrator tools its mode allows, and keeps the person told; it starts no workers itself. Sent within `agent-session` as its goal. `tickets` lists every ticket with its phase; `mode_rule` is the orchestrator mode's rule | `project`, `url`, `change`, `machine`, `repo`, `goal`, `max_parallel`, `tickets`, `mode_rule` |
+| `project-verify` | QA at the end of a [build](automations.md#builds): the Verify ticket's agent tests the base branch with a test environment and the `okena_test_*` tools, files a fix ticket under the Verify ticket for each failure, and records a verdict. Sent within `task-start` as its note. `tickets` lists what the run built; `previous` is the last round's failures, else empty | `project`, `url`, `project_id`, `change`, `key`, `title`, `tickets`, `round`, `previous` |
+| `spec-close` | Closing the OpenSpec change of a [build](automations.md#closing-the-change) whose QA passed: a draft archive PR with each step's evidence, for a person to accept. Rendered into `agent-session`'s goal. `results` is QA's steps or the `spec-close-no-qa` partial; `workflow` is `spec-close-skill` or `spec-close-cli` | `change`, `project`, `url`, `key`, `results`, `workflow` |
+| `spec-owner` | The [spec owner](specs.md#the-spec-owner) of an OpenSpec change: it answers for the spec, edits it, proposes revisions, and builds nothing. Rendered into `agent-session`'s goal. `files`, `revisions` and `run` are partials with the change's state; `message` is what the person asked, as a block | `change`, `root_path`, `files`, `revisions`, `run`, `message` |
+| `builder` | The [builder](automations.md#builds) of a spec or project: the orchestrator in the repository's main checkout that decides what is worked on, starts an agent per ticket with `okena_build_start`, unblocks them, runs QA, closes the spec and keeps the person told. Sent within `agent-session` as its goal. `tickets` lists every ticket with its phase; `mode_rule` is the orchestrator mode's rule; `spec_rule` is the `builder-spec-rule` partial when the run carries a change | `project`, `url`, `change`, `machine`, `repo`, `goal`, `max_parallel`, `tickets`, `mode_rule`, `spec_rule` |
 | `machine-setup` | The agent that finishes setting up a machine okena [joined over SSH](remote.md) | `machine`, `destination`, `probe`, `repos` |
 | `orchestrator` | This machine's [orchestrator](automations.md#orchestrator), the one session that sees and steers the others. `mode` is `observe`, `nudge` or `act` and `mode_rule` says what it allows; `projects` here is every project on the machine that is not a worktree, one `- name: path` line each, not a block | `machine`, `mode`, `mode_rule`, `projects`, `summary`, `context` |
 
@@ -473,7 +474,24 @@ the partial it picks.
 | `spec-build-idea` | The repository's `/idea` beside its `/build` |
 | `spec-verification` | Asking the author how a change is to be verified, and the [`verification.md`](specs.md#how-a-change-is-verified) to write; in `spec-build` and `session-to-spec` |
 | `spec-close-skill`, `spec-close-cli` | How `spec-close` archives: the repository's `/build <change> close`, or OpenSpec by hand (`{change}`, `{cli}`) |
+| `spec-owner-duties` | What a spec owner does and does not do; in `spec-owner` and `spec-owner-adopt` |
+| `spec-owner-adopt` | What the session that shaped a change is told as it becomes the owner (the `spec-owner` variables but `message`) |
+| `spec-owner-stay` | That the agent shaping a change stays on as its owner; in `spec-build` and `spec-draft` |
+| `spec-owner-files`, `spec-owner-no-files` | Where the change is (`{source}`, `{list}`), or that it was not found (`{change}`) |
+| `spec-owner-revisions`, `spec-owner-no-revisions` | The change's revisions (`{list}`), or none yet |
+| `spec-owner-run`, `spec-owner-no-run` | The change's build (`{project}`, `{status}`, `{tickets}`), or none here |
+| `spec-owner-message`, `spec-owner-close` | Over what the person asked (`{message}`), and over the close-out sent to an open owner (`{brief}`) |
+| `build-spec-rule`, `builder-spec-rule` | How a builder's agents and the builder treat the change's files and a revision of it |
 | `spec-close-no-qa` | What `spec-close` is told when QA left no recorded steps |
+| `spec-close-again` | Before a close-out repeated after a [revision](automations.md#revisions): update the open archive pull request (`{change}`) |
+| `revision-steer` | To the agent on a ticket an agreed [revision](automations.md#revisions) changes (`{id}`, `{number}`, `{change}`, `{ticket}`, `{summary}`, `{diff}`, `{instruction}`) |
+| `revision-nudge`, `revision-nudge-push` | Reminding it: it has not answered, or it confirmed and pushed nothing (the `revision-steer` variables) |
+| `revision-withdrawn`, `revision-rejected` | A revision taken back, to the workers it reached and the builder; one the person rejected, to its owner (`{number}`, `{change}`, `{summary}`) |
+| `revision-brief` | The agreed revisions in the brief of an agent started later (`{list}`) |
+| `revision-ticket`, `revision-ticket-withdrawn` | The section a revision adds to a ticket nobody started, and the one that voids it (the `revision-steer` variables) |
+| `revision-follow-up` | The text of the ticket filed for finished work (the `revision-steer` variables) |
+| `revision-builder`, `revision-builder-part` | To the builder: a revision agreed (`{number}`, `{summary}`, `{parts}`), and a worker that objects or is stuck (`{number}`, `{ticket}`, `{why}`) |
+| `revision-verify-again` | To the QA agent when a revision made its last round void (`{fixes}`, `{round}`, `{key}`) |
 | `wireframe-approved`, `wireframe-approved-maker` | A [wireframe](wireframes.md) approved: to the waiting session (`{title}`, `{revision}`, `{feedback}`, `{pull}`, `{where}`) and to the agent that drew it |
 | `wireframe-changes-requested` | What the reviewer asked to change (`{title}`, `{revision}`, `{feedback}`, `{id}`, `{next}`) |
 | `wireframe-open` | Render a `.jsx` screen in OpenPencil (`{screen}`, `{title}`, `{source}`) |
@@ -495,14 +513,17 @@ the partial it picks.
 | `context-more` | The launch context past the brief's 4 KB budget, by title (`{list}`), with the lookup tools |
 | `loop-remind-reviewer` | The comment a [merge loop](automations.md#loops) leaves on a PR whose reviewer has not reviewed it after `remind_minutes`: `{reviewer}`, `{pr}`, `{url}` |
 | `loop-review-requested` | What a looped agent is told when a person gets its PR reviewed from the `review required` chip ([loops](automations.md#loops)): `{reviewer}`, `{pr}`, `{url}` |
-| `project-run-note` | What every worker a [project run](automations.md#project-runs) starts is told beside its ticket's brief: `{project}`, `{change}` (the `project-run-change` clause or empty), `{goal}`, `{notes}` |
-| `project-run-change` | The project's OpenSpec change, as a clause after its name: `{change}` |
-| `project-run-notes` | Heading over the notes a person added to the run (`{list}`) |
+| `build-note` | What every agent of a [build](automations.md#builds) is told beside its ticket's brief: `{project}`, `{change}` (the `build-change` clause or empty), `{goal}`, `{notes}` |
+| `build-change` | The project's OpenSpec change, as a clause after its name: `{change}` |
+| `build-notes` | Heading over the notes a person added to the run (`{list}`) |
 | `project-verify-previous` | The steps the last QA round failed at, for the next round (`{list}`) |
 | `project-verify-again` | What the QA agent is told when its round's fixes are done: `{fixes}`, `{round}`, `{key}` |
-| `project-run-lead-update` | What a project run's lead is told after a minute in which something happened (`{events}`, one line each) |
-| `project-run-lead-empty` | The tickets part of a project run lead's brief when the project has none yet: break it down into tickets in the project (`{project}`, `{description}`) |
-| `project-run-lead-end` | What a project run's lead is told when the run is stopped, done or failed: write the person a summary (`{status}`) |
+| `builder-update` | What a builder is told after a minute in which something happened (`{events}`, one line each) |
+| `builder-empty` | The tickets part of a builder's brief when the project has none yet: break it down into tickets in the project (`{project}`, `{description}`) |
+| `builder-no-project` | The tickets part of a builder's brief while the work has no Linear project okena can read |
+| `builder-others` | The part of a builder's brief on the agents that were on the work before it (`{list}`) |
+| `team-note` | A note one agent sends another on the same work ([fleet](fleet.md#agents-on-the-same-work)): `{name}`, `{id}`, `{work}`, `{text}` |
+| `builder-end` | What a builder is told when its build is stopped, done or failed: write the person a summary (`{status}`) |
 | `orchestrator-wake` | What a session gets when the wake it set with `okena_wake_me` comes due ([orchestrator](automations.md#orchestrator)): `{reason}`, `{minutes}` since it was set |
 
 Some variables are still assembled by okena, because they are lists or

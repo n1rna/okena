@@ -14,6 +14,7 @@ pub mod agent_order;
 pub mod agent_tree;
 mod hooks_config;
 pub mod session_cleanup;
+pub mod spec_index;
 mod toast;
 mod transient;
 mod window_id;
@@ -30,10 +31,10 @@ pub use toast::{Toast, ToastAction, ToastActionStyle, ToastLevel};
 pub use transient::{DropZone, FocusedTerminalState, MergedBranch, PendingWorktreeClose};
 pub use window_id::WindowId;
 pub use window_state::{
-    AgentListView, AgentProjectSort, AgentSortMode, CanvasPoint, CanvasViewport, ProjectLayoutMode, ProjectSortMode, ProjectsView,
-    SidebarTreeState, WindowBounds, WindowState,
+    AgentListView, AgentProjectSort, AgentSortMode, CanvasPoint, CanvasViewport, ProjectLayoutMode,
+    ProjectSortMode, ProjectsView, SidebarTreeState, WindowBounds, WindowState,
 };
 pub use workspace_data::{
-    AgentRole, FolderData, HookTerminalEntry, HookTerminalStatus, NameSource, ProjectData, WorkspaceData,
-    WorktreeMetadata, is_bash_prompt_title, now_unix_seconds,
+    AgentRole, FolderData, HookTerminalEntry, HookTerminalStatus, NameSource, ProjectData,
+    WorkspaceData, WorktreeMetadata, is_bash_prompt_title, now_unix_seconds,
 };

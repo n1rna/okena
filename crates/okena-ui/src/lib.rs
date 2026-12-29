@@ -21,6 +21,7 @@ pub mod dialog_actions;
 pub mod dropdown;
 pub mod empty_state;
 pub mod expand;
+pub mod factory;
 pub mod file_icon;
 mod focusable;
 pub mod header_action_bar;

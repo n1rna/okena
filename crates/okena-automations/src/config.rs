@@ -25,6 +25,8 @@ pub struct AutomationsConfig {
     pub orchestrator: crate::orchestrator::OrchestratorConfig,
     /// The agent that sorts every session into the fleet map.
     pub fleet_curator: crate::fleet::FleetCuratorConfig,
+    /// The software factory: lines, spec owners, builders and revisions.
+    pub factory: FactoryConfig,
     /// Long-lived agents kept one of each, known by a name (Jeff, Gholam).
     /// An entry with the id `orchestrator` names the orchestrator.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -36,6 +38,15 @@ pub struct AutomationsConfig {
     pub legacy_intake: Option<LegacyIntake>,
 }
 
+/// `settings.automations.factory`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FactoryConfig {
+    /// Off until the person turns it on, on each machine: the Fleet view,
+    /// project runs and the studio are then as they are without a factory.
+    pub enabled: bool,
+}
+
 impl Default for AutomationsConfig {
     fn default() -> Self {
         Self {
@@ -43,6 +54,7 @@ impl Default for AutomationsConfig {
             loops: LoopsConfig::default(),
             orchestrator: crate::orchestrator::OrchestratorConfig::default(),
             fleet_curator: crate::fleet::FleetCuratorConfig::default(),
+            factory: FactoryConfig::default(),
             residents: Vec::new(),
             legacy_intake: None,
         }

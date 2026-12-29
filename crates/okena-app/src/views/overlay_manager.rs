@@ -9,12 +9,12 @@ use crate::remote_client::manager::RemoteConnectionManager;
 use crate::terminal::shell_config::ShellType;
 use crate::views::overlays::about::{AboutModal, AboutModalEvent};
 use crate::views::overlays::add_project_dialog::{AddProjectDialog, AddProjectDialogEvent};
+use crate::views::overlays::agent_launcher::{AgentLauncher, AgentLauncherEvent};
 use crate::views::overlays::ai_proxy_activity::{AiProxyActivity, AiProxyActivityEvent};
 use crate::views::overlays::change_path_dialog::{ChangePathDialog, ChangePathDialogEvent};
 use crate::views::overlays::close_worktree_dialog::{
     CloseWorktreeDialog, CloseWorktreeDialogEvent,
 };
-use crate::views::overlays::agent_launcher::{AgentLauncher, AgentLauncherEvent};
 use crate::views::overlays::command_palette::{CommandPalette, CommandPaletteEvent};
 use crate::views::overlays::content_search::{ContentSearchDialog, ContentSearchDialogEvent};
 use crate::views::overlays::context_menu::{ContextMenu, ContextMenuEvent};
@@ -33,7 +33,6 @@ use crate::views::overlays::profile_manager::{ProfileManager, ProfileManagerEven
 use crate::views::overlays::project_inspector::{
     ProjectInspector, ProjectInspectorContext, ProjectInspectorEvent,
 };
-use okena_views_remote::{MachineJoinDialog, MachineJoinDialogEvent};
 use crate::views::overlays::remote_connect_dialog::{
     RemoteConnectDialog, RemoteConnectDialogEvent,
 };
@@ -66,6 +65,7 @@ use crate::workspace::state::{WindowId, Workspace};
 use okena_core::api::ActionRequest;
 use okena_remote_server::local::DaemonEndpoint;
 use okena_transport::client::RemoteConnectionConfig;
+use okena_views_remote::{MachineJoinDialog, MachineJoinDialogEvent};
 use okena_views_sidebar::{ColorPickerPopover, ColorPickerPopoverEvent, ColorPickerTarget};
 use okena_views_sidebar::{WorktreeListPopover, WorktreeListPopoverEvent};
 
@@ -886,11 +886,25 @@ impl OverlayManager {
             self.close_modal(cx);
             return;
         }
+        self.open_agent_launcher(client, None, cx);
+    }
+
+    /// Open the agent launcher, with `project_id` already picked.
+    pub fn open_agent_launcher(
+        &mut self,
+        client: okena_transport::remote_action::RemoteActionClient,
+        project_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let workspace = self.workspace.clone();
         let focus_manager = self.focus_manager.clone();
         let window_id = self.window_id;
         let entity = cx.new(|cx| {
-            AgentLauncher::new(client, workspace, focus_manager, window_id, cx)
+            let mut launcher = AgentLauncher::new(client, workspace, focus_manager, window_id, cx);
+            if let Some(id) = &project_id {
+                launcher.pick_project(id, cx);
+            }
+            launcher
         });
         cx.subscribe(&entity, |this, emitter, event: &AgentLauncherEvent, cx| {
             this.close_modal_from(emitter.entity_id(), cx);
@@ -898,10 +912,8 @@ impl OverlayManager {
                 // The full dialog, through the same request the sidebar used
                 // to send, so it is opened on the right daemon's client.
                 this.request_broker.update(cx, |broker, cx| {
-                    broker.push_overlay_request(
-                        OverlayRequest::NewAgentDialog(prefill.clone()),
-                        cx,
-                    );
+                    broker
+                        .push_overlay_request(OverlayRequest::NewAgentDialog(prefill.clone()), cx);
                 });
             }
         })
@@ -1061,9 +1073,12 @@ impl OverlayManager {
     ) {
         use crate::views::overlays::space_dialog::{SpaceDialog, SpaceDialogEvent};
         let dialog = cx.new(|cx| SpaceDialog::new(client, mode, cx));
-        cx.subscribe(&dialog, |this, _, event: &SpaceDialogEvent, cx| match event {
-            SpaceDialogEvent::Close => this.close_modal(cx),
-        })
+        cx.subscribe(
+            &dialog,
+            |this, _, event: &SpaceDialogEvent, cx| match event {
+                SpaceDialogEvent::Close => this.close_modal(cx),
+            },
+        )
         .detach();
         self.open_modal(dialog, cx);
     }
@@ -1077,9 +1092,8 @@ impl OverlayManager {
         let workspace = self.workspace.clone();
         let focus_manager = self.focus_manager.clone();
         let window_id = self.window_id;
-        let entity = cx.new(|cx| {
-            AgentLauncher::for_resident(client, workspace, focus_manager, window_id, cx)
-        });
+        let entity = cx
+            .new(|cx| AgentLauncher::for_resident(client, workspace, focus_manager, window_id, cx));
         cx.subscribe(&entity, |this, emitter, _: &AgentLauncherEvent, cx| {
             this.close_modal_from(emitter.entity_id(), cx);
         })
@@ -1097,9 +1111,12 @@ impl OverlayManager {
     ) {
         use crate::views::overlays::resident_dialog::{ResidentDialog, ResidentDialogEvent};
         let dialog = cx.new(|cx| ResidentDialog::new(client, mode, projects, cx));
-        cx.subscribe(&dialog, |this, _, event: &ResidentDialogEvent, cx| match event {
-            ResidentDialogEvent::Close => this.close_modal(cx),
-        })
+        cx.subscribe(
+            &dialog,
+            |this, _, event: &ResidentDialogEvent, cx| match event {
+                ResidentDialogEvent::Close => this.close_modal(cx),
+            },
+        )
         .detach();
         self.open_modal(dialog, cx);
     }
@@ -1408,6 +1425,16 @@ impl OverlayManager {
                     this.hide_context_menu(cx);
                     cx.emit(OverlayManagerEvent::AddTerminal {
                         project_id: project_id.clone(),
+                    });
+                }
+                ContextMenuEvent::NewAgent { project_id } => {
+                    this.hide_context_menu(cx);
+                    let project_id = project_id.clone();
+                    this.request_broker.update(cx, |broker, cx| {
+                        broker.push_overlay_request(
+                            OverlayRequest::AgentLauncherIn { project_id },
+                            cx,
+                        );
                     });
                 }
                 ContextMenuEvent::CreateWorktree { project_id } => {

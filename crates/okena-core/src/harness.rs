@@ -130,7 +130,10 @@ mod tests {
     #[test]
     fn the_two_sections_library_replaced_open_library() {
         // A window layout saved before QBL-440 names one of them.
-        assert_eq!(HarnessSection::from_slug("specs"), Some(HarnessSection::Library));
+        assert_eq!(
+            HarnessSection::from_slug("specs"),
+            Some(HarnessSection::Library)
+        );
         assert_eq!(
             HarnessSection::from_slug("knowledge"),
             Some(HarnessSection::Library)
@@ -392,7 +395,90 @@ pub struct AgentSessionState {
     /// session started without, and for every session from before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<crate::agent_launch::AgentLaunchOptions>,
+    /// Whether this agent runs others, and who decided so. `None` until
+    /// anybody did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<OrchestratorRole>,
 }
+
+/// An agent's place as an orchestrator: one that starts agents of its own,
+/// answers them and closes them. Any session can be one
+/// (`docs/decisions/0018-orchestrator-is-a-role.md`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Ser, De)]
+pub struct OrchestratorRole {
+    /// Off is kept when a person took it away: the agent cannot take it back.
+    pub on: bool,
+    #[serde(default)]
+    pub by: RoleGiver,
+    /// The work it is the builder of ([`builds_change`], [`builds_project`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builds: Option<String>,
+}
+
+/// Who made an agent an orchestrator, or took it away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Ser, De)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleGiver {
+    #[default]
+    Person,
+    /// The agent itself, by starting agents or by asking.
+    Agent,
+    /// A giver a newer daemon wrote.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the builder of an OpenSpec change has in [`OrchestratorRole::builds`].
+pub fn builds_change(change: &str) -> String {
+    format!("change:{change}")
+}
+
+/// The same for a Linear project without a spec, by the provider's id.
+pub fn builds_project(group_id: &str) -> String {
+    format!("project:{group_id}")
+}
+
+impl AgentSessionState {
+    pub fn is_orchestrator(&self) -> bool {
+        self.orchestrator.as_ref().is_some_and(|r| r.on)
+    }
+
+    /// A person took the role away: only a person gives it back.
+    pub fn may_not_orchestrate(&self) -> bool {
+        self.orchestrator
+            .as_ref()
+            .is_some_and(|r| !r.on && r.by == RoleGiver::Person)
+    }
+
+    /// What it is the builder of.
+    pub fn builds(&self) -> Option<&str> {
+        self.orchestrator
+            .as_ref()
+            .filter(|r| r.on)
+            .and_then(|r| r.builds.as_deref())
+    }
+
+    /// The agent takes the role itself. Whether that changed anything; an
+    /// error when a person took it away.
+    pub fn take_orchestrator(&mut self) -> Result<bool, String> {
+        if self.may_not_orchestrate() {
+            return Err(NOT_AN_ORCHESTRATOR.to_string());
+        }
+        if self.is_orchestrator() {
+            return Ok(false);
+        }
+        self.orchestrator = Some(OrchestratorRole {
+            on: true,
+            by: RoleGiver::Agent,
+            builds: None,
+        });
+        Ok(true)
+    }
+}
+
+/// Why an agent a person demoted does not lead agents or start tickets.
+pub const NOT_AN_ORCHESTRATOR: &str = "the person made this agent a plain one, so it may not \
+     be an orchestrator or start work on tickets. Do the work yourself, or ask them to make you an orchestrator again";
 
 /// What a pane agent last said about itself (`okena_report_status` from a
 /// pane that is not its session's agent pane).
@@ -481,6 +567,9 @@ pub enum AgentPurpose {
     // [`AgentPurpose::origin`].
     /// Drafting a new OpenSpec change in a spec origin.
     SpecDraft { root: String, change: String },
+    /// The spec owner of an OpenSpec change: the one session that answers for
+    /// it and edits it, until it is archived. Writes no product code.
+    SpecOwner { root: String, change: String },
     /// Changing one document of a spec origin, by path relative to it.
     SpecEdit { root: String, path: String },
     /// Adding to a knowledge origin.
@@ -548,9 +637,9 @@ impl AgentPurpose {
     pub fn origin(&self) -> Option<String> {
         use crate::library::{OriginType, upgrade_key};
         let key = match self {
-            AgentPurpose::SpecDraft { root, .. } | AgentPurpose::SpecEdit { root, .. } => {
-                Some(upgrade_key(OriginType::Spec, root))
-            }
+            AgentPurpose::SpecDraft { root, .. }
+            | AgentPurpose::SpecOwner { root, .. }
+            | AgentPurpose::SpecEdit { root, .. } => Some(upgrade_key(OriginType::Spec, root)),
             AgentPurpose::KnowledgeDraft { root } | AgentPurpose::KnowledgeEdit { root, .. } => {
                 Some(upgrade_key(OriginType::Knowledge, root))
             }
@@ -560,9 +649,7 @@ impl AgentPurpose {
             _ => None,
         };
         // A draft from before roots were recorded has none to name.
-        key.filter(|key| {
-            crate::library::split_key(key).is_some_and(|(_, inner)| !inner.is_empty())
-        })
+        key.filter(|key| crate::library::split_key(key).is_some_and(|(_, inner)| !inner.is_empty()))
     }
 }
 
@@ -585,7 +672,10 @@ mod purpose_tests {
 
     #[test]
     fn the_orchestrator_and_configured_residents_name_their_resident() {
-        assert_eq!(AgentPurpose::Orchestrator.resident_id(), Some("orchestrator"));
+        assert_eq!(
+            AgentPurpose::Orchestrator.resident_id(),
+            Some("orchestrator")
+        );
         assert_eq!(
             AgentPurpose::Resident { id: "jeff".into() }.resident_id(),
             Some("jeff")

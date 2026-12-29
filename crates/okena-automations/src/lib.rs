@@ -18,6 +18,7 @@ pub mod orchestrator;
 pub mod project_run;
 pub mod residents;
 pub mod review_request;
+pub mod revisions;
 pub mod state;
 
 pub use config::*;

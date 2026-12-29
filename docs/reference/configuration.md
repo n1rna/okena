@@ -716,7 +716,7 @@ Set `enabled` to `false` to disable a specific binding without removing it:
 | `FocusSidebar` | `Cmd+1` / `Ctrl+1` | Focus the sidebar |
 | `ClearFocus` | `Cmd+0` / `Ctrl+0` | Clear focus |
 | `ShowCommandPalette` | `Cmd+Shift+P` / `Ctrl+Shift+P` | Open command palette |
-| `ShowAgentLauncher` | `Cmd+Shift+O` / `Ctrl+Shift+O` | Start an agent: pick a project and machine. Enter starts a bare agent (no opening prompt), Cmd/Ctrl+Enter opens the New agent dialog filled in, Alt+Enter picks a task to start work on there. The sidebar's + on the Agents tab opens it too. |
+| `ShowAgentLauncher` | `Cmd+Shift+O` / `Ctrl+Shift+O` | Start an agent: pick a project and machine. Enter starts a bare agent (no opening prompt), Cmd/Ctrl+Enter opens the New agent dialog filled in, Alt+Enter picks a task to start work on there. The sidebar's + on the Agents tab opens it too, and **New agent…** in a project's right-click menu opens it with that project picked. |
 | `ShowHome` | `Cmd+K Cmd+H` / `Ctrl+K Ctrl+H` | Open Home |
 | `ShowAgentsOverview` | `Cmd+K Cmd+G` / `Ctrl+K Ctrl+G` | Open the Agents overview: every agent session side by side |
 | `ShowProjectsOverview` | `Cmd+K Cmd+P` / `Ctrl+K Ctrl+P` | Open the Projects overview: a card per repository ([projects-overview.md](projects-overview.md)) |

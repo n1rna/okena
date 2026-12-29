@@ -246,7 +246,11 @@ pub struct FleetGraph {
 /// remote session's id carries its connection in the client's mirror, and
 /// the daemon's records (`started_by`) do not.
 pub fn same_session(a: &str, b: &str) -> bool {
-    a == b || a.ends_with(&format!(":{b}")) || b.ends_with(&format!(":{a}"))
+    let under = |long: &str, short: &str| {
+        long.strip_suffix(short)
+            .is_some_and(|prefix| prefix.ends_with(':'))
+    };
+    a == b || under(a, b) || under(b, a)
 }
 
 /// The topic `session` belongs to on its own, ignoring who started it. The
@@ -268,19 +272,33 @@ pub fn topic_of(session: &FleetSession, runs: &[FleetRun]) -> TopicKey {
     if let Some(run) = in_run {
         return project_key(&run.project);
     }
-    if let Some(project) = session.tickets.iter().find_map(|t| t.project.as_ref()) {
+    topic_by_work(
+        &session.tickets,
+        session.change.as_deref(),
+        session.repo.as_deref(),
+    )
+}
+
+/// The rules of [`topic_of`] after the first: the topic of a session no run
+/// started, by what it is on.
+pub fn topic_by_work(
+    tickets: &[FleetTicket],
+    change: Option<&str>,
+    repo: Option<&str>,
+) -> TopicKey {
+    if let Some(project) = tickets.iter().find_map(|t| t.project.as_ref()) {
         return project_key(project);
     }
-    if let Some(change) = &session.change {
-        return TopicKey::Change { id: change.clone() };
+    if let Some(change) = change {
+        return TopicKey::Change { id: change.into() };
     }
-    if let Some(ticket) = session.tickets.first() {
+    if let Some(ticket) = tickets.first() {
         return TopicKey::Ticket {
             key: ticket.key.clone(),
         };
     }
-    match &session.repo {
-        Some(name) => TopicKey::Repo { name: name.clone() },
+    match repo {
+        Some(name) => TopicKey::Repo { name: name.into() },
         None => TopicKey::Loose,
     }
 }
@@ -302,7 +320,7 @@ fn urgency_rank(urgency: Urgency) -> u8 {
 
 /// Each session's starter among `sessions`, by index: who started it, else
 /// the session on its parent ticket. Never itself.
-fn starters(sessions: &[FleetSession]) -> Vec<Option<usize>> {
+pub(crate) fn starters(sessions: &[FleetSession]) -> Vec<Option<usize>> {
     let find = |id: &str| sessions.iter().position(|s| same_session(&s.id, id));
     sessions
         .iter()

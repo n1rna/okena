@@ -25,9 +25,7 @@ use gpui_component::{h_flex, v_flex};
 use okena_ui::theme::theme;
 use okena_ui::tokens::ui_text_ms;
 use okena_workspace::state::AgentListView;
-use okena_workspace::state::active_agents::{
-    self, ActiveAgent, AgentTier, DEFAULT_IDLE_CUTOFF_MS,
-};
+use okena_workspace::state::active_agents::{self, ActiveAgent, AgentTier, DEFAULT_IDLE_CUTOFF_MS};
 use okena_workspace::state::agent_groups;
 use std::collections::HashMap;
 
@@ -42,6 +40,68 @@ use super::{Sidebar, SidebarList};
 pub struct GlobalFleetMap(pub Option<std::sync::Arc<okena_core::fleet_map::FleetMap>>);
 
 impl Global for GlobalFleetMap {}
+
+/// The curator's map with the agents it has not sorted yet put on the work
+/// they say they are on; with no curator, the agents of each spec together.
+/// Without the factory, the curator's map as it is.
+pub fn placed_map(
+    projects: &[okena_workspace::state::ProjectData],
+    cx: &gpui::App,
+) -> Option<okena_core::fleet_map::FleetMap> {
+    let map = cx.try_global::<GlobalFleetMap>().and_then(|g| g.0.clone());
+    if !factory_here(cx) {
+        return map.as_deref().cloned();
+    }
+    okena_state::spec_index::SpecIndex::new(projects).place_new(map.as_deref(), true)
+}
+
+/// Each machine's factory state (lines, spec owners, revisions), by
+/// connection id. Kept by the app. The lines that count are the local
+/// daemon's: see [`GlobalFactory::book`].
+#[derive(Default)]
+pub struct GlobalFactory(pub HashMap<String, std::sync::Arc<okena_core::factory::FactoryState>>);
+
+impl Global for GlobalFactory {}
+
+impl GlobalFactory {
+    /// The person's lines, once the local daemon answered.
+    pub fn book(&self) -> Option<&okena_core::lines::LineBook> {
+        self.0
+            .get(okena_transport::client::LOCAL_DAEMON_CONNECTION_ID)
+            .map(|s| &s.book)
+    }
+}
+
+/// Whether the software factory is on for the machine behind `connection`.
+pub fn factory_on(connection: &str, cx: &gpui::App) -> bool {
+    cx.try_global::<GlobalFactory>()
+        .is_some_and(|f| f.0.contains_key(connection))
+}
+
+/// Whether it is on for the person's own machine: the views that show every
+/// machine at once are the factory's then.
+pub fn factory_here(cx: &gpui::App) -> bool {
+    factory_on(okena_transport::client::LOCAL_DAEMON_CONNECTION_ID, cx)
+}
+
+/// Whether it is on for the machine the session `id` (a client id) is on.
+pub fn factory_has(id: &str, cx: &gpui::App) -> bool {
+    cx.try_global::<GlobalFactory>().is_some_and(|f| {
+        f.0.keys()
+            .any(|machine| id.starts_with(&okena_transport::client::make_prefixed_id(machine, "")))
+    })
+}
+
+/// A harness view's name: the Fleet is the Factory once that is on.
+pub fn harness_label(
+    section: okena_core::harness::HarnessSection,
+    cx: &gpui::App,
+) -> &'static str {
+    match section {
+        okena_core::harness::HarnessSection::Fleet if factory_here(cx) => "Factory",
+        section => section.label(),
+    }
+}
 
 /// An agent in the Active view's "Needs you" strip.
 pub(super) struct NeedsYouLine {
@@ -269,7 +329,7 @@ impl Sidebar {
         let mut headed = !children.is_empty();
 
         // The groups the curator put on one topic, together in its box.
-        let map = cx.try_global::<GlobalFleetMap>().and_then(|g| g.0.clone());
+        let map = placed_map(self.workspace.read(cx).projects(), cx);
         let topic_of_session: HashMap<&str, &okena_core::fleet_map::MapTopic> = map
             .iter()
             .flat_map(|map| map.topics.iter())
@@ -285,7 +345,7 @@ impl Sidebar {
         // The open agent first, with its whole topic, wherever it would sit.
         let (first, rest) = active_agents::open_block_first(blocks, open.as_deref());
         if let Some(block) = first
-            && let Some(drawn) = self.render_active_block(block, &mut rows, map.as_deref(), cx)
+            && let Some(drawn) = self.render_active_block(block, &mut rows, map.as_ref(), cx)
         {
             children.push(self.render_agents_heading("Open", None, t.text_secondary, cx));
             children.push(drawn);
@@ -293,7 +353,7 @@ impl Sidebar {
         }
         let cards: Vec<AnyElement> = rest
             .into_iter()
-            .filter_map(|block| self.render_active_block(block, &mut rows, map.as_deref(), cx))
+            .filter_map(|block| self.render_active_block(block, &mut rows, map.as_ref(), cx))
             .collect();
         // A heading only where something above needs telling apart.
         if headed && !cards.is_empty() {
@@ -347,7 +407,10 @@ impl Sidebar {
                 let group = rows.remove(&id).filter(|group| !group.is_empty())?;
                 Some(self.render_agent_group(&group, None, cx).0)
             }
-            active_agents::ActiveBlock::Topic { topic, rows: members } => {
+            active_agents::ActiveBlock::Topic {
+                topic,
+                rows: members,
+            } => {
                 let groups: Vec<AnyElement> = members
                     .iter()
                     .filter_map(|(_, id)| rows.remove(id))
@@ -359,7 +422,13 @@ impl Sidebar {
                 }
                 match map.and_then(|map| map.topics.iter().find(|t| t.id == topic)) {
                     Some(topic) => Some(self.render_topic(topic, groups, cx)),
-                    None => Some(v_flex().w_full().gap(px(6.0)).children(groups).into_any_element()),
+                    None => Some(
+                        v_flex()
+                            .w_full()
+                            .gap(px(6.0))
+                            .children(groups)
+                            .into_any_element(),
+                    ),
                 }
             }
         }

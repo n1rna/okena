@@ -993,6 +993,20 @@ fn start_work_with(
     }
     let several = work.len() > 1;
 
+    // ── An agent a person made a plain one starts none ───────────────────────
+    if settings.automations.factory.enabled
+        && let Some(starter) = started_by.as_deref().and_then(|id| ws.project(id))
+        && starter
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.may_not_orchestrate())
+    {
+        return ActionResult::Err(not_started(
+            &task.display_key,
+            okena_core::harness::NOT_AN_ORCHESTRATOR,
+        ));
+    }
+
     // ── A session here already on it: one agent per task ────────────────────
     // An agent's start is checked below, with what it may reuse.
     if started_by.is_none()
@@ -1319,6 +1333,17 @@ fn start_work_with(
                     if shell.is_some() && launch.is_some() {
                         p.agent.get_or_insert_with(Default::default).launch = launch.clone();
                     }
+                }
+                // An agent that starts others runs them.
+                if let Some(starter) = started_by
+                    .as_ref()
+                    .filter(|_| settings.automations.factory.enabled)
+                    .and_then(|id| ws.data.projects.iter_mut().find(|p| &p.id == id))
+                {
+                    let _ = starter
+                        .agent
+                        .get_or_insert_with(Default::default)
+                        .take_orchestrator();
                 }
                 // Set before spawning: the terminal reads the project's default
                 // shell as it starts.
@@ -3883,6 +3908,29 @@ pub(super) fn start_custom_session(
         // Or about a task that does not exist yet, which the list shows as a
         // placeholder until the agent files it.
         p.task_draft = task_draft;
+        // A spec's owner is on its change from the first snapshot, so it is
+        // listed with the change's agents.
+        if let Some(okena_core::harness::AgentPurpose::SpecOwner { change, .. }) = &purpose {
+            p.agent.get_or_insert_with(Default::default).spec =
+                Some(okena_core::spec_work::SpecLink {
+                    root: Some(root.clone()),
+                    ..okena_core::spec_work::SpecLink::to_change(change.clone())
+                });
+        }
+        // What the person asked for names the spec or the project it is on:
+        // it is listed with the others there from the first snapshot, and
+        // its agent learns of them as it starts.
+        if settings.automations.factory.enabled && purpose.is_none() && brief.is_none() {
+            let link = okena_core::spec_work::SpecLink {
+                change: okena_core::spec_work::only_change_in(&goal),
+                linear_project: okena_core::spec_work::only_linear_project_in(&goal),
+                source: Some("its opening prompt".into()),
+                ..Default::default()
+            };
+            if link.change.is_some() || link.linear_project.is_some() {
+                p.agent.get_or_insert_with(Default::default).spec = Some(link);
+            }
+        }
         // Which card started it, so that card — and only that one — lists it.
         p.agent_purpose = purpose;
         // What its own context lookups may see.

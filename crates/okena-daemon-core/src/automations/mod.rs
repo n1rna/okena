@@ -16,11 +16,18 @@
 //! Schedules and triggers are not here: cmd-twr runs them and starts work
 //! through `task_start_work` and `agent_start_session` (ADR-0014).
 
+mod builder;
 mod fable;
+mod factory;
 mod fleet;
+mod lines;
 mod loops;
+mod messages;
 mod orchestrator;
 pub mod project_run;
+mod revisions;
+mod spec_owner;
+mod team;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -129,7 +136,17 @@ pub enum Request {
         spec: okena_core::project_run::ProjectRunSpec,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
-    /// Steer a project run; replies with it, then runs a minute of it.
+    Factory {
+        call: okena_core::factory::FactoryCall,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    FactoryTool {
+        terminal_id: String,
+        tool: String,
+        args: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    /// Steer a build; replies with it, then runs a minute of it.
     ProjectRunControl {
         run_id: String,
         control: okena_core::project_run::RunControl,
@@ -164,6 +181,8 @@ pub struct Engine {
     hook_runner: Option<HookRunner>,
     pub state: AutomationsState,
     state_path: Option<PathBuf>,
+    /// The build whose minute runs once a tool call is answered.
+    build_due: Option<String>,
 }
 
 impl Engine {
@@ -236,6 +255,7 @@ pub async fn run_supervisor(
         hook_runner,
         state,
         state_path,
+        build_due: None,
     };
     // Let the daemon restore its sessions before the first look at them.
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -283,6 +303,7 @@ impl Engine {
     }
 
     async fn minute(&mut self) {
+        self.settle_factory();
         // Claims: every start of work on this machine, whoever asked for it
         // (a person, an agent, cmd-twr), is followed to its end.
         crate::claims::tick(&self.workspace, self.config().loops.enabled).await;
@@ -293,13 +314,19 @@ impl Engine {
             fable::fable(self).await;
         }
         loops::tick(self, &config).await;
+        if self.factory_on() {
+            self.adopt_shaping_sessions().await;
+        }
         // After the loops, so each worker's loop phase is this minute's.
         self.project_runs_tick(&config).await;
+        // After the runs, so each part is judged by where its ticket is now.
+        self.revisions_tick(&config).await;
         self.deliver_wakes().await;
         self.save();
     }
 
     async fn answer(&mut self, request: Request) {
+        self.settle_factory();
         let config = self.config();
         match request {
             Request::Status(reply) => {
@@ -393,7 +420,7 @@ impl Engine {
                 let _ = reply.send(self.fleet_curator_tool(&terminal_id, &tool, &args));
             }
             Request::ProjectRunStart { spec, reply } => {
-                match self.project_run_start(&config, spec).await {
+                match self.project_run_start(&config, spec, false).await {
                     Ok(id) => {
                         let run = self.project_run(&id);
                         let _ = reply.send(Ok(serde_json::to_value(run).unwrap_or_default()));
@@ -404,6 +431,28 @@ impl Engine {
                     Err(e) => {
                         let _ = reply.send(Err(e));
                     }
+                }
+            }
+            Request::Factory { call, reply } => {
+                let read_only = matches!(call, okena_core::factory::FactoryCall::Get);
+                let _ = reply.send(self.factory(&config, call).await);
+                // Delivered after the answer: it talks to the tracker and
+                // GitHub, and the click should not wait for them.
+                if !read_only {
+                    self.revisions_tick(&config).await;
+                }
+            }
+            Request::FactoryTool {
+                terminal_id,
+                tool,
+                args,
+                reply,
+            } => {
+                let result = self.factory_tool(&config, &terminal_id, &tool, args).await;
+                let _ = reply.send(result);
+                // After the answer: starting a worktree takes a while.
+                if let Some(id) = self.build_due.take() {
+                    self.project_run_tick(&config, &id).await;
                 }
             }
             Request::ProjectRunControl {

@@ -54,7 +54,7 @@ fn launch_model(ws: &Workspace, project_id: &str) -> Option<String> {
 
 /// Whether `started_by` names `project_id`, however each is prefixed: a
 /// remote session's ids are prefixed by its connection in this mirror.
-fn same_session(started_by: &str, project_id: &str) -> bool {
+pub(super) fn same_session(started_by: &str, project_id: &str) -> bool {
     started_by == project_id
         || project_id.ends_with(&format!(":{started_by}"))
         || started_by.ends_with(&format!(":{project_id}"))
@@ -544,6 +544,32 @@ pub(super) fn collect_project(
         worktrees,
         hidden_worktrees: Vec::new(),
     }
+}
+
+/// The open agents of any machine that are on `change`, or that one of
+/// `starters` started, but not one of `except` (client ids, as all here).
+pub(super) fn others_on_spec(
+    ws: &Workspace,
+    change: Option<&str>,
+    starters: &[&str],
+    except: &[&str],
+) -> Vec<String> {
+    let on_change: Vec<String> = change
+        .map(|c| sessions_on_change(ws.projects(), c))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.project_id)
+        .collect();
+    ws.projects()
+        .iter()
+        .filter(|p| p.is_any_agent_session() && p.closed_at.is_none())
+        .filter(|p| !except.contains(&p.id.as_str()))
+        .filter(|p| {
+            let started = |by: &str| starters.iter().any(|s| same_session(by, s));
+            on_change.contains(&p.id) || p.started_by.as_deref().is_some_and(started)
+        })
+        .map(|p| p.id.clone())
+        .collect()
 }
 
 /// Who a change's studio is about: the session that shaped the change (on it

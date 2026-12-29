@@ -503,8 +503,8 @@ mod tests {
             // unlinked session once: the cheapest model.
             SpecDetect => Some("haiku"),
             // The orchestrator runs the model its settings name, else the CLI's.
-            // A run's lead too: it is sent within `agent-session`.
-            AgentSession | Orchestrator | ProjectRunLead | SpecClose => None,
+            // A builder too: it is sent within `agent-session`.
+            AgentSession | Orchestrator | Builder | ProjectRunLead | SpecClose | SpecOwner => None,
             // Reading and grouping, every few minutes: not the dearest model.
             FleetCurator => Some("sonnet"),
             // Sent into a session already running on its own model.
@@ -1110,6 +1110,40 @@ mod tests {
     }
 
     #[test]
+    fn a_builder_is_told_its_tickets_and_that_it_starts_them() {
+        let b = brief(
+            Flow::Builder,
+            &[],
+            &vars(&[
+                ("project", "Search"),
+                ("url", "https://linear.app/acme/project/search"),
+                ("change", ""),
+                ("machine", "devbox"),
+                ("repo", "acme-web"),
+                ("goal", "merged"),
+                ("max_parallel", "3"),
+                ("tickets", "- ENG-1 Data model: queued"),
+                ("mode_rule", "you may look at sessions."),
+                ("spec_rule", ""),
+            ]),
+        );
+        assert!(b.rendered.is_complete(), "{:?}", b.rendered.unknown);
+        for needle in [
+            "`devbox`",
+            "`acme-web`",
+            "up to 3 agents at a time",
+            "- ENG-1 Data model: queued",
+            "okena_build_start",
+            "okena_answer_question",
+            "okena_wake_me",
+            "you may look at sessions.",
+        ] {
+            assert!(b.text().contains(needle), "missing {needle}: {}", b.text());
+        }
+        assert_eq!(Flow::Builder.sent_within(), Some(Flow::AgentSession));
+    }
+
+    #[test]
     fn a_close_out_opens_a_draft_and_leaves_accepting_to_the_person() {
         for partial in ["spec-close-skill", "spec-close-cli"] {
             let how = super::render(
@@ -1157,6 +1191,82 @@ mod tests {
         }
         assert!(builtin(Flow::SpecClose).contains("spec/{change}-archive"));
         assert_eq!(Flow::SpecClose.sent_within(), Some(Flow::AgentSession));
+    }
+
+    #[test]
+    fn a_spec_owner_proposes_revisions_and_builds_nothing() {
+        let state = [
+            ("change", "add-search"),
+            ("root_path", "/p/webapp"),
+            (
+                "files",
+                "The change is at `/p/webapp/openspec/changes/add-search`.",
+            ),
+            ("revisions", "No revision yet."),
+            ("run", "- ENG-1 Data model: building"),
+            ("message", "\n\nCan we drop the filters?"),
+        ];
+        let new = brief(Flow::SpecOwner, &[], &vars(&state));
+        assert!(new.rendered.is_complete(), "{:?}", new.rendered.unknown);
+        assert!(new.text().contains("Can we drop the filters?"));
+        assert_eq!(Flow::SpecOwner.sent_within(), Some(Flow::AgentSession));
+        let adopted = super::fragment("spec-owner-adopt", &[], &vars(&state));
+        assert!(adopted.is_complete(), "{:?}", adopted.unknown);
+        // The agent that shaped the change is told the same as a new one.
+        for text in [new.text(), adopted.text.as_str()] {
+            for needle in [
+                "`add-search`",
+                "- ENG-1 Data model: building",
+                "okena_get_task",
+                "okena_list_subtasks",
+                "okena_list_sessions",
+                "okena_read_session",
+                "okena_propose_revision",
+                "`steer`",
+                "`rebrief`",
+                "`follow_up`",
+                "`drop`",
+                "complete on its own",
+                "no product code",
+                "Never tell a worker",
+            ] {
+                assert!(text.contains(needle), "missing {needle}: {text}");
+            }
+        }
+        for flow in [Flow::SpecBuild, Flow::SpecDraft] {
+            let text = brief(flow, &[], &vars(&[("owner_note", " STAY")])).rendered.text;
+            assert!(text.contains(" STAY"), "{flow}");
+            let off = brief(flow, &[], &vars(&[("owner_note", "")])).rendered.text;
+            assert!(!off.contains("spec owner"), "{flow}");
+        }
+    }
+
+    #[test]
+    fn a_runs_agents_leave_the_change_to_its_owner() {
+        for name in ["build-spec-rule", "builder-spec-rule"] {
+            let out = super::fragment(name, &[], &Vars::new());
+            assert!(out.is_complete(), "{name}: {:?}", out.unknown);
+            for needle in ["Do not edit the change's files", "okena_ack_revision"] {
+                assert!(out.text.contains(needle), "{name} is missing {needle}");
+            }
+        }
+        let note = super::fragment(
+            "build-note",
+            &[],
+            &vars(&[
+                ("project", "Search"),
+                ("change", ""),
+                ("goal", "merged"),
+                ("spec_rule", "\n\nLeave the spec alone."),
+                ("notes", ""),
+            ]),
+        );
+        assert!(note.is_complete(), "{:?}", note.unknown);
+        assert!(
+            note.text.ends_with("Leave the spec alone."),
+            "{}",
+            note.text
+        );
     }
 
     #[test]
@@ -1271,6 +1381,47 @@ mod tests {
         let changes = super::fragment("wireframe-changes-requested", &[], &all);
         assert!(changes.text.contains("- login: drop the logo"));
         assert!(changes.text.contains("`id: wf-1`"));
+    }
+
+    #[test]
+    fn every_revision_partial_renders_complete() {
+        let all = vars(&[
+            ("id", "add-search/2"),
+            ("number", "2"),
+            ("change", "add-search"),
+            ("ticket", "NAN-1"),
+            ("key", "NAN-9"),
+            ("round", "2"),
+            ("summary", "Names, not ids."),
+            ("diff", "+ shows the name"),
+            ("instruction", "Use the name."),
+            ("list", "- Use the name."),
+            ("parts", "- NAN-1"),
+            ("why", "it cannot"),
+        ]);
+        for (name, _) in super::defaults::PARTIALS
+            .iter()
+            .filter(|(name, _)| name.starts_with("revision-"))
+        {
+            let out = super::fragment(name, &[], &all);
+            assert!(out.is_complete(), "{name}: {:?}", out.unknown);
+            assert!(!out.text.trim().is_empty(), "{name} is empty");
+        }
+        // A worker cannot answer without the id and the tool, and is not to
+        // confirm what it has not pushed.
+        for name in ["revision-steer", "revision-nudge", "revision-nudge-push"] {
+            let text = super::fragment(name, &[], &all).text.to_lowercase();
+            for needle in [
+                "`add-search/2`",
+                "okena_ack_revision",
+                "`no_change`",
+                "push",
+            ] {
+                assert!(text.contains(needle), "{name} is missing {needle}");
+            }
+        }
+        let again = super::fragment("spec-close-again", &[], &all);
+        assert!(again.is_complete(), "{:?}", again.unknown);
     }
 
     #[test]

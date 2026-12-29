@@ -124,6 +124,11 @@ shown verbatim.
   (`okena_workspace::agent_list_settings`).
 - **Delete…** in an agent's menu opens the agent on its delete card, as
   `DeleteAgentSession` does; nothing goes until that is confirmed.
+- **Part** — a small mark before an agent's name in the Agents list
+  (`AgentPart`): a pencil for the agent that owns or writes a spec, the network
+  icon for an orchestrator (**Builder** on hover when it builds a spec or
+  project), a robot for a worker, which an orchestrator started or which has a
+  ticket another agent gave it. A thread on its own has none.
 - **Switcher (`Cmd+P`)** — the active space's agent sessions in the Agents
   list's order and headings (`Sidebar::agent_outline`, the same order Next
   Agent steps through), then projects and closed sessions; it opens on the
@@ -321,8 +326,8 @@ terminal, state and session panel. A session's group is everything
 
 1. the session that started it, or that it was started beside
    (`ProjectData::started_by`: set by `okena_start_work`, the orchestrator's
-   `okena_start_session`, a [project run](automations.md#project-runs) for
-   every agent it starts (under the run's lead), **New agent on this …**, or
+   `okena_start_session`, a [build](automations.md#builds) for
+   every agent it starts (under the builder), **New agent on this …**, or
    `okena project nest <session> <parent>`);
 2. the agent on its task's parent task;
 3. the earliest session (workspace order) on the **same task**;

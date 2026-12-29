@@ -19,8 +19,36 @@ pub struct AutomationsState {
     /// The fleet curator's session, the map it published and the snapshot
     /// it was last asked to sort.
     pub fleet: crate::fleet::FleetState,
+    /// Lines, spec owners and spec revisions.
+    pub factory: okena_core::factory::FactoryState,
+    /// What `factory` held when the person turned the factory off, for when
+    /// they turn it on again. Off, `factory` is empty, so nothing acts on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factory_off: Option<okena_core::factory::FactoryState>,
+    /// Sessions that shaped a change and became its spec owner without being
+    /// told yet: they are with the next message sent to them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners_untold: Vec<String>,
+    /// Revisions their builder was told of, by id, so each is told once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revisions_told: Vec<String>,
+    /// Messages kept back while their session asks the person something,
+    /// oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_messages: Vec<HeldMessage>,
     /// Project runs: active ones, then the newest that ended.
     pub runs: Vec<okena_core::project_run::ProjectRun>,
+}
+
+/// A message for `session` that is typed once it no longer asks anything:
+/// typed before, it would be taken for the answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldMessage {
+    pub session: String,
+    pub text: String,
+    /// The change it is written to as spec owner, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
 }
 
 impl AutomationsState {

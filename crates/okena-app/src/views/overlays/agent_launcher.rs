@@ -99,7 +99,11 @@ struct Target {
 impl Target {
     /// What the launcher remembers a launch by.
     fn key(&self) -> String {
-        format!("{}\u{0}{}", self.host, self.project_id.as_deref().unwrap_or(""))
+        format!(
+            "{}\u{0}{}",
+            self.host,
+            self.project_id.as_deref().unwrap_or("")
+        )
     }
 }
 
@@ -147,10 +151,18 @@ enum Row {
 #[derive(Clone)]
 enum Step {
     Places,
-    Kinds { target: Target },
-    Tasks { target: Target, loading: bool },
+    Kinds {
+        target: Target,
+    },
+    Tasks {
+        target: Target,
+        loading: bool,
+    },
     /// Who the resident being added is.
-    Identity { target: Target, command: String },
+    Identity {
+        target: Target,
+        command: String,
+    },
 }
 
 /// A resident being added. Kept across the steps, so going back to change
@@ -179,10 +191,12 @@ fn add_and_open(client: &RemoteActionClient, resident: ResidentConfig) -> Result
         resident: id.clone(),
     });
     match opened {
-        Ok(reply) => Ok(match reply.as_ref().and_then(|v| v["project_id"].as_str()) {
-            Some(session) => Added::Started(session.to_string()),
-            None => Added::Asleep("the machine sent no session".into()),
-        }),
+        Ok(reply) => Ok(
+            match reply.as_ref().and_then(|v| v["project_id"].as_str()) {
+                Some(session) => Added::Started(session.to_string()),
+                None => Added::Asleep("the machine sent no session".into()),
+            },
+        ),
         Err(e) if is_unknown_action(&e) => {
             // Nothing there could ever start it.
             forget_resident(client, &id)?;
@@ -233,7 +247,12 @@ fn find_host(hosts: &[Host], name: &str) -> Option<usize> {
 
 /// Recently used first, in the order they were used; the rest keep theirs.
 fn order_by_recent(targets: &mut [Target], recent: &[String]) {
-    let rank = |t: &Target| recent.iter().position(|k| *k == t.key()).unwrap_or(usize::MAX);
+    let rank = |t: &Target| {
+        recent
+            .iter()
+            .position(|k| *k == t.key())
+            .unwrap_or(usize::MAX)
+    };
     targets.sort_by_key(rank);
 }
 
@@ -370,7 +389,9 @@ impl AgentLauncher {
             if p.worktree_info.is_some() || p.is_any_agent_session() {
                 continue;
             }
-            let host = host_route::connection_of(&p.id).unwrap_or(&local).to_string();
+            let host = host_route::connection_of(&p.id)
+                .unwrap_or(&local)
+                .to_string();
             if !hosts.iter().any(|h| h.id == host) {
                 hosts.push(Host {
                     id: host.clone(),
@@ -527,6 +548,19 @@ impl AgentLauncher {
         self.refresh(cx);
     }
 
+    /// Go straight to what to start in `project_id`; one the launcher does not
+    /// list leaves it on the places.
+    pub fn pick_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
+        let listed = |t: &&Target| t.project_id.as_deref() == Some(project_id);
+        let Some(target) = self.targets.iter().find(listed).cloned() else {
+            return;
+        };
+        if let Some(host) = self.hosts.iter().position(|h| h.id == target.host) {
+            self.host = host;
+        }
+        self.go(Step::Kinds { target }, cx);
+    }
+
     fn set_host(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.hosts.len() {
             return;
@@ -567,9 +601,12 @@ impl AgentLauncher {
 
     /// Put the highlight back on `target`, coming back to the places.
     fn select_place(&mut self, target: &Target) {
-        if let Some(at) = self.state.filtered.iter().position(
-            |f| matches!(&self.state.items[f.index], Row::Place(t) if t == target),
-        ) {
+        if let Some(at) = self
+            .state
+            .filtered
+            .iter()
+            .position(|f| matches!(&self.state.items[f.index], Row::Place(t) if t == target))
+        {
             self.state.selected_index = at;
             self.state.scroll_to_selected();
         }
@@ -577,7 +614,11 @@ impl AgentLauncher {
 
     /// The client of the daemon `target` runs on, and its project ids as that
     /// daemon knows them.
-    fn route(&self, target: &Target, cx: &App) -> Result<(RemoteActionClient, Vec<String>), String> {
+    fn route(
+        &self,
+        target: &Target,
+        cx: &App,
+    ) -> Result<(RemoteActionClient, Vec<String>), String> {
         match &target.project_id {
             Some(id) => host_route::route(&self.client, std::slice::from_ref(id), cx),
             None => host_route::client_for_host(&self.client, &target.host, cx)
@@ -648,22 +689,23 @@ impl AgentLauncher {
             return;
         }
         let model = draft.model.read(cx).value().trim().to_string();
-        let resident = draft.identity.read(cx).resident(cx).map(|r| {
-            ResidentConfig {
+        let resident = draft
+            .identity
+            .read(cx)
+            .resident(cx)
+            .map(|r| ResidentConfig {
                 project: self.resident_project(target),
                 model: (!model.is_empty()).then_some(model),
                 agent_command: Some(command.clone()),
                 ..r
-            }
-        });
+            });
         let target = target.clone();
         let command = command.clone();
-        let (resident, client) = match resident
-            .and_then(|resident| Ok((resident, self.route(&target, cx)?.0)))
-        {
-            Ok(ready) => ready,
-            Err(e) => return self.fail(e, cx),
-        };
+        let (resident, client) =
+            match resident.and_then(|resident| Ok((resident, self.route(&target, cx)?.0))) {
+                Ok(ready) => ready,
+                Err(e) => return self.fail(e, cx),
+            };
         Self::remember(&target, Some(&command), cx);
         self.starting = true;
         self.error = None;
@@ -674,8 +716,7 @@ impl AgentLauncher {
         let connection_id = client.connection_id().to_string();
         let name = resident.name.clone();
         cx.spawn(async move |this, cx| {
-            let result = crate::blocking::unblock(move || add_and_open(&client, resident))
-                .await;
+            let result = crate::blocking::unblock(move || add_and_open(&client, resident)).await;
             cx.update(|cx| {
                 let _ = this.update(cx, |this, cx| match result {
                     Ok(added) => {
@@ -892,7 +933,9 @@ impl AgentLauncher {
                         // answers its session under `agent_session`.
                         let started = value
                             .get("project_id")
-                            .or_else(|| value.get("agent_session").and_then(|s| s.get("project_id")))
+                            .or_else(|| {
+                                value.get("agent_session").and_then(|s| s.get("project_id"))
+                            })
                             .and_then(|v| v.as_str());
                         if let Some(id) = started {
                             crate::views::components::project_nav::add_started_to_view(
@@ -992,7 +1035,11 @@ impl AgentLauncher {
                     .child(
                         div()
                             .text_size(ui_text_ms(cx))
-                            .text_color(rgb(if active { t.text_primary } else { t.text_secondary }))
+                            .text_color(rgb(if active {
+                                t.text_primary
+                            } else {
+                                t.text_secondary
+                            }))
                             .child(host.name.clone()),
                     )
                     .when(i < 9, |d| {
@@ -1021,7 +1068,11 @@ impl AgentLauncher {
                     })
                     .size(px(14.0))
                     .flex_shrink_0()
-                    .text_color(rgb(if selected { t.text_primary } else { t.text_muted })),
+                    .text_color(rgb(if selected {
+                        t.text_primary
+                    } else {
+                        t.text_muted
+                    })),
             )
             .child(
                 div()
@@ -1155,7 +1206,10 @@ impl AgentLauncher {
             return Some(match &self.step {
                 Step::Places => "New resident: where it runs".to_string(),
                 Step::Kinds { target } | Step::Tasks { target, .. } => {
-                    format!("New resident: its agent · {} · {}", target.name, target.host_name)
+                    format!(
+                        "New resident: its agent · {} · {}",
+                        target.name, target.host_name
+                    )
                 }
                 Step::Identity { target, command } => format!(
                     "New resident: who it is · {command} · {} · {}",
@@ -1195,7 +1249,10 @@ impl AgentLauncher {
                 let mut hints = vec![("↵", "choose"), (MORE_KEY, "goal & options")];
                 if !matches!(
                     self.state.selected_item(),
-                    Some(Row::Place(Target { project_id: None, .. }))
+                    Some(Row::Place(Target {
+                        project_id: None,
+                        ..
+                    }))
                 ) {
                     hints.push(("⌥↵", "task"));
                 }
@@ -1255,7 +1312,11 @@ impl AgentLauncher {
                                 .when(self.starting, |d| d.opacity(0.5))
                                 .text_size(ui_text(13.0, cx))
                                 .text_color(rgb(t.button_primary_fg))
-                                .child(if self.starting { "Starting…" } else { "Add and start" })
+                                .child(if self.starting {
+                                    "Starting…"
+                                } else {
+                                    "Add and start"
+                                })
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, _window, cx| {
@@ -1386,24 +1447,24 @@ impl Render for AgentLauncher {
                     .children(form)
                     .when(!identity, |d| {
                         d.children(self.state.search_row(&t, cx)).child(
-                        div()
-                            .id("agent-launcher-list")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.state.scroll_handle)
-                            .children(
-                                self.state
-                                    .filtered
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, f)| (i, f.index))
-                                    .collect::<Vec<_>>()
-                                    .into_iter()
-                                    .map(|(i, index)| self.render_row(i, index, cx)),
-                            )
-                            .when(self.state.is_empty(), |d| {
-                                d.child(empty_state(empty, &t, cx))
-                            }),
+                            div()
+                                .id("agent-launcher-list")
+                                .flex_1()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.state.scroll_handle)
+                                .children(
+                                    self.state
+                                        .filtered
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, f)| (i, f.index))
+                                        .collect::<Vec<_>>()
+                                        .into_iter()
+                                        .map(|(i, index)| self.render_row(i, index, cx)),
+                                )
+                                .when(self.state.is_empty(), |d| {
+                                    d.child(empty_state(empty, &t, cx))
+                                }),
                         )
                     })
                     .children(self.error.clone().map(|e| {
@@ -1463,9 +1524,18 @@ mod tests {
         assert_eq!(parse_query("@dev oke"), (Some("dev"), vec!["oke"]));
         assert_eq!(parse_query("oke"), (None, vec!["oke"]));
         let hosts = vec![
-            Host { id: "local".into(), name: "This machine".into() },
-            Host { id: "d".into(), name: "devbox-nima".into() },
-            Host { id: "b".into(), name: "build-dev".into() },
+            Host {
+                id: "local".into(),
+                name: "This machine".into(),
+            },
+            Host {
+                id: "d".into(),
+                name: "devbox-nima".into(),
+            },
+            Host {
+                id: "b".into(),
+                name: "build-dev".into(),
+            },
         ];
         assert_eq!(find_host(&hosts, "dev"), Some(1), "a prefix wins");
         assert_eq!(find_host(&hosts, "-dev"), Some(2));
@@ -1493,7 +1563,13 @@ mod tests {
         let in_project = kinds(offered.clone(), true, Some("codex"));
         assert_eq!(
             in_project,
-            [agent("codex"), agent("claude"), agent(""), Kind::Task, Kind::Configure]
+            [
+                agent("codex"),
+                agent("claude"),
+                agent(""),
+                Kind::Task,
+                Kind::Configure
+            ]
         );
         let no_project = kinds(offered, false, None);
         assert_eq!(
@@ -1507,11 +1583,13 @@ mod tests {
 #[allow(clippy::unwrap_used)]
 mod resident_tests {
     use super::{Added, AgentLauncher, Step, TOO_OLD, add_and_open};
-    use crate::theme::{AppTheme, GlobalTheme, ThemeMode};
     use crate::settings::{GlobalSettings, SettingsState};
+    use crate::theme::{AppTheme, GlobalTheme, ThemeMode};
     use crate::workspace::focus::FocusManager;
     use crate::workspace::state::{WindowId, Workspace, WorkspaceData};
-    use gpui::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui::{
+        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+    };
     use okena_automations::residents::ResidentConfig;
     use okena_transport::remote_action::RemoteActionClient;
     use serde_json::{Value, json};
@@ -1592,10 +1670,16 @@ mod resident_tests {
     #[test]
     fn a_new_resident_joins_the_list_and_is_started() {
         let (client, served) = daemon(3, (200, json!({ "project_id": "s1" })));
-        assert_eq!(add_and_open(&client, jeff()), Ok(Added::Started("s1".into())));
+        assert_eq!(
+            add_and_open(&client, jeff()),
+            Ok(Added::Started("s1".into()))
+        );
         let seen = served.join().unwrap();
         assert_eq!(ids(&seen[1]), ["sara", "jeff"]);
-        assert_eq!(seen[2], json!({ "action": "resident_open", "resident": "jeff" }));
+        assert_eq!(
+            seen[2],
+            json!({ "action": "resident_open", "resident": "jeff" })
+        );
     }
 
     #[test]
@@ -1609,7 +1693,10 @@ mod resident_tests {
     #[test]
     fn a_resident_that_did_not_start_stays_on_the_list() {
         let (client, served) = daemon(3, (400, json!({ "error": "no project" })));
-        assert!(matches!(add_and_open(&client, jeff()), Ok(Added::Asleep(_))));
+        assert!(matches!(
+            add_and_open(&client, jeff()),
+            Ok(Added::Asleep(_))
+        ));
         assert_eq!(served.join().unwrap().len(), 3);
     }
 
@@ -1678,8 +1765,18 @@ mod resident_tests {
             let Step::Identity { target, .. } = &l.step else {
                 panic!("on the last step");
             };
-            assert_eq!(l.resident_project(target), "/b/api", "its name is not enough");
-            l.resident.as_ref().unwrap().identity.read(cx).resident(cx).unwrap()
+            assert_eq!(
+                l.resident_project(target),
+                "/b/api",
+                "its name is not enough"
+            );
+            l.resident
+                .as_ref()
+                .unwrap()
+                .identity
+                .read(cx)
+                .resident(cx)
+                .unwrap()
         });
         assert_eq!((made.name.as_str(), made.role.as_str()), ("Jeff", "Butler"));
         assert_eq!(made.shape, okena_core::residents::Shape::Cat);
@@ -1704,6 +1801,25 @@ mod resident_tests {
         vcx.run_until_parked();
         launcher.read_with(vcx, |l, _| {
             assert_eq!(l.error.as_deref(), Some("A resident needs a name."));
+        });
+    }
+
+    #[gpui::test]
+    fn a_project_picked_beforehand_asks_only_what_to_start(cx: &mut TestAppContext) {
+        let (launcher, vcx) = launcher(cx);
+        let id = launcher.read_with(vcx, |l, _| {
+            let at = l.targets.iter().find(|t| t.path == "/b/api").unwrap();
+            at.project_id.clone().unwrap()
+        });
+        launcher.update(vcx, |l, cx| l.pick_project("gone", cx));
+        launcher.read_with(vcx, |l, _| assert!(matches!(l.step, Step::Places)));
+        launcher.update(vcx, |l, cx| l.pick_project(&id, cx));
+        launcher.read_with(vcx, |l, _| {
+            assert!(matches!(&l.step, Step::Kinds { target } if target.path == "/b/api"));
+            assert_eq!(
+                l.hosts[l.host].id,
+                l.targets.iter().find(|t| t.path == "/b/api").unwrap().host
+            );
         });
     }
 }

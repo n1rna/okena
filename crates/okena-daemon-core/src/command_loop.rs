@@ -125,7 +125,6 @@ fn send_git_poll_trigger_after_success(
     }
 }
 
-
 // ── Spaces (QBL-430) ─────────────────────────────────────────────────────────
 
 /// Tell every client the shared state changed, so the sidebar's dots, its
@@ -3094,18 +3093,15 @@ pub async fn daemon_command_loop(
                 | ActionRequest::OrchestratorStatus
                 | ActionRequest::FleetSort { .. }
                 | ActionRequest::FleetMapGet
-                | ActionRequest::FleetCuratorTool { .. }
                 | ActionRequest::ProjectRunStart { .. }
+                | ActionRequest::Factory { .. }
+                | ActionRequest::FactoryTool { .. }
+                | ActionRequest::FleetCuratorTool { .. }
                 | ActionRequest::ProjectRunControl { .. }),
             ) => {
                 runtime.spawn(async move {
                     use crate::automations::{Request, ask};
                     let result = match action {
-                        ActionRequest::ProjectRunStart { spec } => {
-                            ask(|reply| Request::ProjectRunStart { spec, reply })
-                                .await
-                                .and_then(|r| r)
-                        }
                         ActionRequest::ProjectRunControl { run_id, control } => {
                             ask(|reply| Request::ProjectRunControl {
                                 run_id,
@@ -3194,6 +3190,28 @@ pub async fn daemon_command_loop(
                                 .and_then(|r| r)
                         }
                         ActionRequest::FleetMapGet => ask(Request::FleetMapGet).await,
+                        ActionRequest::ProjectRunStart { spec } => {
+                            ask(|reply| Request::ProjectRunStart { spec, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::Factory { call } => {
+                            ask(|reply| Request::Factory { call, reply })
+                                .await
+                                .and_then(|r| r)
+                        }
+                        ActionRequest::FactoryTool {
+                            terminal_id,
+                            tool,
+                            args,
+                        } => ask(|reply| Request::FactoryTool {
+                            terminal_id,
+                            tool,
+                            args,
+                            reply,
+                        })
+                        .await
+                        .and_then(|r| r),
                         ActionRequest::FleetCuratorTool {
                             terminal_id,
                             tool,
@@ -3612,7 +3630,8 @@ pub async fn daemon_command_loop(
                 let hook_monitor = hook_monitor.clone();
                 {
                     let mut ws = workspace.lock();
-                    let mut cx = DaemonWorkspaceCx::new(&workspace_tick, &hook_runner, &hook_monitor);
+                    let mut cx =
+                        DaemonWorkspaceCx::new(&workspace_tick, &hook_runner, &hook_monitor);
                     spec_detect::mark_running(&mut ws, &project_id, &mut cx);
                 }
                 let task = runtime.spawn_blocking(move || {
@@ -3681,7 +3700,8 @@ pub async fn daemon_command_loop(
                 spawn_blocking_command_with(reply, &runtime, move || {
                     let link = link.map(spec_detect::complete_link);
                     let mut ws = workspace.lock();
-                    let mut cx = DaemonWorkspaceCx::new(&workspace_tick, &hook_runner, &hook_monitor);
+                    let mut cx =
+                        DaemonWorkspaceCx::new(&workspace_tick, &hook_runner, &hook_monitor);
                     spec_detect::set_link(&mut ws, &project_id, link, &mut cx).into_command_result()
                 });
                 continue;
@@ -3710,9 +3730,12 @@ pub async fn daemon_command_loop(
             }
             RemoteCommand::Action(ActionRequest::SpecChangeLocate { change }) => {
                 let projects = workspace.lock().data.projects.clone();
+                let app_settings = settings.lock().clone();
                 spawn_blocking_command_with(reply, &runtime, move || {
                     okena_app_core::workspace::actions::execute::spec_change_locate(
-                        &projects, &change,
+                        &projects,
+                        &app_settings,
+                        &change,
                     )
                     .into_command_result()
                 });
@@ -4116,7 +4139,9 @@ pub async fn daemon_command_loop(
                                 })?;
                             crate::test_env::save_to_okena_yaml(&repo, &stored.test_env)
                         }) {
-                            Ok(file) => CommandResult::Ok(Some(serde_json::json!({ "path": file }))),
+                            Ok(file) => {
+                                CommandResult::Ok(Some(serde_json::json!({ "path": file })))
+                            }
                             Err(error) => CommandResult::Err(error),
                         }
                     }
@@ -4209,8 +4234,11 @@ pub async fn daemon_command_loop(
                                 &crate::test_env::SystemGh,
                                 previews,
                             );
-                            let mut cx =
-                                DaemonWorkspaceCx::new(&workspace_tick, &hook_runner, &hook_monitor);
+                            let mut cx = DaemonWorkspaceCx::new(
+                                &workspace_tick,
+                                &hook_runner,
+                                &hook_monitor,
+                            );
                             for record in fresh {
                                 if let Err(error) = crate::test_env::store(
                                     &mut workspace.lock(),
@@ -4229,10 +4257,7 @@ pub async fn daemon_command_loop(
                             match status {
                                 Ok(mut value) => {
                                     crate::test_env::annotate_health(&mut value, |target| {
-                                        crate::test_env::probe(
-                                            target,
-                                            Duration::from_millis(400),
-                                        )
+                                        crate::test_env::probe(target, Duration::from_millis(400))
                                     });
                                     crate::test_env::annotate_requirements(
                                         &mut value,
@@ -4281,10 +4306,8 @@ pub async fn daemon_command_loop(
                         }
                     }
                     ActionRequest::SpaceContents { space_id } => {
-                        let held = okena_workspace::spaces::contents(
-                            workspace.lock().data(),
-                            &space_id,
-                        );
+                        let held =
+                            okena_workspace::spaces::contents(workspace.lock().data(), &space_id);
                         json_ok(&serde_json::json!({
                             "projects": held.projects,
                             "agents": held.agents,
@@ -4296,10 +4319,8 @@ pub async fn daemon_command_loop(
                         // delete, so hooks run and agents stop exactly as they
                         // would one at a time. Files on disk are untouched —
                         // `DeleteProject` removes the row, not the checkout.
-                        let held = okena_workspace::spaces::contents(
-                            workspace.lock().data(),
-                            &space_id,
-                        );
+                        let held =
+                            okena_workspace::spaces::contents(workspace.lock().data(), &space_id);
                         let mut failures: Vec<String> = Vec::new();
                         for project_id in &held.project_ids {
                             let app_settings = settings.lock().clone();
@@ -4328,9 +4349,7 @@ pub async fn daemon_command_loop(
                                     &hook_runner,
                                     &hook_monitor,
                                 );
-                                workspace
-                                    .lock()
-                                    .delete_folders_in_space(&space_id, &mut cx);
+                                workspace.lock().delete_folders_in_space(&space_id, &mut cx);
                             }
                             match daemon_config
                                 .edit_settings(|s| okena_workspace::spaces::remove(s, &space_id))
@@ -4352,17 +4371,15 @@ pub async fn daemon_command_loop(
                             ))
                         }
                     }
-                    ActionRequest::SpaceActivate { space_id } => {
-                        activate_space(
-                            &space_id,
-                            &mut daemon_config,
-                            &workspace,
-                            &state_version,
-                            &workspace_tick,
-                            &hook_runner,
-                            &hook_monitor,
-                        )
-                    }
+                    ActionRequest::SpaceActivate { space_id } => activate_space(
+                        &space_id,
+                        &mut daemon_config,
+                        &workspace,
+                        &state_version,
+                        &workspace_tick,
+                        &hook_runner,
+                        &hook_monitor,
+                    ),
                     ActionRequest::SpaceStep { by } => {
                         let next = {
                             let s = settings.lock();
@@ -4432,9 +4449,7 @@ pub async fn daemon_command_loop(
                     }
 
                     // ── Task backend connections ─────────────────────────────────
-                    ActionRequest::TaskConnections => {
-                        json_ok(&okena_tasks::store::connections())
-                    }
+                    ActionRequest::TaskConnections => json_ok(&okena_tasks::store::connections()),
                     ActionRequest::TaskConnectionAdd { kind, name } => {
                         match okena_tasks::store::add_connection(&kind, &name) {
                             Ok(c) => json_ok(&c),
@@ -5331,7 +5346,10 @@ pub async fn daemon_command_loop(
                                             // blocking pool with no lock held. Before the
                                             // staleness check, so nothing awaits between
                                             // that check and the workspace mutation below.
-                                            let (setup, setup_report) = if matches!(&git, Ok(Ok(()))) {
+                                            let (setup, setup_report) = if matches!(
+                                                &git,
+                                                Ok(Ok(()))
+                                            ) {
                                                 let project_setup = workspace
                                                     .lock()
                                                     .worktree_setup_owner(&new_id_task)
@@ -6185,10 +6203,8 @@ pub async fn daemon_command_loop(
                 // belong to the space showing.
                 {
                     let s = settings.lock();
-                    resp.spaces = okena_app_core::remote_snapshot::build_spaces(
-                        &s.spaces,
-                        &resp.projects,
-                    );
+                    resp.spaces =
+                        okena_app_core::remote_snapshot::build_spaces(&s.spaces, &resp.projects);
                     resp.active_space = s.active_space.clone();
                     resp.orchestrator_enabled = s.automations.orchestrator.enabled;
                     resp.residents = s.automations.api_residents();
@@ -6268,22 +6284,23 @@ pub async fn daemon_command_loop(
                         // (no bundled plugin) still names its transcript
                         // through okena's status line.
                         let session = terminal.agent_session().or_else(|| {
-                            agent_usage
-                                .transcript_of(&terminal_id)
-                                .and_then(|path| {
-                                    okena_core::agent_session::AgentSession::claude_from_transcript(
-                                        path.to_str()?,
-                                    )
-                                })
+                            agent_usage.transcript_of(&terminal_id).and_then(|path| {
+                                okena_core::agent_session::AgentSession::claude_from_transcript(
+                                    path.to_str()?,
+                                )
+                            })
                         });
                         // Neither (after a restart, until Claude acts): the
                         // file Claude keeps for its process names the session,
                         // else the one last saved for the pane, so a chat can
                         // always show its conversation.
                         let lookup = session.is_none().then(|| {
-                            let saved = workspace.lock().data().projects.iter().find_map(|p| {
-                                p.agent_sessions.get(&terminal_id).cloned()
-                            });
+                            let saved = workspace
+                                .lock()
+                                .data()
+                                .projects
+                                .iter()
+                                .find_map(|p| p.agent_sessions.get(&terminal_id).cloned());
                             let dirs = crate::claude_pane_session::config_dirs(
                                 okena_workspace::claude_env::resolve_claude_dir(&settings.lock()),
                             );
@@ -6325,7 +6342,10 @@ pub async fn daemon_command_loop(
                                 };
                                 let (foreground_command, shell_idle) = if probe_foreground {
                                     let pid = root();
-                                    (pid.and_then(pane_foreground), pid.is_some_and(shell_is_idle))
+                                    (
+                                        pid.and_then(pane_foreground),
+                                        pid.is_some_and(shell_is_idle),
+                                    )
                                 } else {
                                     (None, false)
                                 };
@@ -7057,7 +7077,12 @@ fn test_env_start_machine(
             }
         }
     };
-    crate::test_env::store(&mut ctx.workspace.lock(), project_id, record.clone(), &mut cx)?;
+    crate::test_env::store(
+        &mut ctx.workspace.lock(),
+        project_id,
+        record.clone(),
+        &mut cx,
+    )?;
     Ok(record)
 }
 
@@ -7070,7 +7095,8 @@ fn test_env_open_detection(
     let stored = store
         .as_deref()
         .and_then(|dir| crate::test_env::read_stored(dir, &repo.key).ok().flatten());
-    if let Some(open) = crate::test_env::detecting(&ctx.workspace.lock(), &repo.key, stored.as_ref())
+    if let Some(open) =
+        crate::test_env::detecting(&ctx.workspace.lock(), &repo.key, stored.as_ref())
     {
         return Ok(open);
     }
@@ -7167,16 +7193,17 @@ fn test_env_propose(
         // The key okena opened the session for, should origin have moved.
         repo.key = key;
     }
-    let dir = crate::test_env::store_dir().ok_or_else(|| "okena has no profile folder".to_string())?;
-    let (stored, file) =
-        crate::test_env::propose(&dir, &repo, project_id, config, done, verified, notes).map_err(
-            |problems| {
-                format!(
-                    "the test_env was not kept; fix these and propose again:\n- {}",
-                    problems.join("\n- ")
-                )
-            },
-        )?;
+    let dir =
+        crate::test_env::store_dir().ok_or_else(|| "okena has no profile folder".to_string())?;
+    let (stored, file) = crate::test_env::propose(
+        &dir, &repo, project_id, config, done, verified, notes,
+    )
+    .map_err(|problems| {
+        format!(
+            "the test_env was not kept; fix these and propose again:\n- {}",
+            problems.join("\n- ")
+        )
+    })?;
     let mut started = Vec::new();
     if done {
         for waiting in crate::test_env::take_waiting(&repo.key) {
@@ -7383,14 +7410,19 @@ mod tests {
                 folder: "/notes".into(),
             }),
         });
-        let CommandResult::Err(e) =
-            save_library_outcome(outcome, &config.editor(), &state_version)
+        let CommandResult::Err(e) = save_library_outcome(outcome, &config.editor(), &state_version)
         else {
             panic!("a save that failed must not read as an origin added");
         };
         assert!(e.contains("disk full"), "{e}");
         assert!(
-            settings.lock().active_space().library.freeform.folders.is_empty(),
+            settings
+                .lock()
+                .active_space()
+                .library
+                .freeform
+                .folders
+                .is_empty(),
             "the held settings were rolled back with the file"
         );
         assert_eq!(*state_version.borrow(), 0);
@@ -8971,7 +9003,12 @@ mod tests {
             "t1".into(),
             Arc::new(Terminal::new(
                 "t1".into(),
-                TerminalSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 },
+                TerminalSize {
+                    cols: 80,
+                    rows: 24,
+                    cell_width: 8.0,
+                    cell_height: 16.0,
+                },
                 Arc::new(crate::test_support::StubTransport),
                 "/tmp".into(),
             )),
@@ -14223,7 +14260,10 @@ worktree_setup:
                 let CommandResult::Ok(Some(reply)) = created else {
                     panic!("expected a ready worktree, got {created:?}");
                 };
-                let first_id = reply["project_id"].as_str().expect("project id").to_string();
+                let first_id = reply["project_id"]
+                    .as_str()
+                    .expect("project id")
+                    .to_string();
                 let root = std::path::PathBuf::from(reply["path"].as_str().expect("path"));
 
                 assert_eq!(std::fs::read_to_string(root.join(".env")).unwrap(), "A=1\n");
@@ -14233,9 +14273,18 @@ worktree_setup:
                         .file_type()
                         .is_symlink()
                 );
-                assert_eq!(std::fs::read_to_string(root.join("mine.bin")).unwrap(), "mine");
-                assert!(!root.join("repo-cache.bin").exists(), "the project's hardlink won");
-                assert!(!root.join(".env.secret").exists(), "nothing fetches secrets");
+                assert_eq!(
+                    std::fs::read_to_string(root.join("mine.bin")).unwrap(),
+                    "mine"
+                );
+                assert!(
+                    !root.join("repo-cache.bin").exists(),
+                    "the project's hardlink won"
+                );
+                assert!(
+                    !root.join(".env.secret").exists(),
+                    "nothing fetches secrets"
+                );
 
                 let first_port = {
                     let ws = workspace.lock();
@@ -14250,7 +14299,9 @@ worktree_setup:
                 let expected = format!("A=1\nport={first_port}\n");
                 tokio::time::timeout(Duration::from_secs(20), async {
                     loop {
-                        if std::fs::read_to_string(root.join("hook.out")).ok().as_deref()
+                        if std::fs::read_to_string(root.join("hook.out"))
+                            .ok()
+                            .as_deref()
                             == Some(expected.as_str())
                         {
                             break;
@@ -14274,7 +14325,10 @@ worktree_setup:
                 let CommandResult::Ok(Some(reply)) = created else {
                     panic!("expected a ready worktree, got {created:?}");
                 };
-                let second_id = reply["project_id"].as_str().expect("project id").to_string();
+                let second_id = reply["project_id"]
+                    .as_str()
+                    .expect("project id")
+                    .to_string();
                 let second_port = workspace
                     .lock()
                     .project(&second_id)
@@ -14292,7 +14346,10 @@ worktree_setup:
                 assert_eq!(setup["project_id"], "p1");
                 assert_eq!(setup["sources"]["hardlink"], "project");
                 assert_eq!(setup["sources"]["copy"], "repository");
-                assert_eq!(setup["effective"]["hardlink"], serde_json::json!(["mine.bin"]));
+                assert_eq!(
+                    setup["effective"]["hardlink"],
+                    serde_json::json!(["mine.bin"])
+                );
                 assert_eq!(setup["ports"][0]["port"], second_port);
                 assert_eq!(setup["worktrees"].as_array().expect("worktrees").len(), 2);
 

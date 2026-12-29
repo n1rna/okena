@@ -1,14 +1,20 @@
-//! The Fleet harness view: every piece of work in the active space as a
-//! topic card with its agents. The fleet curator, a standing agent, sorts it
-//! into topics and areas; live session state is drawn over its map. See
+//! The Factory harness view: every piece of work in the active space. It
+//! opens on the factory, the person's lines with their specs (`factory`,
+//! `lines`), or the agents that are on none (`threads`); **All agents** is the
+//! canvas behind it, a card per topic with its agents (`render`). The fleet curator, a standing agent, sorts work into
+//! topics; live session state is drawn over its map. See
 //! `docs/reference/fleet.md`.
 //!
-//! The model is `okena_core::fleet`; this builds its input from the mirror
-//! (`collect`), reads what the mirror lacks — each machine's project runs,
-//! and the projects of the sessions' tickets — and draws it (`render`).
+//! The models are `okena_core::factory_floor` and `okena_core::fleet`; this
+//! builds their input from the mirror (`collect`), and reads what the mirror
+//! lacks: each machine's project runs, and the projects of the sessions'
+//! tickets.
 
 mod collect;
+mod factory;
+mod lines;
 mod render;
+mod threads;
 
 use crate::views::canvas_kit::{self, Drag as CanvasDrag, View};
 use crate::workspace::focus::FocusManager;
@@ -16,9 +22,11 @@ use crate::workspace::state::{WindowId, Workspace};
 use collect::Fetched;
 use gpui::*;
 use okena_core::api::ActionRequest;
-use okena_core::fleet::{FleetGraph, LaneBy, Step, TopicKey};
+use okena_core::factory_floor::{Floor, FloorInput, NeedAction, RevisionRef, Spec, ThreadsOf};
+use okena_core::fleet::{FleetGraph, LaneBy, Step, Topic, TopicKey};
 use okena_core::harness::HarnessSection;
 use okena_core::project_run::ProjectRun;
+use okena_core::project_studio::StudioCentre;
 use okena_core::tasks::Task;
 use okena_transport::client::LOCAL_DAEMON_CONNECTION_ID;
 use okena_transport::remote_action::RemoteActionClient;
@@ -26,7 +34,7 @@ use okena_ui::simple_input::{InputChangedEvent, SimpleInputState};
 use okena_workspace::harness_state::ReturnTo;
 use okena_workspace::request_broker::RequestBroker;
 use okena_workspace::requests::OverlayRequest;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -42,6 +50,19 @@ pub(crate) const DOTS_BELOW_ZOOM: f32 = 0.5;
 
 type Drag = CanvasDrag<TopicKey>;
 
+/// What the view shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Page {
+    /// **Specs**: what needs you, then the lines with their specs.
+    Factory,
+    /// **Threads**: the agents on no spec.
+    Threads(ThreadsOf),
+    /// A line's page, by id; `None` is Unsorted.
+    Line(Option<String>),
+    /// **All agents**: the canvas of topics.
+    Canvas,
+}
+
 pub struct FleetView {
     /// The local daemon's client.
     client: RemoteActionClient,
@@ -50,6 +71,32 @@ pub struct FleetView {
     request_broker: Entity<RequestBroker>,
     window_id: WindowId,
     terminals: okena_terminal::TerminalsRegistry,
+    /// Kept while a studio or a terminal is open, so coming back is to the
+    /// page it was opened from.
+    page: Page,
+    /// The last of **Specs** and **Threads** that was shown: what a line's
+    /// page and the canvas go back to.
+    home: Page,
+    /// Whether the software factory is on: without it the canvas is the view.
+    factory: bool,
+    /// The thread the keyboard is on, or whose terminal was opened last.
+    thread: Option<String>,
+    /// How far the page is scrolled, and whether it is to show `thread`.
+    scroll: ScrollHandle,
+    reveal: Rc<Cell<bool>>,
+    /// The spec an agent is being started on, by its work.
+    starting: Option<String>,
+    /// The session just started, whose terminal opens once it is here.
+    awaited: Option<String>,
+    /// The form of a line, while one is made or changed.
+    form: Option<lines::LineForm>,
+    /// **Remove** was pressed on the line's page: it asks once more.
+    removing: bool,
+    /// What a line is being chosen for: a spec by its work, a thread by its
+    /// session.
+    placing: Option<String>,
+    /// An edit of the lines is on its way to the daemon.
+    saving: bool,
     fetched: Fetched,
     tickets_at: Option<Instant>,
     reading: bool,
@@ -76,11 +123,8 @@ pub struct FleetView {
     selected: Option<TopicKey>,
     /// What the fleet is narrowed to.
     filter: Entity<SimpleInputState>,
-    /// The answer box, open for one session.
-    answering: Option<(String, Entity<SimpleInputState>)>,
-    sending: bool,
     remote_manager: Option<Entity<okena_remote_client::RemoteConnectionManager>>,
-    /// The live terminal of the agent last clicked, beside the canvas.
+    /// The live terminal of the agent last clicked, beside the page.
     pub(super) drawer: Option<Entity<crate::views::terminal_drawer::TerminalDrawer>>,
     _drawer_events: Option<Subscription>,
     pub(super) drawer_width: f32,
@@ -141,6 +185,18 @@ impl FleetView {
             request_broker,
             window_id,
             terminals,
+            page: Page::Factory,
+            home: Page::Factory,
+            factory: true,
+            thread: None,
+            scroll: ScrollHandle::new(),
+            reveal: Rc::default(),
+            starting: None,
+            awaited: None,
+            form: None,
+            removing: false,
+            placing: None,
+            saving: false,
             fetched: Fetched::default(),
             tickets_at: None,
             reading: false,
@@ -156,8 +212,6 @@ impl FleetView {
             focus_pending: true,
             selected: None,
             filter,
-            answering: None,
-            sending: false,
             remote_manager,
             drawer: None,
             _drawer_events: None,
@@ -166,7 +220,7 @@ impl FleetView {
         }
     }
 
-    /// Show `project_id`'s live terminal beside the canvas. False when it
+    /// Show `project_id`'s live terminal beside the page. False when it
     /// has none to show; the caller then leaves for its column.
     pub(super) fn open_drawer(
         &mut self,
@@ -341,10 +395,11 @@ impl FleetView {
                     if let Some(tasks) = tasks {
                         this.tickets_at = Some(Instant::now());
                         crate::views::known_tasks::remember(&tasks, cx);
-                        this.fetched.tasks = tasks
-                            .into_iter()
-                            .map(|t| (t.id.external_id.clone(), t))
-                            .collect();
+                        // One a provider did not answer for this time keeps
+                        // what was known of it.
+                        this.fetched
+                            .tasks
+                            .extend(tasks.into_iter().map(|t| (t.id.external_id.clone(), t)));
                         cx.notify();
                     }
                     this.sort_if_changed(false, cx);
@@ -391,7 +446,8 @@ impl FleetView {
             return;
         }
         let space = self.space_name(cx);
-        let snapshot = collect::snapshot(&collected, &space, |m| {
+        let labels = crate::views::known_tasks::labels(cx).into_owned();
+        let snapshot = collect::snapshot(&collected, &space, &labels, |m| {
             crate::views::host_route::host_name(m, cx)
         });
         if !force {
@@ -488,6 +544,70 @@ impl FleetView {
             at.insert(key.clone(), origin);
         }
         (graph, collected, at)
+    }
+
+    /// The factory: the same work as lines and their specs.
+    fn floor(&self, cx: &App) -> (Floor, collect::Collected) {
+        let ws = self.workspace.read(cx);
+        let collected = collect::collect(ws, &self.terminals, &self.fetched);
+        let runs = collect::space_runs(ws, &self.fetched.runs);
+        let factories = cx
+            .try_global::<okena_views_sidebar::GlobalFactory>()
+            .map(|all| collect::space_factories(ws, all))
+            .unwrap_or_default();
+        // What started since the last sort is with its own work already.
+        let map = okena_state::spec_index::SpecIndex::new(ws.projects())
+            .place_new(self.map(), false)
+            .filter(|_| self.map().is_some());
+        let mut floor = okena_core::factory_floor::build(&FloorInput {
+            fleet: &collect::without_standing_starters(ws, &collected.input),
+            map: map.as_ref(),
+            book: &self.shown_book(cx),
+            runs: &runs,
+            factories: &factories,
+            links: &collected.links,
+            labels: &crate::views::known_tasks::labels(cx),
+        });
+        // As the sidebar has it: okena's own agents are not yours to follow.
+        floor.threads.retain(|t| {
+            !ws.project(&t.session)
+                .is_some_and(|p| collect::is_standing(ws, p))
+        });
+        (floor, collected)
+    }
+
+    /// Keep to the canvas while the factory is off, and open on the factory
+    /// once it is on.
+    fn follow_factory(&mut self, cx: &App) {
+        let on = okena_views_sidebar::factory_here(cx);
+        if self.factory == on {
+            return;
+        }
+        self.factory = on;
+        self.page = if on { self.home.clone() } else { Page::Canvas };
+        self.form = None;
+        self.removing = false;
+        self.placing = None;
+        // What had the keyboard may be gone.
+        self.focus_pending = true;
+    }
+
+    /// Go to another page of the view.
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        match &page {
+            Page::Factory => self.home = Page::Factory,
+            Page::Threads(_) => self.home = Page::Threads(ThreadsOf::All),
+            Page::Line(_) | Page::Canvas => {}
+        }
+        if self.page != page {
+            self.scroll = ScrollHandle::new();
+        }
+        self.page = page;
+        self.form = None;
+        self.removing = false;
+        self.placing = None;
+        // What had the keyboard (a form, the filter) may be gone.
+        self.take_focus(cx);
     }
 
     // ─── Viewport ───────────────────────────────────────────────────────────
@@ -629,22 +749,107 @@ impl FleetView {
         });
     }
 
+    /// An agent's terminal beside the page; one with none to show leaves for
+    /// its column.
+    fn open_terminal(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.awaited = None;
+        self.thread = Some(session.to_string());
+        if !self.open_drawer(session, window, cx) {
+            self.open_session(session, cx);
+        }
+    }
+
+    /// Open a spec on its page, the same one with a project behind it or not.
+    fn open_spec(&self, work: &str, cx: &mut Context<Self>) {
+        let (floor, collected) = self.floor(cx);
+        let Some(spec) = floor.spec(work) else {
+            return;
+        };
+        let Some(centre) = spec_centre(spec) else {
+            return;
+        };
+        let project = spec.project.as_ref();
+        let run_on = project.and_then(|p| collected.run_machines.get(&p.group));
+        // With no run, the machine its agents are on.
+        let machine = run_on.cloned().or_else(|| {
+            let on = &collected.input.sessions;
+            on.iter()
+                .find(|s| Some(&s.id) == spec.sessions.first())
+                .map(|s| s.machine.clone())
+        });
+        // Nobody on it: the machine that keeps its revision.
+        let machine = machine.or_else(|| spec.revision.as_ref().map(|r| r.machine.clone()));
+        self.open_studio_on(centre, machine, cx);
+    }
+
+    /// Open a revision of a spec, on the machine that keeps it: over the
+    /// spec's page, unless its project is built on another machine: then over
+    /// the studio of one of its sessions there, else on its own.
+    fn open_revision(&self, work: &str, revision: &RevisionRef, cx: &mut Context<Self>) {
+        let (floor, collected) = self.floor(cx);
+        let Some(spec) = floor.spec(work) else {
+            return;
+        };
+        let elsewhere = spec.project.as_ref().is_some_and(|p| {
+            let run_on = collected.run_machines.get(&p.group);
+            run_on.is_some_and(|m| *m != revision.machine)
+        });
+        let project = spec_centre(spec).filter(|_| !elsewhere);
+        let session = spec.sessions.iter().find(|id| {
+            let mut on = collected.input.sessions.iter();
+            on.any(|s| s.id == **id && s.machine == revision.machine)
+        });
+        let session = session.filter(|_| project.is_none()).cloned();
+        self.leave_for(session.as_deref().unwrap_or_default(), cx);
+        let request = OverlayRequest::SpecRevision {
+            connection_id: Some(revision.machine.clone())
+                .filter(|m| m != LOCAL_DAEMON_CONNECTION_ID),
+            revision: revision.id.clone(),
+            project,
+            session,
+        };
+        self.request_broker.update(cx, |broker, cx| {
+            broker.push_overlay_request(request, cx);
+        });
+    }
+
+    /// Do the one thing a spec asks for.
+    fn act_on(&mut self, work: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (floor, _) = self.floor(cx);
+        let need = floor.spec(work).and_then(|s| s.need.as_ref());
+        match need.map(|n| &n.action) {
+            Some(NeedAction::Session(id)) => self.open_terminal(id, window, cx),
+            Some(NeedAction::Revision(revision)) => self.open_revision(work, revision, cx),
+            Some(NeedAction::Open) => self.open_spec(work, cx),
+            None => {}
+        }
+    }
+
     /// Open a task manager project's studio, on the machine its run is on.
     fn open_project_studio(
         &self,
         provider: &str,
         group: &str,
         title: &str,
-        collected: &collect::Collected,
+        machine: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let machine = collected.run_machines.get(group).cloned();
-        let centre = okena_core::project_studio::StudioCentre {
+        let centre = StudioCentre {
             provider: provider.to_string(),
             group_id: group.to_string(),
             title: title.to_string(),
             url: None,
+            change: None,
         };
+        self.open_studio_on(centre, machine, cx);
+    }
+
+    fn open_studio_on(
+        &self,
+        centre: StudioCentre,
+        machine: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let connection_id = machine.filter(|m| m != LOCAL_DAEMON_CONNECTION_ID);
         self.leave_for("", cx);
         self.request_broker.update(cx, |broker, cx| {
@@ -664,13 +869,17 @@ impl FleetView {
     /// else its first link in the browser.
     fn open_topic(&self, key: &TopicKey, cx: &mut Context<Self>) {
         let (graph, collected, _) = self.model(cx);
-        let Some(topic) = graph.topics.iter().find(|t| &t.key == key) else {
-            return;
-        };
+        if let Some(topic) = graph.topics.iter().find(|t| &t.key == key) {
+            self.open_known(topic, &collected, cx);
+        }
+    }
+
+    fn open_known(&self, topic: &Topic, collected: &collect::Collected, cx: &mut Context<Self>) {
         let first = topic.rows.first().map(|r| r.session_id.clone());
-        match key {
+        let machine = |group: &str| collected.run_machines.get(group).cloned();
+        match &topic.key {
             TopicKey::Project { provider, group } => {
-                self.open_project_studio(provider, group, &topic.title, &collected, cx);
+                self.open_project_studio(provider, group, &topic.title, machine(group), cx);
             }
             TopicKey::Curated { .. } => {
                 let links = topic
@@ -693,7 +902,7 @@ impl FleetView {
                     } else {
                         name
                     };
-                    self.open_project_studio(&provider, &id, &title, &collected, cx);
+                    self.open_project_studio(&provider, &id, &title, machine(&id), cx);
                 } else if let Some(id) = first {
                     self.open_studio(&id, on_change, cx);
                 } else if let Some(url) = links.iter().find_map(|l| l.url()) {
@@ -727,8 +936,57 @@ impl FleetView {
 impl FleetView {
     // ─── Keyboard ───────────────────────────────────────────────────────────
 
-    /// The keys of the canvas, while neither the filter nor an answer box has
-    /// the keyboard: arrows move between topics, Enter opens one, `/` goes to
+    /// The keys of the factory and a line's page: `1`–`9` do what a card that
+    /// needs you asks for, up and down go through the threads and Enter opens
+    /// one, Esc closes what is open and then goes back a page.
+    fn page_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &event.keystroke.modifiers;
+        if m.platform || m.control || m.alt || m.function {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" if self.drawer.is_some() => {
+                cx.stop_propagation();
+                self.close_drawer(window, cx);
+            }
+            "escape" if self.form.is_some() => {
+                cx.stop_propagation();
+                self.close_form(window, cx);
+            }
+            "escape" if self.placing.is_some() || self.removing => {
+                cx.stop_propagation();
+                self.placing = None;
+                self.removing = false;
+                cx.notify();
+            }
+            "escape" if self.page != self.home => {
+                cx.stop_propagation();
+                self.show(self.home.clone(), cx);
+            }
+            key @ ("up" | "down") if self.page != Page::Factory => {
+                cx.stop_propagation();
+                self.step_thread(key == "down", cx);
+            }
+            "enter" => {
+                if let Some(session) = self.thread_at(cx) {
+                    cx.stop_propagation();
+                    self.open_terminal(&session, window, cx);
+                }
+            }
+            digit if self.page == Page::Factory && digit.len() == 1 => {
+                let Some(i) = digit.parse::<usize>().ok().and_then(|d| d.checked_sub(1)) else {
+                    return;
+                };
+                if let Some(work) = self.floor(cx).0.needs.get(i).map(|n| n.work.clone()) {
+                    cx.stop_propagation();
+                    self.act_on(&work, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The keys of the canvas, while the filter does not have the keyboard: arrows move between topics, Enter opens one, `/` goes to
     /// the filter, `1`–`9` open what needs you, Esc drops the selection.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
@@ -833,91 +1091,32 @@ impl FleetView {
         self.selected = Some(next);
         cx.notify();
     }
-
-    // ─── Answering ──────────────────────────────────────────────────────────
-
-    /// Open (or shut) the answer box for `session`.
-    fn toggle_answer(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.answering.as_ref().is_some_and(|(s, _)| s == session) {
-            self.answering = None;
-            window.focus(&self.focus_handle, cx);
-        } else {
-            let input =
-                cx.new(|cx| SimpleInputState::new(cx).placeholder("Type your answer, then Enter"));
-            input.update(cx, |i, cx| i.focus(window, cx));
-            self.answering = Some((session.to_string(), input));
-        }
-        cx.notify();
-    }
-
-    /// Send what the answer box holds.
-    fn submit_answer(&mut self, cx: &mut Context<Self>) {
-        let Some((session, input)) = self.answering.clone() else {
-            return;
-        };
-        let text = input.read(cx).value().to_string();
-        self.send(&session, text, cx);
-    }
-
-    /// Tell the agent in `session` something, as the studio's answer box
-    /// does: through the daemon that owns it.
-    fn send(&mut self, session: &str, text: String, cx: &mut Context<Self>) {
-        let text = text.trim().to_string();
-        if text.is_empty() || self.sending {
-            return;
-        }
-        let machine = collect::machine_of(
-            self.workspace
-                .read(cx)
-                .project(session)
-                .and_then(|p| p.connection_id.as_deref()),
-        );
-        let Some(client) = self.client_for(&machine, cx) else {
-            crate::views::panels::toast::ToastManager::error(
-                format!(
-                    "{} is not connected",
-                    crate::views::host_route::host_name(&machine, cx)
-                ),
-                cx,
-            );
-            return;
-        };
-        let project_id = okena_transport::client::strip_prefix(session, client.connection_id());
-        self.sending = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = crate::blocking::unblock(move || {
-                client.post_action(ActionRequest::AgentSendInstruction { project_id, text })
-            })
-            .await;
-            cx.update(|cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.sending = false;
-                    match result {
-                        Ok(_) => {
-                            this.answering = None;
-                            crate::views::panels::toast::ToastManager::success(
-                                "Sent to the agent",
-                                cx,
-                            );
-                        }
-                        Err(e) => crate::views::panels::toast::ToastManager::error(
-                            format!("Could not reach the agent: {e}"),
-                            cx,
-                        ),
-                    }
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
-    }
 }
 
 impl Focusable for FleetView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// What the studio of `spec`'s project is centred on.
+fn spec_centre(spec: &Spec) -> Option<StudioCentre> {
+    let Some(project) = &spec.project else {
+        let change = spec.change.clone()?;
+        return Some(StudioCentre::of_change(change, spec.title.clone()));
+    };
+    let title = if project.name.is_empty() {
+        &spec.title
+    } else {
+        &project.name
+    };
+    Some(StudioCentre {
+        provider: project.provider.clone(),
+        group_id: project.group.clone(),
+        title: title.clone(),
+        url: None,
+        change: None,
+    })
 }
 
 /// `view` moved just enough to show `rect` (canvas units) on a screen of
@@ -985,7 +1184,7 @@ fn fitted(
 
 #[cfg(test)]
 mod tests {
-    use super::FleetView;
+    use super::{FleetView, LOCAL_DAEMON_CONNECTION_ID, Page, RemoteActionClient, ThreadsOf};
     use crate::settings::{GlobalSettings, SettingsState};
     use crate::theme::{AppTheme, GlobalTheme, ThemeMode};
     use crate::workspace::focus::FocusManager;
@@ -996,6 +1195,7 @@ mod tests {
     use okena_core::fleet::TopicKey;
     use okena_core::harness::HarnessSection;
     use okena_core::project_run::ProjectRun;
+    use okena_core::project_studio::StudioCentre;
     use okena_workspace::harness_state::{self, ReturnTo};
     use okena_workspace::requests::OverlayRequest;
 
@@ -1010,9 +1210,58 @@ mod tests {
         .unwrap()
     }
 
-    /// A fleet of `projects` drawn in a window, and the broker it asks to
-    /// open things through.
+    /// This machine's daemon on `port`; nothing answers on 1.
+    fn config(port: u16) -> okena_transport::RemoteConnectionConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": LOCAL_DAEMON_CONNECTION_ID, "name": "test", "host": "127.0.0.1", "port": port,
+        }))
+        .unwrap()
+    }
+
+    /// `p` as the mirror has it from this machine's daemon, with a terminal.
+    fn here(mut p: ProjectData) -> ProjectData {
+        p.layout = Some(
+            serde_json::from_value(serde_json::json!({
+                "type": "terminal", "terminal_id": format!("t-{}", p.id),
+            }))
+            .unwrap(),
+        );
+        p.id = here_id(&p.id);
+        p.connection_id = Some(LOCAL_DAEMON_CONNECTION_ID.into());
+        p.started_by = p.started_by.map(|by| here_id(&by));
+        p
+    }
+
+    fn here_id(id: &str) -> String {
+        format!("remote:{LOCAL_DAEMON_CONNECTION_ID}:{id}")
+    }
+
+    /// Whose terminal is beside the page.
+    fn drawer(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> Option<String> {
+        view.read_with(cx, |v, cx| {
+            let drawer = v.drawer.as_ref()?;
+            Some(drawer.read(cx).project_id().to_string())
+        })
+    }
+
+    /// The canvas of `projects`, behind **All agents**.
     fn fleet(
+        projects: Vec<ProjectData>,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<FleetView>,
+        Entity<RequestBroker>,
+        &mut VisualTestContext,
+    ) {
+        let (view, broker, cx) = factory(projects, cx);
+        view.update(cx, |view, cx| view.show(Page::Canvas, cx));
+        cx.run_until_parked();
+        (view, broker, cx)
+    }
+
+    /// The view of `projects` drawn in a window, and the broker it asks to
+    /// open things through.
+    fn factory(
         projects: Vec<ProjectData>,
         cx: &mut TestAppContext,
     ) -> (
@@ -1027,37 +1276,40 @@ mod tests {
             cx.set_global(okena_ui::theme::GlobalThemeProvider(crate::theme::theme));
             let settings = cx.new(|_| SettingsState::new(Default::default()));
             cx.set_global(GlobalSettings(settings));
+            // The terminal pane in the drawer reads its settings from here.
+            cx.set_global(okena_extensions::ExtensionSettingsStore::new(
+                |_, _| None,
+                |_, _, _| {},
+            ));
             let harness = cx.new(|_| harness_state::HarnessState::new());
             cx.set_global(harness_state::GlobalHarnessState(harness));
+            // The software factory is on.
+            cx.set_global(okena_views_sidebar::GlobalFactory(
+                [(LOCAL_DAEMON_CONNECTION_ID.to_string(), Default::default())].into(),
+            ));
             harness_state::set_active_harness(WindowId::Main, Some(HarnessSection::Fleet), cx);
         });
         let mut data = WorkspaceData::empty();
         data.project_order = projects.iter().map(|p| p.id.clone()).collect();
         data.projects = projects;
         let broker = cx.new(|_| RequestBroker::new());
-        let config = okena_transport::RemoteConnectionConfig {
-            id: "test".into(),
-            name: "test".into(),
-            host: "127.0.0.1".into(),
-            port: 1,
-            saved_token: None,
-            token_obtained_at: None,
-            tls: false,
-            pinned_cert_sha256: None,
-            local_endpoint: None,
-            ssh: None,
-            share_through: false,
-        };
         let b = broker.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| {
+            let terminals: okena_terminal::TerminalsRegistry = Default::default();
+            let manager = cx.new(|cx| {
+                let mut m =
+                    okena_remote_client::RemoteConnectionManager::new(terminals.clone(), cx);
+                m.add_connection(config(1), cx).unwrap();
+                m
+            });
             FleetView::new(
-                okena_transport::remote_action::RemoteActionClient::new(config, "t".into()),
+                RemoteActionClient::new(config(1), "t".into()),
                 cx.new(|_| Workspace::new(data)),
                 cx.new(|_| FocusManager::new()),
                 b,
                 WindowId::Main,
-                Default::default(),
-                None,
+                terminals,
+                Some(manager),
                 cx,
             )
         });
@@ -1212,6 +1464,630 @@ mod tests {
         view.update_in(cx, |view, window, _| {
             assert!(view.focus_handle.is_focused(window))
         });
+    }
+
+    /// Click the element a test finds by `selector`.
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// A line that takes every change with the word `erp`.
+    fn erp_line(cx: &mut VisualTestContext) {
+        let mut book = okena_core::lines::LineBook::default();
+        let mut line = okena_core::lines::Line {
+            id: "erp".into(),
+            title: "ERP".into(),
+            ..Default::default()
+        };
+        line.rules.changes = vec!["erp".into()];
+        book.lines.push(line);
+        cx.update(|_, cx| super::lines::show_book(book, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn without_the_factory_the_canvas_is_the_view(cx: &mut TestAppContext) {
+        let (view, _, cx) = factory(vec![session("s1", "NAN-1")], cx);
+        assert!(cx.debug_bounds("factory-page").is_some());
+        let turn = |on: bool, cx: &mut VisualTestContext| {
+            let on = on.then(|| (LOCAL_DAEMON_CONNECTION_ID.to_string(), Default::default()));
+            cx.update(|window, cx| {
+                cx.set_global(okena_views_sidebar::GlobalFactory(on.into_iter().collect()));
+                window.refresh();
+            });
+            cx.run_until_parked();
+        };
+        turn(false, cx);
+        view.update(cx, |v, _| assert_eq!(v.page, Page::Canvas));
+        assert!(cx.debug_bounds("factory-page").is_none());
+        assert!(cx.debug_bounds("fleet-factory").is_none());
+        turn(true, cx);
+        assert!(cx.debug_bounds("factory-page").is_some());
+    }
+
+    #[gpui::test]
+    fn work_without_a_spec_has_a_tile_that_opens_its_agent(cx: &mut TestAppContext) {
+        let (view, _, cx) = factory(vec![here(session("s1", "NAC-840"))], cx);
+        let mut line = okena_core::lines::Line {
+            id: "bugs".into(),
+            title: "Bugs".into(),
+            ..Default::default()
+        };
+        line.rules.tickets = vec!["NAC".into()];
+        let mut book = okena_core::lines::LineBook::default();
+        book.lines.push(line.clone());
+        line.id = "support".into();
+        book.ideas.push(okena_core::lines::LineIdea {
+            line,
+            work: vec![("ticket:NAC-841".into(), "A mail".into())],
+        });
+        cx.update(|_, cx| super::lines::show_book(book, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("factory-idea-yes-support").is_some());
+        assert!(cx.debug_bounds("factory-idea-no-support").is_some());
+        assert!(cx.debug_bounds("factory-open-unsorted").is_none());
+        click("factory-loose-ticket:NAC-840", cx);
+        assert_eq!(drawer(&view, cx), Some(here_id("s1")));
+    }
+
+    /// What the curator publishes: one group, with the topic of `change`.
+    fn sorted(change: &str, enabled: bool) -> super::collect::CuratorStatus {
+        serde_json::from_value(serde_json::json!({
+            "enabled": enabled, "min_minutes": 5, "sorting": false,
+            "map": {
+                "areas": [{ "id": "receivables", "title": "Receivables" }],
+                "topics": [{
+                    "id": "t", "area": "receivables", "title": "T", "summary": "s",
+                    "state": "in_progress", "links": [{ "kind": "change", "id": change }],
+                }],
+            },
+        }))
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn without_lines_the_specs_are_in_the_curators_groups(cx: &mut TestAppContext) {
+        let (view, _, cx) = factory(vec![on_change("a", "debtors"), on_change("b", "lab")], cx);
+        let on = |view: &Entity<FleetView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, cx| {
+                let floor = v.floor(cx).0;
+                (floor.lines.len(), floor.unsorted.specs.len())
+            })
+        };
+        assert_eq!(on(&view, cx), (0, 2));
+        assert!(cx.debug_bounds("factory-resort").is_none());
+        view.update(cx, |v, cx| {
+            v.fetched.curator = Some(sorted("debtors", true));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(on(&view, cx), (1, 1));
+        assert!(cx.debug_bounds("factory-resort").is_some());
+        // No line yet: nothing on its page to change.
+        click("factory-open-receivables", cx);
+        assert!(cx.debug_bounds("factory-edit-rules").is_none());
+        // The person's own lines come first.
+        erp_line(cx);
+        view.read_with(cx, |v, cx| {
+            let floor = v.floor(cx).0;
+            assert_eq!(floor.lines.len(), 1);
+            assert!(floor.line(Some("erp")).is_some());
+        });
+    }
+
+    fn on_change(id: &str, change: &str) -> ProjectData {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("agent {id}"), "path": "/agents",
+            "spec_change": change,
+        }))
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn from_the_factory_to_a_line_to_a_spec_and_back(cx: &mut TestAppContext) {
+        let (view, broker, cx) = factory(
+            vec![on_change("s1", "add-erp-lab"), session("s2", "NAN-2")],
+            cx,
+        );
+        let page = |view: &Entity<FleetView>, cx: &mut VisualTestContext| {
+            view.update(cx, |v, _| v.page.clone())
+        };
+        assert_eq!(page(&view, cx), Page::Factory, "it opens on the factory");
+        erp_line(cx);
+
+        click("factory-open-erp", cx);
+        let erp = Page::Line(Some("erp".into()));
+        assert_eq!(page(&view, cx), erp);
+        click("factory-open-spec-change:add-erp-lab", cx);
+        match &broker.update(cx, |b, _| b.drain_overlay_requests())[..] {
+            [
+                OverlayRequest::ProjectStudio {
+                    connection_id: None,
+                    centre,
+                },
+            ] => assert_eq!(
+                *centre,
+                StudioCentre::of_change("add-erp-lab", "Add erp lab"),
+                "no project yet, and the same page"
+            ),
+            other => panic!("unexpected requests: {other:?}"),
+        }
+        let back = cx.update(|_, cx| harness_state::return_to(WindowId::Main, cx));
+        assert_eq!(back.map(|b| b.section), Some(HarnessSection::Fleet));
+
+        // The studio closed: the line it was opened from, with the keyboard.
+        cx.update(|_, cx| harness_state::set_return_to(WindowId::Main, None, cx));
+        cx.run_until_parked();
+        assert_eq!(page(&view, cx), erp);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(page(&view, cx), Page::Factory);
+
+        // The canvas is behind All agents, and Factory comes back.
+        click("factory-all-agents", cx);
+        assert_eq!(page(&view, cx), Page::Canvas);
+        assert!(cx.debug_bounds("factory-page").is_none());
+        click("fleet-factory", cx);
+        assert_eq!(page(&view, cx), Page::Factory);
+        assert!(cx.debug_bounds("factory-page").is_some());
+    }
+
+    #[gpui::test]
+    fn a_spec_with_a_run_opens_its_project_studio_on_the_runs_machine(cx: &mut TestAppContext) {
+        let (view, broker, cx) = factory(vec![session("s1", "NAN-1")], cx);
+        let run: ProjectRun = serde_json::from_value(serde_json::json!({
+            "id": "run1", "created_at": 0,
+            "spec": { "provider": "linear", "group_id": "p9", "group_name": "Lab",
+                      "change": "add-erp-lab" },
+            "tickets": [{ "issue_id": "i1", "key": "NAN-1", "session": "s1" }],
+        }))
+        .unwrap();
+        view.update(cx, |view, cx| {
+            view.fetched.runs = vec![("devbox".into(), run)];
+            cx.notify();
+        });
+        click("factory-spec-change:add-erp-lab", cx);
+        match &broker.update(cx, |b, _| b.drain_overlay_requests())[..] {
+            [
+                OverlayRequest::ProjectStudio {
+                    connection_id,
+                    centre,
+                },
+            ] => {
+                assert_eq!(connection_id.as_deref(), Some("devbox"));
+                assert_eq!(
+                    (centre.group_id.as_str(), centre.title.as_str()),
+                    ("p9", "Lab")
+                );
+            }
+            other => panic!("unexpected requests: {other:?}"),
+        }
+    }
+
+    /// `machine` keeps a proposed revision of `add-erp-lab`, whose owner is
+    /// closed.
+    fn proposed(machine: &str, cx: &mut VisualTestContext) {
+        let revision = serde_json::from_value(serde_json::json!({
+            "id": "add-erp-lab/2", "root": "spec:store:plans", "change": "add-erp-lab",
+            "number": 2, "summary": "Rows, not cards", "proposed_at": 0,
+        }))
+        .unwrap();
+        cx.update(|_, cx| {
+            crate::views::factory_mirror::change(machine, cx, |s| {
+                s.revisions = vec![revision];
+                s.owners = vec![okena_core::factory::SpecOwner {
+                    root: "spec:store:plans".into(),
+                    change: "add-erp-lab".into(),
+                    session: "gone".into(),
+                }];
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// What a click on `clicked` asks to open the revision with: its machine,
+    /// the project, the session.
+    fn asked(
+        clicked: &'static str,
+        broker: &Entity<RequestBroker>,
+        cx: &mut VisualTestContext,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        click(clicked, cx);
+        let mut requests = broker.update(cx, |b, _| b.drain_overlay_requests());
+        assert_eq!(requests.len(), 1, "{clicked}: {requests:?}");
+        match requests.pop() {
+            Some(OverlayRequest::SpecRevision {
+                connection_id,
+                revision,
+                project,
+                session,
+            }) => {
+                assert_eq!(revision, "add-erp-lab/2");
+                (
+                    connection_id,
+                    project.map(|p| p.change.unwrap_or(p.group_id)),
+                    session,
+                )
+            }
+            other => panic!("{clicked}: {other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn review_opens_the_revision_from_the_floor_and_the_line(cx: &mut TestAppContext) {
+        let (_, broker, cx) = factory(vec![on_change("s1", "add-erp-lab")], cx);
+        erp_line(cx);
+        proposed(okena_transport::client::LOCAL_DAEMON_CONNECTION_ID, cx);
+        // No task project: over the spec's page all the same.
+        let over_spec = (None, Some("add-erp-lab".to_string()), None);
+        for button in ["factory-need-0", "factory-spec-change:add-erp-lab"] {
+            assert_eq!(asked(button, &broker, cx), over_spec);
+        }
+        click("factory-open-erp", cx);
+        for button in [
+            "factory-review-change:add-erp-lab",
+            "factory-Revision-change:add-erp-lab",
+        ] {
+            assert_eq!(asked(button, &broker, cx), over_spec);
+        }
+        // The spec itself is still a click away.
+        click("factory-open-spec-change:add-erp-lab", cx);
+        let requests = broker.update(cx, |b, _| b.drain_overlay_requests());
+        assert!(matches!(
+            requests[..],
+            [OverlayRequest::ProjectStudio { .. }]
+        ));
+    }
+
+    #[gpui::test]
+    fn a_revision_opens_over_its_run_and_with_nothing_open_on_its_own(cx: &mut TestAppContext) {
+        let (view, broker, cx) = factory(vec![], cx);
+        proposed("devbox", cx);
+        let devbox = Some("devbox".to_string());
+        for button in ["factory-need-0", "factory-spec-change:add-erp-lab"] {
+            let over_spec = (devbox.clone(), Some("add-erp-lab".to_string()), None);
+            assert_eq!(asked(button, &broker, cx), over_spec);
+        }
+
+        let run: ProjectRun = serde_json::from_value(serde_json::json!({
+            "id": "run1", "created_at": 0,
+            "spec": { "provider": "linear", "group_id": "p9", "group_name": "Lab",
+                      "change": "add-erp-lab" },
+        }))
+        .unwrap();
+        let on = |machine: &str, cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.fetched.runs = vec![(machine.into(), run.clone())];
+                cx.notify();
+            });
+        };
+        on("devbox", cx);
+        let over_run = (devbox.clone(), Some("p9".to_string()), None);
+        assert_eq!(asked("factory-need-0", &broker, cx), over_run);
+        // The run is elsewhere: that machine does not know the revision.
+        on("laptop", cx);
+        assert_eq!(asked("factory-need-0", &broker, cx), (devbox, None, None));
+    }
+
+    /// The threads the page lists, by session, in order.
+    fn rows(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |v, cx| {
+            let of = match &v.page {
+                Page::Threads(of) => of.clone(),
+                Page::Line(id) => ThreadsOf::Line(id.clone()),
+                other => panic!("no threads on {other:?}"),
+            };
+            let (floor, _) = v.floor(cx);
+            let rows = floor.threads_of(&of).into_iter();
+            rows.map(|(_, t)| t.session.clone()).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_switch_goes_between_specs_and_threads_and_is_remembered(cx: &mut TestAppContext) {
+        let mut orchestrator = session("orch", "NAN-9");
+        orchestrator.agent_purpose = Some(okena_core::harness::AgentPurpose::Orchestrator);
+        let mut its = session("its", "NAN-8");
+        its.started_by = Some("orch".into());
+        let mut under = session("s4", "NAN-4");
+        under.started_by = Some("its".into());
+        let (view, _, cx) = factory(
+            vec![
+                on_change("s1", "add-erp-lab"),
+                session("s2", "NAN-2"),
+                orchestrator,
+                its,
+                under,
+            ],
+            cx,
+        );
+        erp_line(cx);
+        // Work with no spec is on the factory too, on its line's card.
+        assert!(cx.debug_bounds("factory-open-erp").is_some());
+        assert!(cx.debug_bounds("factory-open-unsorted").is_some());
+        assert!(cx.debug_bounds("factory-thread-s2").is_none());
+
+        click("factory-show-threads", cx);
+        // Not the one on the spec, nor the orchestrator; what that started is.
+        assert_eq!(rows(&view, cx), ["its", "s4", "s2"]);
+        assert!(cx.debug_bounds("factory-thread-s2").is_some());
+        assert!(cx.debug_bounds("factory-open-erp").is_none());
+
+        // The canvas and the way back: still the threads.
+        click("factory-all-agents", cx);
+        click("fleet-factory", cx);
+        assert!(cx.debug_bounds("factory-threads").is_some());
+        click("factory-show-specs", cx);
+        assert!(cx.debug_bounds("factory-open-erp").is_some());
+    }
+
+    #[gpui::test]
+    fn a_lines_card_opens_its_threads_and_esc_shows_all(cx: &mut TestAppContext) {
+        let mut in_erp = session("s2", "NAN-2");
+        in_erp.started_by = Some("s1".into());
+        let (view, _, cx) = factory(
+            vec![session("s1", "NAN-1"), in_erp, session("s3", "NAN-3")],
+            cx,
+        );
+        erp_line(cx);
+        cx.update(|_, cx| {
+            let mut book = cx
+                .global::<okena_views_sidebar::GlobalFactory>()
+                .book()
+                .unwrap()
+                .clone();
+            book.pins.insert("ticket:NAN-1".into(), "erp".into());
+            super::lines::show_book(book, cx)
+        });
+        click("factory-threads-erp", cx);
+        assert_eq!(rows(&view, cx), ["s1", "s2"]);
+        click("factory-threads-of-unsorted", cx);
+        assert_eq!(rows(&view, cx), ["s3"]);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(rows(&view, cx).len(), 3);
+        // The line's own page lists the same.
+        view.update(cx, |v, cx| v.show(Page::Line(Some("erp".into())), cx));
+        assert_eq!(rows(&view, cx), ["s1", "s2"]);
+        click("factory-thread-s1", cx);
+        cx.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
+    fn a_threads_row_opens_its_terminal_beside_the_list(cx: &mut TestAppContext) {
+        let (view, _, cx) = factory(
+            ["a", "b", "c"]
+                .map(|id| here(session(id, &format!("NAN-{id}"))))
+                .to_vec(),
+            cx,
+        );
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        click("factory-show-threads", cx);
+        click("factory-thread-remote:local-daemon:b", cx);
+        assert_eq!(drawer(&view, cx), Some(here_id("b")));
+        let typing = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, window, _| !v.focus_handle.is_focused(window))
+        };
+        assert!(typing(cx), "the terminal has the keyboard");
+        // On to the next one: the list is still there.
+        click("factory-thread-remote:local-daemon:c", cx);
+        assert_eq!(drawer(&view, cx), Some(here_id("c")));
+
+        // With the keyboard: from the one that was open, up, and Enter.
+        view.update_in(cx, |v, window, cx| v.close_drawer(window, cx));
+        cx.run_until_parked();
+        assert!(!typing(cx));
+        cx.simulate_keystrokes("up up up down enter");
+        assert_eq!(drawer(&view, cx), Some(here_id("b")));
+        assert!(typing(cx));
+
+        // In full: its own column, and the way back.
+        click("factory-thread-full-remote:local-daemon:a", cx);
+        cx.update(|_, cx| {
+            assert_eq!(harness_state::active_harness(WindowId::Main, cx), None);
+            let back = harness_state::return_to(WindowId::Main, cx).unwrap();
+            assert_eq!(back.project_id, here_id("a"));
+        });
+        assert_eq!(drawer(&view, cx), Some(here_id("b")), "not the row's click");
+    }
+
+    #[gpui::test]
+    fn new_agent_is_the_apps_launcher_and_on_a_line_its_dialog(cx: &mut TestAppContext) {
+        let repo = |id: &str, name: &str| -> ProjectData {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "path": format!("/src/{name}"),
+            }))
+            .unwrap()
+        };
+        let mut there = repo("remote:dev:r2", "erp");
+        there.connection_id = Some("dev".into());
+        let (_, broker, cx) = factory(vec![repo("r1", "okena"), there], cx);
+        click("factory-show-threads", cx);
+        click("factory-new-agent", cx);
+        let asked = |cx: &mut VisualTestContext| {
+            let mut asked = broker.update(cx, |b, _| b.drain_overlay_requests());
+            assert_eq!(asked.len(), 1);
+            asked.pop().unwrap()
+        };
+        assert!(matches!(asked(cx), OverlayRequest::AgentLauncher));
+
+        click("factory-show-specs", cx);
+        let with_rules = |repos: &[&str], cx: &mut VisualTestContext| {
+            let mut book = okena_core::lines::LineBook::default();
+            let mut line = okena_core::lines::Line {
+                id: "erp".into(),
+                title: "ERP".into(),
+                ..Default::default()
+            };
+            line.rules.repos = repos.iter().map(|r| r.to_string()).collect();
+            book.lines.push(line);
+            cx.update(|_, cx| super::lines::show_book(book, cx));
+            click("factory-open-erp", cx);
+            click("factory-new-agent", cx);
+            click("factory-crumb", cx);
+            match asked(cx) {
+                OverlayRequest::NewAgentDialog(p) => (p.connection_id, p.project_ids),
+                other => panic!("{other:?}"),
+            }
+        };
+        let picked = |machine: &str, id: &str| (Some(machine.to_string()), vec![id.to_string()]);
+        assert_eq!(with_rules(&["Okena"], cx), picked("local-daemon", "r1"));
+        assert_eq!(with_rules(&["ERP"], cx), picked("dev", "r2"));
+        assert_eq!(with_rules(&["okena", "erp"], cx), (None, vec![]));
+        assert_eq!(with_rules(&[], cx), (None, vec![]));
+    }
+
+    /// A daemon that answers one action with the session `new`; joined, the
+    /// action it was sent.
+    fn daemon() -> (u16, std::thread::JoinHandle<serde_json::Value>) {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let reply = r#"{"project_id":"new"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            serde_json::from_slice(&body).unwrap()
+        });
+        (port, served)
+    }
+
+    #[gpui::test]
+    fn a_new_agent_on_a_spec_starts_beside_its_builder_and_opens(cx: &mut TestAppContext) {
+        let (view, broker, cx) = factory(
+            vec![
+                here(on_change("shape", "add-erp-lab")),
+                here(on_change("lead", "add-erp-lab")),
+            ],
+            cx,
+        );
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        let run: ProjectRun = serde_json::from_value(serde_json::json!({
+            "id": "run1", "created_at": 0, "lead": "lead",
+            "spec": { "provider": "linear", "group_id": "p9", "group_name": "Lab",
+                      "change": "add-erp-lab" },
+        }))
+        .unwrap();
+        let (port, served) = daemon();
+        view.update(cx, |view, cx| {
+            // Its reads must not take the one answer there is.
+            view.reading = true;
+            view.client = RemoteActionClient::new(config(port), "t".into());
+            view.fetched.runs = vec![(LOCAL_DAEMON_CONNECTION_ID.into(), run)];
+            cx.notify();
+        });
+        erp_line(cx);
+        click("factory-open-erp", cx);
+        click("factory-new-agent-change:add-erp-lab", cx);
+        let sent = served.join().unwrap();
+        assert_eq!(sent["action"], "agent_start_in_group");
+        assert_eq!(sent["project_id"], "lead", "as its daemon knows it");
+        assert!(sent["goal"].as_str().unwrap().contains("add-erp-lab"));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.awaited, Some(here_id("new")));
+            assert_eq!(v.starting, None);
+        });
+        assert_eq!(drawer(&view, cx), None, "not here yet");
+
+        // The mirror gets it: its terminal opens.
+        view.update(cx, |v, cx| {
+            v.workspace.update(cx, |ws, cx| {
+                let mut data = ws.data().clone();
+                data.projects.push(here(on_change("new", "add-erp-lab")));
+                *ws = Workspace::new(data);
+                cx.notify();
+            })
+        });
+        cx.executor().advance_clock(super::POLL);
+        cx.run_until_parked();
+        assert_eq!(drawer(&view, cx), Some(here_id("new")));
+        assert!(
+            broker
+                .update(cx, |b, _| b.drain_overlay_requests())
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn a_new_agent_on_a_spec_nobody_is_on_is_the_dialog(cx: &mut TestAppContext) {
+        let (_, broker, cx) = factory(vec![], cx);
+        erp_line(cx);
+        proposed(LOCAL_DAEMON_CONNECTION_ID, cx);
+        click("factory-open-erp", cx);
+        click("factory-new-agent-change:add-erp-lab", cx);
+        match &broker.update(cx, |b, _| b.drain_overlay_requests())[..] {
+            [OverlayRequest::NewAgentDialog(p)] => assert!(p.goal.contains("`add-erp-lab`")),
+            other => panic!("unexpected requests: {other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn a_thread_offers_the_lines_and_a_line_its_form(cx: &mut TestAppContext) {
+        let (view, _, cx) = factory(vec![session("s2", "NAN-2")], cx);
+        // No lines yet: the thread is there, and a line can be made.
+        click("factory-show-threads", cx);
+        assert!(cx.debug_bounds("factory-thread-s2").is_some());
+        assert!(cx.debug_bounds("factory-place-s2").is_none());
+        click("factory-show-specs", cx);
+        click("factory-first-line", cx);
+        view.update(cx, |v, _| assert!(v.form.as_ref().unwrap().id.is_none()));
+        cx.simulate_keystrokes("escape");
+        view.update_in(cx, |v, window, _| {
+            assert!(v.form.is_none());
+            assert!(v.focus_handle.is_focused(window));
+        });
+
+        erp_line(cx);
+        click("factory-show-threads", cx);
+        click("factory-place-s2", cx);
+        assert!(cx.debug_bounds("factory-place-on-erp").is_some());
+        assert_eq!(drawer(&view, cx), None, "not the row's click");
+
+        click("factory-show-specs", cx);
+        click("factory-open-erp", cx);
+        click("factory-edit-rules", cx);
+        view.update(cx, |v, cx| {
+            let form = v.form.as_ref().unwrap();
+            assert_eq!(form.id.as_deref(), Some("erp"));
+            assert_eq!(form.changes.read(cx).value(), "erp");
+        });
+
+        // Saving a form without a name keeps it open and sends nothing.
+        view.update(cx, |v, cx| {
+            let name = v.form.as_ref().unwrap().title.clone();
+            name.update(cx, |f, cx| f.set_value("  ", cx));
+            v.save_form(cx);
+            assert!(v.form.is_some() && !v.saving);
+        });
+
+        // The line goes away while its page shows: back on the factory.
+        cx.update(|_, cx| super::lines::show_book(Default::default(), cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.page, Page::Factory));
     }
 
     #[test]

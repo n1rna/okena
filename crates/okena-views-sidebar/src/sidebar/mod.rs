@@ -9,8 +9,8 @@
 
 mod active_agents_view;
 pub mod agent_outline;
-pub mod snoozed_section;
 mod agents_section;
+pub mod snoozed_section;
 pub use agents_section::is_system as is_system_agent;
 mod bulk;
 mod cursor;
@@ -41,7 +41,7 @@ mod project_cards_test;
 #[cfg(test)]
 mod window_test;
 
-pub use active_agents_view::GlobalFleetMap;
+pub use active_agents_view::{GlobalFactory, factory_has, factory_here, factory_on, harness_label, GlobalFleetMap, placed_map};
 pub use harness_nav::{harness_nav_entries, nav_shortcut_actions};
 
 use gpui::*;

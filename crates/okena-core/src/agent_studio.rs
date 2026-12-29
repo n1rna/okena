@@ -312,7 +312,7 @@ impl NodeKind {
             NodeKind::Tests => "Tests",
             NodeKind::TestEnv => "Test environments",
             NodeKind::Resource => "Resources",
-            NodeKind::Run => "Project run",
+            NodeKind::Run => "Build",
             NodeKind::Worker => "Workers",
         }
     }

@@ -18,6 +18,7 @@ use okena_automations::loops::{
 use okena_automations::review_request::{self, ReviewFacts};
 use okena_core::agent_activity::AgentActivity;
 use okena_core::agent_loop::{LoopGoal, LoopPhase};
+use okena_core::api::PrState;
 use okena_core::harness::{AgentAssetKind, AgentState};
 use okena_knowledge::prompts::{Flow, Vars};
 use okena_state::Toast;
@@ -97,7 +98,7 @@ fn with_ended(engine: &mut Engine, session: &str, change: impl FnOnce(&mut LoopS
 }
 
 /// One loop: read, decide, act, mirror.
-async fn tick_one(engine: &mut Engine, config: &AutomationsConfig, session: &str) {
+pub(super) async fn tick_one(engine: &mut Engine, config: &AutomationsConfig, session: &str) {
     let Some(mut state) = take_running(engine, session) else {
         return;
     };
@@ -131,6 +132,7 @@ async fn tick_one(engine: &mut Engine, config: &AutomationsConfig, session: &str
         now: now_secs(),
         agent,
         pr,
+        held: engine.revision_holds_merge(session),
     };
     let mut rotation = engine.state.reviewer_rotation;
     let actions = loops::decide(&mut state, &config.loops, &observed, &mut rotation);
@@ -309,6 +311,10 @@ async fn find_pr(engine: &Engine, state: &LoopState) -> Option<PrRef> {
 
 /// Everything the tick needs of a PR, in one request.
 async fn read_pr(pr: &PrRef) -> Result<Option<PrFacts>, String> {
+    #[cfg(test)]
+    if let Some(answer) = tests::github(|g| g.pr.clone()) {
+        return answer;
+    }
     let (owner, name, number) =
         loops::parse_pr_url(&pr.url).ok_or_else(|| format!("not a PR link: {}", pr.url))?;
     tokio::task::spawn_blocking(move || {
@@ -328,6 +334,10 @@ async fn read_pr(pr: &PrRef) -> Result<Option<PrFacts>, String> {
     })
     .await
     .map_err(|e| format!("the read panicked: {e}"))?
+}
+
+pub(super) fn is_open_pr(pr: &PrFacts) -> bool {
+    matches!(pr.state, PrState::Open | PrState::Draft)
 }
 
 /// The picker's read of a PR ([`review_request::REVIEW_QUERY`]).
@@ -478,6 +488,13 @@ fn flow(kind: NudgeKind) -> Flow {
 }
 
 async fn run_gh(args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(answer) = tests::github(|g| {
+        g.ran.push(args.join(" "));
+        g.gh.clone()
+    }) {
+        return answer;
+    }
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     tokio::task::spawn_blocking(move || {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -514,7 +531,114 @@ fn tail(text: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// Why a pull request okena should keep from merging may still merge.
+#[derive(Debug)]
+pub(super) enum NotHeld {
+    /// It could not be read.
+    Unread(String),
+    /// Its auto-merge is on and could not be turned off.
+    Armed(String),
+}
+
+/// Turn off auto-merge on the open pull request of `branch`, whoever armed
+/// it.
+pub(super) async fn disarm_branch(repo_path: &str, branch: &str) -> Result<(), String> {
+    #[cfg(test)]
+    let faked = tests::github(|g| g.branch.clone());
+    #[cfg(not(test))]
+    let faked: Option<Option<String>> = None;
+    let url = match faked {
+        Some(url) => url,
+        None => {
+            let (repo, branch) = (repo_path.to_string(), branch.to_string());
+            tokio::task::spawn_blocking(move || gh::pr_for_branch(Path::new(&repo), &branch))
+                .await
+                .map_err(|e| format!("the read panicked: {e}"))??
+                .filter(|(state, _)| state == "OPEN")
+                .map(|(_, url)| url)
+        }
+    };
+    let Some(url) = url else {
+        return Ok(());
+    };
+    let pr = PrRef {
+        repo_path: repo_path.to_string(),
+        number: 0,
+        url,
+    };
+    match read_pr(&pr).await? {
+        Some(facts) if facts.auto_merge => run_gh(&["pr", "merge", &pr.url, "--disable-auto"])
+            .await
+            .map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
 impl Engine {
+    /// Whether a loop looks at `session`'s pull request each minute.
+    pub(super) fn is_looped(&self, config: &AutomationsConfig, session: &str) -> bool {
+        config.loops.enabled
+            && self
+                .state
+                .loops
+                .iter()
+                .any(|l| l.session == session && !l.phase.is_finished())
+    }
+
+    /// `session`'s pull request, read now, whether or not a loop follows it:
+    /// the open one, else the last one it had. `None`: it has none.
+    pub(super) async fn pr_now(&self, session: &str) -> Result<Option<PrFacts>, String> {
+        let mut state = self
+            .state
+            .loops
+            .iter()
+            .rfind(|l| l.session == session)
+            .cloned()
+            .unwrap_or_else(|| LoopState::new(session, LoopGoal::default(), now_secs()));
+        // A run knows its tickets' pull requests when the loop is forgotten.
+        let ticket = self
+            .state
+            .runs
+            .iter()
+            .flat_map(|r| r.tickets.iter().map(move |t| (r, t)))
+            .find(|(_, t)| t.session.as_deref() == Some(session))
+            .and_then(|(r, t)| {
+                let url = t.pr_url.clone()?;
+                let (_, _, number) = loops::parse_pr_url(&url)?;
+                Some(PrRef {
+                    repo_path: r.repo_path.clone(),
+                    number,
+                    url,
+                })
+            });
+        let mut last = None;
+        for pr in [state.pr.take(), ticket].into_iter().flatten() {
+            let facts = read_pr(&pr).await?;
+            if facts.as_ref().is_some_and(is_open_pr) {
+                return Ok(facts);
+            }
+            last = last.or(facts);
+        }
+        match find_pr(self, &state).await {
+            Some(pr) => Ok(read_pr(&pr).await?.or(last)),
+            None => Ok(last),
+        }
+    }
+
+    /// Keep `session`'s pull request from merging by itself when no loop
+    /// does: its auto-merge is turned off, whoever armed it.
+    pub(super) async fn hold_pr(&self, session: &str) -> Result<(), NotHeld> {
+        match self.pr_now(session).await.map_err(NotHeld::Unread)? {
+            Some(pr) if is_open_pr(&pr) && pr.auto_merge => {
+                run_gh(&["pr", "merge", &pr.url, "--disable-auto"])
+                    .await
+                    .map(|_| ())
+                    .map_err(NotHeld::Armed)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Start, change or stop the loop on `session`. `goal` `None` stops it;
     /// an empty goal is `loops.default_goal`.
     pub async fn set_loop(
@@ -753,5 +877,66 @@ impl Engine {
             })
             .collect();
         serde_json::json!({ "enabled": config.loops.enabled, "loops": rows })
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use okena_core::api::MergeState;
+    use std::cell::RefCell;
+
+    /// What stands in for GitHub in a test, and the `gh` commands it got.
+    pub(in crate::automations) struct GitHub {
+        /// Every pull request reads as this one.
+        pub pr: Result<Option<PrFacts>, String>,
+        /// The open pull request of whichever branch is asked for.
+        pub branch: Option<String>,
+        /// The answer to a command.
+        pub gh: Result<String, String>,
+        pub ran: Vec<String>,
+    }
+
+    thread_local! {
+        static GITHUB: RefCell<Option<GitHub>> = const { RefCell::new(None) };
+    }
+
+    /// Ask, or change, the stand-in; `None` in a test without one.
+    pub(in crate::automations) fn github<T>(with: impl FnOnce(&mut GitHub) -> T) -> Option<T> {
+        GITHUB.with_borrow_mut(|g| g.as_mut().map(with))
+    }
+
+    pub(in crate::automations) const PR: &str = "https://github.com/o/r/pull/7";
+
+    /// An open pull request at `head`, its auto-merge on or off.
+    pub(in crate::automations) fn open_pr(head: &str, auto_merge: bool) {
+        let pr = PrFacts {
+            number: 7,
+            url: PR.into(),
+            state: PrState::Open,
+            head_sha: head.into(),
+            base: "main".into(),
+            author: "me".into(),
+            merge_state: MergeState::Clean,
+            review_decision: None,
+            approved: true,
+            unresolved_threads: 0,
+            ci: None,
+            pending: 0,
+            failing: vec![],
+            failing_runs: vec![],
+            auto_merge,
+            requested_reviewers: vec![],
+            team_requested: false,
+            committed_at: "2026-12-01T10:00:00Z".into(),
+            in_queue: false,
+            eviction: None,
+        };
+        GITHUB.set(Some(GitHub {
+            pr: Ok(Some(pr)),
+            branch: Some(PR.into()),
+            gh: Ok(String::new()),
+            ran: vec![],
+        }));
     }
 }

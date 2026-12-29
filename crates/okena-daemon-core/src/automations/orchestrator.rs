@@ -18,9 +18,9 @@ use okena_automations::orchestrator::{
 };
 use okena_core::agent_activity::AgentActivity;
 use okena_core::api::{ActionRequest, PeerCaller, PeerCallerRole};
-use okena_transport::RemoteConnectionConfig;
 use okena_state::ProjectData;
 use okena_state::session_cleanup;
+use okena_transport::RemoteConnectionConfig;
 use serde_json::{Value, json};
 
 use super::{Engine, now_secs};
@@ -66,6 +66,14 @@ impl Engine {
     ) -> Result<Value, String> {
         let tool = Tool::from_name(tool).ok_or_else(|| format!("unknown tool `{tool}`"))?;
         let caller_session = self.session_of_terminal(terminal_id);
+        // An agent that starts another runs it from then on. One that may not
+        // take the role still starts it, as any session may.
+        if tool == Tool::StartSession
+            && let Some(me) = caller_session.as_deref()
+            && !self.is_orchestrator(me)
+        {
+            let _ = self.promote_itself(config, me);
+        }
         let (caller, peer_caller) = self.caller_info(config, caller_session.as_deref());
         if tool == Tool::CloseSessions {
             // Checked per session: a batch may hold some the caller owns and
@@ -238,15 +246,12 @@ impl Engine {
                 self.list_sessions_local(args, None, filter_tickets).await
             }
             Tool::ReadSession => self.read_session_local(args).await,
-            Tool::MessageSession
-            | Tool::StartAgent
-            | Tool::AnswerQuestion
-            | Tool::LoopSession => {
+            Tool::MessageSession | Tool::StartAgent | Tool::AnswerQuestion | Tool::LoopSession => {
                 match caller.role {
                     PeerCallerRole::Session => {
                         return Err(format!(
                             "okena_{} from another machine is only for that machine's \
-                             orchestrator or an active project run's lead. Nothing was done.",
+                             orchestrator or a builder. Nothing was done.",
                             tool.name()
                         ));
                     }
@@ -257,7 +262,7 @@ impl Engine {
                     && !works_on_any_ticket(&target, &caller.run_tickets)
                 {
                     return Err(format!(
-                        "a run lead may only steer sessions working on tickets of its own run; \
+                        "a builder may only steer sessions working on its own tickets; \
                          `{}` is not among them. Nothing was done.",
                         target.name
                     ));
@@ -309,8 +314,15 @@ impl Engine {
                 );
             }
         }
+        let leads = self.factory_on()
+            && caller_session.is_some_and(|id| {
+            let ws = self.workspace.lock();
+            ws.project(id)
+                .and_then(|p| p.agent.as_ref())
+                .is_some_and(|a| a.is_orchestrator())
+        });
         (
-            Caller::Session,
+            if leads { Caller::Lead } else { Caller::Session },
             PeerCaller {
                 machine,
                 name,
@@ -362,8 +374,7 @@ impl Engine {
                     }
                     if let Err(refusal) = permit(caller, tool) {
                         let own = tool.for_own_sessions()
-                            && caller_session
-                                .is_some_and(|me| self.started_under(&target.id, me));
+                            && caller_session.is_some_and(|me| self.started_under(&target.id, me));
                         if !own {
                             return Err(refusal);
                         }
@@ -373,11 +384,16 @@ impl Engine {
                     if peer_caller.role == PeerCallerRole::RunLead {
                         let in_run = caller_session
                             .is_some_and(|me| self.started_under(&target.id, me))
-                            || works_on_any_ticket(&target, &peer_caller.run_tickets);
+                            || works_on_any_ticket(&target, &peer_caller.run_tickets)
+                            // What the spec does not answer, it asks the
+                            // change's owner.
+                            || (tool == Tool::MessageSession
+                                && caller_session
+                                    .is_some_and(|me| self.owns_led_change(&target.id, me)));
                         if !in_run {
                             return Err(format!(
-                                "a run lead may only steer sessions working on tickets of its \
-                                 own run; `{}` is not among them. Nothing was done.",
+                                "a builder may only steer sessions working on its own \
+                                 tickets; `{}` is not among them. Nothing was done.",
                                 target.name
                             ));
                         }
@@ -586,9 +602,11 @@ impl Engine {
         let Some(project) = open else {
             return Ok(None);
         };
-        if project.layout.as_ref().is_some_and(|l| {
-            l.agent_terminal_path().is_some() && l.agent_terminal_id().is_none()
-        }) || self.activity_of(&project) == Some(AgentActivity::Stopped)
+        if project
+            .layout
+            .as_ref()
+            .is_some_and(|l| l.agent_terminal_path().is_some() && l.agent_terminal_id().is_none())
+            || self.activity_of(&project) == Some(AgentActivity::Stopped)
         {
             self.action(json!({ "action": "agent_restart", "project_id": id }))
                 .await?;
@@ -618,8 +636,7 @@ impl Engine {
             .projects()
             .iter()
             .find(|p| {
-                !p.is_closed()
-                    && p.agent_purpose.as_ref().and_then(|a| a.resident_id()) == Some(id)
+                !p.is_closed() && p.agent_purpose.as_ref().and_then(|a| a.resident_id()) == Some(id)
             })
             .map(|p| p.id.clone());
         if let Some(session) = open
@@ -795,7 +812,7 @@ impl Engine {
     }
 
     /// Whether `project`'s agent process is currently running.
-    fn agent_running(&self, project: &ProjectData) -> bool {
+    pub(super) fn agent_running(&self, project: &ProjectData) -> bool {
         let has_terminal = project.layout.as_ref().is_some_and(|l| {
             if l.agent_terminal_path().is_some() {
                 l.agent_terminal_id().is_some()
@@ -1612,6 +1629,8 @@ impl Engine {
             "orchestrator": self.is_orchestrator(&p.id),
             // The OpenSpec change it works on, as okena or the agent said.
             "spec": agent.and_then(|a| a.spec.clone()),
+            // The one session that answers for that change and edits it.
+            "spec_owner": self.is_spec_owner(&p.id),
         })
     }
 
@@ -1941,9 +1960,10 @@ fn format_not_found_error(
     if let Some(machine) = claimed_by {
         let short = machine.split('.').next().unwrap_or(machine);
         if !short.eq_ignore_ascii_case(local_host) && !machine.eq_ignore_ascii_case(local_host) {
-            if let Some((name, err)) = unreachable.iter().find(|(n, _)| {
-                n.eq_ignore_ascii_case(machine) || n.eq_ignore_ascii_case(short)
-            }) {
+            if let Some((name, err)) = unreachable
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(machine) || n.eq_ignore_ascii_case(short))
+            {
                 return format!(
                     "no session `{spec}`: claimed by `{name}`, which is unreachable ({err})"
                 );
@@ -1999,7 +2019,8 @@ async fn call_peer(
         Err(e) => return Err(PeerError::Unreachable(e)),
     };
     let action = ActionRequest::OrchestratorPeerTool { caller, tool, args };
-    let join = tokio::task::spawn_blocking(move || client.post_action_with_timeout(action, timeout));
+    let join =
+        tokio::task::spawn_blocking(move || client.post_action_with_timeout(action, timeout));
     let result = match tokio::time::timeout(timeout, join).await {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => return Err(PeerError::Unreachable(format!("peer task failed: {e}"))),
@@ -2033,8 +2054,7 @@ async fn fan_out_peers(
         let args = args.clone();
         set.spawn(async move { (idx, call_peer(conn, caller, tool, args, timeout).await) });
     }
-    let mut out: Vec<Option<Result<Value, PeerError>>> =
-        (0..peers.len()).map(|_| None).collect();
+    let mut out: Vec<Option<Result<Value, PeerError>>> = (0..peers.len()).map(|_| None).collect();
     while let Some(joined) = set.join_next().await {
         if let Ok((idx, res)) = joined {
             out[idx] = Some(res);
@@ -2102,7 +2122,12 @@ pub(super) mod tests {
         assert_eq!(trim_screen("", 5), "");
     }
 
-    fn project(id: &str, path: &str, terminal: Option<&str>, session: bool) -> ProjectData {
+    pub(in crate::automations) fn project(
+        id: &str,
+        path: &str,
+        terminal: Option<&str>,
+        session: bool,
+    ) -> ProjectData {
         let mut p: ProjectData =
             serde_json::from_value(json!({ "id": id, "name": id, "path": path })).unwrap();
         if session {
@@ -2135,7 +2160,7 @@ pub(super) mod tests {
         let (workspace_tick, _) = tokio::sync::watch::channel(0);
         let mut engine = Engine {
             workspace: Arc::new(Mutex::new(Workspace::new(data))),
-            settings: Arc::new(Mutex::new(AppSettings::default())),
+            settings: factory_settings(),
             bridge,
             activity: Arc::default(),
             hook_monitor: None,
@@ -2143,9 +2168,17 @@ pub(super) mod tests {
             hook_runner: None,
             state: Default::default(),
             state_path: None,
+            build_due: None,
         };
         engine.state.orchestrator.session = Some("orch".into());
         (engine, rx)
+    }
+
+    /// Settings with the software factory turned on.
+    fn factory_settings() -> Arc<Mutex<AppSettings>> {
+        let mut settings = AppSettings::default();
+        settings.automations.factory.enabled = true;
+        Arc::new(Mutex::new(settings))
     }
 
     fn config(mode: Mode) -> AutomationsConfig {
@@ -2284,7 +2317,18 @@ pub(super) mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("sessions you started"), "{e}");
-        // A parent stops what it started, whatever the orchestrator's mode.
+        // A parent stops what it started, whatever the orchestrator's mode,
+        // and a person can have made it a plain one.
+        {
+            let mut ws = engine.workspace.lock();
+            let mut data = ws.data().clone();
+            let lead = data.projects.iter_mut().find(|p| p.id == "lead").unwrap();
+            lead.agent = Some(
+                serde_json::from_value(json!({ "orchestrator": { "on": false, "by": "person" } }))
+                    .unwrap(),
+            );
+            *ws = Workspace::new(data);
+        }
         engine
             .orchestrator_tool(
                 &c,
@@ -2304,7 +2348,19 @@ pub(super) mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("sessions you started"), "{e}");
-        assert_eq!(sent.lock().len(), 3);
+        // It may start one, as any session may, and stays the plain agent a
+        // person made it.
+        engine
+            .orchestrator_tool(
+                &c,
+                "t-lead",
+                "okena_start_session",
+                &json!({ "project": "repo", "goal": "x" }),
+            )
+            .await
+            .unwrap();
+        assert!(!engine.is_orchestrator("lead"));
+        assert_eq!(sent.lock().len(), 4);
     }
 
     #[tokio::test]
@@ -2330,6 +2386,24 @@ pub(super) mod tests {
                 .unwrap_err();
         }
         assert_eq!(sent.lock().len(), before);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_may_not_orchestrate_still_starts_one() {
+        let (mut engine, rx) = engine();
+        let sent = answer_all(rx);
+        let mut c = config(Mode::Observe);
+        c.orchestrator.self_promote = false;
+        let args = json!({ "project": "repo", "goal": "look into it" });
+        engine
+            .orchestrator_tool(&c, "t-worker", "okena_start_session", &args)
+            .await
+            .unwrap();
+        assert!(matches!(
+            sent.lock().first(),
+            Some(ActionRequest::AgentStartSession { .. })
+        ));
+        assert!(!engine.is_orchestrator("worker"));
     }
 
     /// A lead with three children — one finished, one still working, one
@@ -2504,7 +2578,10 @@ pub(super) mod tests {
             detached: false,
             shell_type: ShellType::Custom {
                 path: "claude".into(),
-                args: vec!["--session-id".into(), "11111111-1111-1111-1111-111111111111".into()],
+                args: vec![
+                    "--session-id".into(),
+                    "11111111-1111-1111-1111-111111111111".into(),
+                ],
             },
             zoom_level: 1.0,
             agent: true,
@@ -2603,7 +2680,7 @@ pub(super) mod tests {
         let (workspace_tick, _) = tokio::sync::watch::channel(0);
         let engine = Engine {
             workspace: Arc::new(Mutex::new(Workspace::new(data))),
-            settings: Arc::new(Mutex::new(AppSettings::default())),
+            settings: factory_settings(),
             bridge,
             activity: Arc::default(),
             hook_monitor: None,
@@ -2611,6 +2688,7 @@ pub(super) mod tests {
             hook_runner: None,
             state: Default::default(),
             state_path: None,
+            build_due: None,
         };
         let sent = Arc::new(Mutex::new(Vec::new()));
         let seen = sent.clone();
@@ -2849,6 +2927,8 @@ pub(super) mod tests {
         run.lead_opened = true;
         run.tickets = vec![
             RunTicket {
+                adopted: false,
+                told: false,
                 issue_id: "issue-ENG-1".into(),
                 key: "ENG-1".into(),
                 title: "Title ENG-1".into(),
@@ -2870,6 +2950,8 @@ pub(super) mod tests {
                 synced: false,
             },
             RunTicket {
+                adopted: false,
+                told: false,
                 issue_id: "issue-ENG-2".into(),
                 key: "ENG-2".into(),
                 title: "Title ENG-2".into(),
@@ -2914,7 +2996,10 @@ pub(super) mod tests {
             .iter()
             .map(|s| s["id"].as_str().unwrap())
             .collect();
-        assert!(ids.contains(&"b-run-worker") && ids.contains(&"b-live-worker"), "{ids:?}");
+        assert!(
+            ids.contains(&"b-run-worker") && ids.contains(&"b-live-worker"),
+            "{ids:?}"
+        );
 
         // With `mine: true` and `machine: "all"`, the run lead sees only its run's tickets on B.
         let mine = engine_a
@@ -2975,7 +3060,8 @@ pub(super) mod tests {
             })
             .expect("instruction delivered to B");
         assert!(
-            sent_text.contains("[from Checkout Run Lead on ") && sent_text.contains("please rebase on main"),
+            sent_text.contains("[from Checkout Run Lead on ")
+                && sent_text.contains("please rebase on main"),
             "{sent_text}"
         );
 
@@ -3007,7 +3093,7 @@ pub(super) mod tests {
             )
             .await
             .unwrap_err();
-        assert!(err.contains("tickets of its own run"), "{err}");
+        assert!(err.contains("its own tickets"), "{err}");
         assert!(
             !peer_b.sent.lock()[before..]
                 .iter()
@@ -3027,7 +3113,10 @@ pub(super) mod tests {
             )
             .await
             .unwrap_err();
-        assert!(err.contains("`nudge`") && err.contains("`observe`"), "{err}");
+        assert!(
+            err.contains("`nudge`") && err.contains("`observe`"),
+            "{err}"
+        );
         assert!(
             !peer_b.sent.lock()[before..]
                 .iter()
@@ -3135,7 +3224,10 @@ pub(super) mod tests {
             .find(|m| m["name"] == "legacy-box")
             .unwrap();
         assert!(
-            legacy["error"].as_str().unwrap_or("").contains("older okena"),
+            legacy["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("older okena"),
             "{legacy}"
         );
 
@@ -3204,7 +3296,9 @@ pub(super) mod tests {
 
     /// Answer a session start with `new`'s id and everything else with
     /// `Ok`; hand back what was sent.
-    fn answer_starts(rx: BridgeReceiver) -> Arc<Mutex<Vec<ActionRequest>>> {
+    pub(in crate::automations) fn answer_starts(
+        rx: BridgeReceiver,
+    ) -> Arc<Mutex<Vec<ActionRequest>>> {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let seen = sent.clone();
         tokio::spawn(async move {
@@ -3231,11 +3325,20 @@ pub(super) mod tests {
         let out = engine.resident_open(&with_jeff(), "jeff").await.unwrap();
         assert_eq!(out, json!({ "project_id": "new", "started": true }));
         let sent = sent.lock();
-        let Some(ActionRequest::AgentStartSession { name, goal, purpose, .. }) = sent.first() else {
+        let Some(ActionRequest::AgentStartSession {
+            name,
+            goal,
+            purpose,
+            ..
+        }) = sent.first()
+        else {
             panic!("{sent:?}");
         };
         assert_eq!(name, "Jeff");
-        assert!(goal.starts_with("You are Jeff") && goal.ends_with("Keep my worktrees tidy."), "{goal}");
+        assert!(
+            goal.starts_with("You are Jeff") && goal.ends_with("Keep my worktrees tidy."),
+            "{goal}"
+        );
         assert_eq!(
             purpose,
             &Some(okena_core::harness::AgentPurpose::Resident { id: "jeff".into() })
@@ -3258,7 +3361,10 @@ pub(super) mod tests {
         let out = engine.resident_open(&with_jeff(), "jeff").await.unwrap();
         assert_eq!(out, json!({ "project_id": "worker", "started": false }));
         assert!(
-            !sent.lock().iter().any(|a| matches!(a, ActionRequest::AgentStartSession { .. })),
+            !sent
+                .lock()
+                .iter()
+                .any(|a| matches!(a, ActionRequest::AgentStartSession { .. })),
             "nothing new was started"
         );
     }
@@ -3267,9 +3373,15 @@ pub(super) mod tests {
     async fn the_orchestrator_opens_as_a_resident_and_an_unknown_one_is_refused() {
         let (mut engine, rx) = engine();
         let _sent = answer_starts(rx);
-        let out = engine.resident_open(&with_jeff(), "orchestrator").await.unwrap();
+        let out = engine
+            .resident_open(&with_jeff(), "orchestrator")
+            .await
+            .unwrap();
         assert_eq!(out["project_id"], "orch");
-        let e = engine.resident_open(&with_jeff(), "gholam").await.unwrap_err();
+        let e = engine
+            .resident_open(&with_jeff(), "gholam")
+            .await
+            .unwrap_err();
         assert!(e.contains("no resident `gholam`"), "{e}");
     }
 }

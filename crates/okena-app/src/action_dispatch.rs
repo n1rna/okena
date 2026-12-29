@@ -2199,6 +2199,12 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
             project_id: s(&project_id),
             started_by: started_by.map(|id| s(&id)),
         },
+        ActionRequest::AgentSetOrchestrator { project_id, on } => {
+            ActionRequest::AgentSetOrchestrator {
+                project_id: s(&project_id),
+                on,
+            }
+        }
         ActionRequest::ReorderWorktree {
             parent_id,
             worktree_id,
@@ -2277,6 +2283,8 @@ fn strip_remote_ids(action: ActionRequest, connection_id: &str) -> ActionRequest
         | ActionRequest::OrchestratorStatus
         | ActionRequest::FleetSort { .. }
         | ActionRequest::FleetMapGet
+        | ActionRequest::Factory { .. }
+        | ActionRequest::FactoryTool { .. }
         | ActionRequest::FleetCuratorTool { .. }
         | ActionRequest::AgentHandover { .. }
         | ActionRequest::AgentHandoverUpload { .. }

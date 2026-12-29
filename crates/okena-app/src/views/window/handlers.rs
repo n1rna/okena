@@ -139,8 +139,9 @@ impl WindowView {
             (SpaceForm::Delete, Some(space)) => SpaceDialogMode::Delete { space },
             (_, None) => return,
         };
-        self.overlay_manager
-            .update(cx, |overlays, cx| overlays.show_space_dialog(client, mode, cx));
+        self.overlay_manager.update(cx, |overlays, cx| {
+            overlays.show_space_dialog(client, mode, cx)
+        });
     }
 
     /// Switch to the next (`+1`) or previous (`-1`) space, wrapping.
@@ -229,9 +230,8 @@ impl WindowView {
             project_id
         };
         let show_empty = self.studio_show_empty;
-        let studio = cx.new(|cx| {
-            crate::views::agent_studio::AgentStudio::new(centre, ctx, show_empty, cx)
-        });
+        let studio =
+            cx.new(|cx| crate::views::agent_studio::AgentStudio::new(centre, ctx, show_empty, cx));
         self.host_studio(studio, cx);
     }
 
@@ -243,6 +243,45 @@ impl WindowView {
         centre: okena_core::project_studio::StudioCentre,
         cx: &mut Context<Self>,
     ) {
+        let Some(ctx) = self.studio_on(connection_id, cx) else {
+            return;
+        };
+        let show_empty = self.studio_show_empty;
+        let studio = cx.new(|cx| {
+            crate::views::agent_studio::AgentStudio::for_project(centre, ctx, show_empty, cx)
+        });
+        self.host_studio(studio, cx);
+    }
+
+    /// Open a revision over the studio of `project`, else of `session`, else
+    /// on its own; read from the machine that keeps it.
+    pub(super) fn open_spec_revision(
+        &mut self,
+        connection_id: Option<String>,
+        revision: String,
+        project: Option<okena_core::project_studio::StudioCentre>,
+        session: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.studio_on(connection_id, cx) else {
+            return;
+        };
+        let show_empty = self.studio_show_empty;
+        let studio = cx.new(|cx| {
+            crate::views::agent_studio::AgentStudio::for_revision(
+                revision, project, session, ctx, show_empty, cx,
+            )
+        });
+        self.host_studio(studio, cx);
+    }
+
+    /// What a studio reading from the machine `connection_id` (`None`: this
+    /// one) is made with. Says so when the machine cannot be reached.
+    fn studio_on(
+        &self,
+        connection_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::views::agent_session::InfoPanelContext> {
         let client = match connection_id.as_deref() {
             Some(connection)
                 if connection != okena_transport::client::LOCAL_DAEMON_CONNECTION_ID =>
@@ -260,10 +299,10 @@ impl WindowView {
                     format!("Could not open the studio: {e}"),
                     cx,
                 );
-                return;
+                return None;
             }
         };
-        let ctx = crate::views::agent_session::InfoPanelContext {
+        Some(crate::views::agent_session::InfoPanelContext {
             client,
             request_broker: self.request_broker.clone(),
             workspace: self.workspace.clone(),
@@ -271,12 +310,7 @@ impl WindowView {
             window_id: self.window_id,
             terminals: self.terminals.clone(),
             remote_manager: self.remote_manager.clone(),
-        };
-        let show_empty = self.studio_show_empty;
-        let studio = cx.new(|cx| {
-            crate::views::agent_studio::AgentStudio::for_project(centre, ctx, show_empty, cx)
-        });
-        self.host_studio(studio, cx);
+        })
     }
 
     /// Show `studio` over the main area, and drop it when it closes.
@@ -388,6 +422,71 @@ impl WindowView {
         .detach();
     }
 
+    /// Every connected machine, by how to reach it.
+    pub(super) fn connected_machines(
+        &self,
+        cx: &App,
+    ) -> Vec<okena_transport::RemoteConnectionConfig> {
+        self.remote_manager.as_ref().map_or_else(Vec::new, |m| {
+            m.read(cx)
+                .connections()
+                .into_iter()
+                .map(|(config, _, _)| config.clone())
+                .collect()
+        })
+    }
+
+    /// Keep every connected machine's factory state in `GlobalFactory`
+    /// (lines, spec owners, revisions), read every `FACTORY_EVERY` for as
+    /// long as this window lives. A machine that does not answer keeps its
+    /// last state; one with the factory off, or too old to know it, has none.
+    pub(super) fn read_factory(&self, cx: &mut Context<Self>) {
+        use crate::views::factory_mirror;
+        const FACTORY_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+        /// An edit may wait long for its answer; a read that does is given
+        /// up, and asked again.
+        const FACTORY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+        cx.spawn(async move |this, cx| {
+            let reading = factory_mirror::Reading::default();
+            loop {
+                let machines =
+                    cx.update(|cx| this.update(cx, |this, cx| this.connected_machines(cx)));
+                let Ok(machines) = machines else {
+                    // The window is gone.
+                    return;
+                };
+                let known = machines.iter().map(|c| c.id.clone()).collect();
+                cx.update(|cx| factory_mirror::keep_only(&known, cx));
+                factory_mirror::read_each(
+                    machines,
+                    &reading,
+                    factory_mirror::changes,
+                    |config| {
+                        crate::blocking::unblock(move || {
+                            let token = config.effective_auth_token()?;
+                            okena_transport::remote_action::RemoteActionClient::new(config, token)
+                                .post_action_with_timeout(
+                                    okena_core::api::ActionRequest::Factory {
+                                        call: okena_core::factory::FactoryCall::Get,
+                                    },
+                                    FACTORY_TIMEOUT,
+                                )
+                                .ok()
+                                // No state is the answer of a factory that is off.
+                                .and_then(|v| serde_json::from_value(v.unwrap_or_default()).ok())
+                        })
+                    },
+                    |machine, before, state, cx| {
+                        factory_mirror::show_read(machine, state, before, cx)
+                    },
+                    cx,
+                );
+                cx.background_executor().timer(FACTORY_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn local_daemon_action_client(
         &self,
         cx: &Context<Self>,
@@ -487,8 +586,9 @@ impl WindowView {
         };
         let mode = match form {
             ResidentForm::Add => {
-                self.overlay_manager
-                    .update(cx, |overlays, cx| overlays.show_resident_launcher(client, cx));
+                self.overlay_manager.update(cx, |overlays, cx| {
+                    overlays.show_resident_launcher(client, cx)
+                });
                 return;
             }
             ResidentForm::Edit { resident } => ResidentDialogMode::Edit { id: resident },
@@ -1976,10 +2076,7 @@ impl WindowView {
                 crate::workspace::requests::WorkbenchRequest::OpenExtensionsPage { open } => {
                     self.show_extensions_page(open, cx);
                 }
-                crate::workspace::requests::WorkbenchRequest::OpenLibraryDoc {
-                    root_key,
-                    path,
-                } => {
+                crate::workspace::requests::WorkbenchRequest::OpenLibraryDoc { root_key, path } => {
                     self.show_harness_view(okena_core::harness::HarnessSection::Library, cx);
                     if let Some(pane) = self.active_harness_pane(cx) {
                         pane.update(cx, |pane, cx| pane.open_library_doc(root_key, path, cx));
@@ -2025,6 +2122,15 @@ impl WindowView {
                     self.show_harness_view(okena_core::harness::HarnessSection::Tasks, cx);
                     if let Some(pane) = self.active_harness_pane(cx) {
                         pane.update(cx, |pane, cx| pane.open_task(provider, external_id, cx));
+                    }
+                }
+                crate::workspace::requests::WorkbenchRequest::OpenTaskProject {
+                    provider,
+                    group,
+                } => {
+                    self.show_harness_view(okena_core::harness::HarnessSection::Tasks, cx);
+                    if let Some(pane) = self.active_harness_pane(cx) {
+                        pane.update(cx, |pane, cx| pane.open_project(provider, group, cx));
                     }
                 }
             }
@@ -2283,6 +2389,14 @@ impl WindowView {
                     });
                 }
                 OverlayRequest::AgentLauncher => self.toggle_agent_launcher(cx),
+                OverlayRequest::AgentLauncherIn { project_id } => {
+                    match self.local_daemon_action_client(cx) {
+                        Ok(client) => self.overlay_manager.update(cx, |om, cx| {
+                            om.open_agent_launcher(client, Some(project_id), cx)
+                        }),
+                        Err(error) => crate::views::panels::toast::ToastManager::error(error, cx),
+                    }
+                }
                 OverlayRequest::AgentStudio {
                     project_id,
                     for_change,
@@ -2291,9 +2405,18 @@ impl WindowView {
                     connection_id,
                     centre,
                 } => self.open_project_studio(connection_id, centre, cx),
+                OverlayRequest::SpecRevision {
+                    connection_id,
+                    revision,
+                    project,
+                    session,
+                } => self.open_spec_revision(connection_id, revision, project, session, cx),
                 OverlayRequest::NewAgentDialog(prefill) => {
                     let client = match prefill.connection_id.as_deref() {
-                        Some(connection) if connection != okena_transport::client::LOCAL_DAEMON_CONNECTION_ID => {
+                        Some(connection)
+                            if connection
+                                != okena_transport::client::LOCAL_DAEMON_CONNECTION_ID =>
+                        {
                             okena_workspace::extensions_state::extensions_entity(cx)
                                 .and_then(|e| e.read(cx).client(connection))
                                 .ok_or_else(|| format!("{connection} is not connected"))

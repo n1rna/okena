@@ -1,12 +1,12 @@
 //! Drawing the studio: edges on a paint layer, cards over it scaled with the
-//! canvas, and what does not move with it — the toolbar, the legend, the
-//! answer box and the wireframe lightbox.
+//! canvas, and what does not move with it — the toolbar, the legend and
+//! the wireframe lightbox.
 //!
 //! Every card is drawn to the size `okena_core::agent_studio::node_size`
 //! gives it, part by part (header, progress, image, rows, buttons), so the
 //! layout's arithmetic and what is painted agree at any zoom.
 
-use super::{AgentStudio, AgentStudioEvent};
+use super::{AgentStudio, AgentStudioEvent, StudioPage};
 use crate::theme::{theme, with_alpha};
 use crate::ui::tokens::{ui_text_md, ui_text_ms, ui_text_sm};
 use crate::views::canvas_kit::{Drag, Stroke, View, muted, paint_stroke, toolbar_button};
@@ -55,9 +55,7 @@ fn kind_color(kind: NodeKind, t: &ThemeColors) -> u32 {
 /// Each kind's icon, on its card's header tile and its legend chip.
 pub(crate) fn kind_icon(kind: NodeKind) -> &'static str {
     match kind {
-        NodeKind::Agent | NodeKind::SubAgent | NodeKind::Peer | NodeKind::Worker => {
-            "icons/bot.svg"
-        }
+        NodeKind::Agent | NodeKind::SubAgent | NodeKind::Peer | NodeKind::Worker => "icons/bot.svg",
         NodeKind::Run => "icons/play.svg",
         NodeKind::Attention => "icons/bell.svg",
         NodeKind::Project => "icons/folder.svg",
@@ -75,8 +73,23 @@ pub(crate) fn kind_icon(kind: NodeKind) -> &'static str {
 }
 
 impl Render for AgentStudio {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        if self.project.is_none()
+            && let Some(page) = self.render_lone_revision(&t, window, cx)
+        {
+            return self.with_drawer(page, &t, cx);
+        }
+        // The spec as a page is the factory's; without it a project's studio
+        // is its canvas.
+        let factory = okena_views_sidebar::factory_on(self.ctx.client.connection_id(), cx);
+        if factory
+            && self.page != StudioPage::Map
+            && let Some(input) = self.project_input(cx)
+        {
+            let page = self.render_page(&input, &t, window, cx);
+            return self.with_drawer(page, &t, cx);
+        }
         let Some((full, graph)) = self.graphs(cx) else {
             return v_flex()
                 .size_full()
@@ -159,16 +172,9 @@ impl Render for AgentStudio {
             .overflow_hidden()
             .bg(rgb(t.bg_primary))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                cx.stop_propagation();
-                if this.lightbox.take().is_some() || this.answer.take().is_some() {
-                    cx.notify();
-                } else if this.drawer.is_some() {
-                    this.close_drawer(window, cx);
-                } else {
-                    cx.emit(AgentStudioEvent::Close);
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.escape(window, cx);
                 }
             }))
             .on_mouse_down(
@@ -237,9 +243,14 @@ impl Render for AgentStudio {
         }
 
         let canvas = layer
-            .child(self.render_toolbar(&graph, view, self.project.is_none().then_some(false), &t, cx))
+            .child(self.render_toolbar(
+                &graph,
+                view,
+                self.project.is_none().then_some(false),
+                &t,
+                cx,
+            ))
             .child(self.render_legend(&full, &graph, &t, cx))
-            .children(self.render_answer(&t, cx))
             .children(self.render_lightbox(&t, cx));
 
         self.with_drawer(canvas.into_any_element(), &t, cx)
@@ -247,6 +258,149 @@ impl Render for AgentStudio {
 }
 
 impl AgentStudio {
+    /// Esc: shut what is open on top, one thing a press, then the studio.
+    pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lightbox.take().is_some() {
+            cx.notify();
+        } else if self.drawer.is_some() {
+            self.close_drawer(window, cx);
+        } else if matches!(self.page, StudioPage::Revision(_)) {
+            self.leave_revision(cx);
+        } else {
+            cx.emit(AgentStudioEvent::Close);
+        }
+    }
+
+    pub(super) fn show_page(&mut self, page: StudioPage, cx: &mut Context<Self>) {
+        self.page = page;
+        cx.notify();
+    }
+
+    /// The page a project studio is on.
+    fn render_page(
+        &mut self,
+        input: &okena_core::project_studio::ProjectStudioInput,
+        t: &ThemeColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let board = okena_core::spec_board::build(input);
+        let mut revision = None;
+        if let StudioPage::Revision(id) = &self.page
+            && let Some(factory) = self.factory(cx)
+        {
+            revision = factory.revisions.iter().find(|r| r.id == *id).cloned();
+            if revision.is_none() {
+                self.page = StudioPage::Spec;
+            }
+        }
+        let body = match &revision {
+            Some(r) => self.render_revision_page(r, &board, t, window, cx),
+            None => self.render_spec_page(input, &board, t, window, cx),
+        };
+        self.page_shell(body, t, cx)
+    }
+
+    /// The revision's page in a studio with no project: over a session's
+    /// studio, or on its own. `None` when it shows none; a session's studio
+    /// goes back to the session when the revision is gone.
+    fn render_lone_revision(
+        &mut self,
+        t: &ThemeColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let StudioPage::Revision(id) = &self.page else {
+            return None;
+        };
+        let factory = self.factory(cx);
+        let read = factory.is_some();
+        let revision = factory.and_then(|f| f.revisions.iter().find(|r| r.id == *id).cloned());
+        let Some(revision) = revision else {
+            if read && !self.on_its_own() {
+                self.page = StudioPage::Spec;
+                return None;
+            }
+            let text = if read {
+                "This spec change is gone."
+            } else {
+                "Reading the spec change"
+            };
+            let body = v_flex()
+                .debug_selector(|| "revision-missing".into())
+                .w_full()
+                .pt(px(120.0))
+                .items_center()
+                .gap(px(10.0))
+                .child(muted(text, t, cx))
+                .child(
+                    toolbar_button("revision-missing-back", self.back_label(cx), t, cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.leave_revision(cx))),
+                );
+            return Some(self.page_shell(body.into_any_element(), t, cx));
+        };
+        let board = self.revision_board(&revision);
+        let body = self.render_revision_page(&revision, &board, t, window, cx);
+        Some(self.page_shell(body, t, cx))
+    }
+
+    /// `body` as a page of the studio, scrolling.
+    fn page_shell(
+        &mut self,
+        body: AnyElement,
+        t: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // How wide the page is decides its columns, so a new width (the
+        // drawer opened) draws it again.
+        let bounds = self.bounds.clone();
+        let capture = canvas(
+            move |captured, window, _cx| {
+                let before = bounds.replace(captured);
+                if before.size.width != captured.size.width {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        div()
+            .id("agent-studio")
+            .key_context("AgentStudio")
+            .track_focus(&self.focus_handle)
+            .relative()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(okena_ui::factory::page_bg(t)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.escape(window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                }),
+            )
+            .child(capture)
+            .child(
+                div()
+                    .id("studio-page-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
     /// `canvas` (the map or the board) and, while one is open, the drawer
     /// with an agent's terminal beside it, its left edge dragged to resize.
     pub(super) fn with_drawer(
@@ -263,23 +417,25 @@ impl AgentStudio {
         let canvas_bounds = *self.bounds.borrow();
         let available = f32::from(canvas_bounds.size.width) + self.drawer_width;
         if f32::from(canvas_bounds.size.width) > 0.0 {
-            self.drawer_width =
-                crate::views::terminal_drawer::TerminalDrawer::clamp_width(self.drawer_width, available);
+            self.drawer_width = crate::views::terminal_drawer::TerminalDrawer::clamp_width(
+                self.drawer_width,
+                available,
+            );
         }
         let width = self.drawer_width;
         // The main area's right edge: the canvas, the 5 px edge, the drawer.
-        let right = f32::from(canvas_bounds.origin.x)
-            + f32::from(canvas_bounds.size.width)
-            + 5.0
-            + width;
+        let right =
+            f32::from(canvas_bounds.origin.x) + f32::from(canvas_bounds.size.width) + 5.0 + width;
         h_flex()
             .size_full()
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
-                if this.drawer_resizing {
-                    this.drawer_width = right - f32::from(event.position.x);
-                    cx.notify();
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                    if this.drawer_resizing {
+                        this.drawer_width = right - f32::from(event.position.x);
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
@@ -536,7 +692,11 @@ impl AgentStudio {
                                 svg()
                                     .path(kind_icon(node.kind))
                                     .size(px(tile * 0.62))
-                                    .text_color(rgb(if node.empty { t.text_muted } else { accent })),
+                                    .text_color(rgb(if node.empty {
+                                        t.text_muted
+                                    } else {
+                                        accent
+                                    })),
                             ),
                     )
                     .child(
@@ -737,7 +897,9 @@ impl AgentStudio {
             .rounded(px(4.0 * z))
             .when(row.tall, |d| d.items_start().pt(px(3.0 * z)))
             .when(!row.tall, |d| d.items_center())
-            .when(row.highlight, |d| d.bg(with_alpha(t.button_primary_bg, 0.14)))
+            .when(row.highlight, |d| {
+                d.bg(with_alpha(t.button_primary_bg, 0.14))
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -832,7 +994,9 @@ impl AgentStudio {
         use crate::views::canvas_kit::{bar_divider, floating_bar, toolbar_icon};
         let centre = graph.node(AGENT);
         let name = centre.map(|n| n.title.clone()).unwrap_or_default();
-        let centre_icon = centre.map(|n| kind_icon(n.kind)).unwrap_or("icons/network.svg");
+        let centre_icon = centre
+            .map(|n| kind_icon(n.kind))
+            .unwrap_or("icons/network.svg");
         let asks = graph.needing();
 
         // How the work around the centre stands, by the tones of its cards:
@@ -948,11 +1112,16 @@ impl AgentStudio {
                                 .text_size(ui_text_ms(cx))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.bg_primary))
-                                .child(format!("{asks} need{} you", if asks == 1 { "s" } else { "" })),
+                                .child(format!(
+                                    "{asks} need{} you",
+                                    if asks == 1 { "s" } else { "" }
+                                )),
                         ),
                 )
             })
-            .when(has_summary, |bar| bar.child(bar_divider(t)).children(summary))
+            .when(has_summary, |bar| {
+                bar.child(bar_divider(t)).children(summary)
+            })
             .children(self.reading.then(|| {
                 div()
                     .px(px(6.0))
@@ -973,16 +1142,19 @@ impl AgentStudio {
             }));
 
         let on_board = board == Some(true);
-        let mode = |id: &'static str, label: &'static str, to_board: bool, cx: &mut Context<Self>| {
-            let on = board == Some(to_board);
-            toolbar_button(id, label, t, cx)
-                .when(on, |b| b.bg(rgb(t.bg_selection)).text_color(rgb(t.text_primary)))
-                .when(!on, |b| b.text_color(rgb(t.text_secondary)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.board_choice = Some(to_board);
-                    cx.notify();
-                }))
-        };
+        let mode =
+            |id: &'static str, label: &'static str, to_board: bool, cx: &mut Context<Self>| {
+                let on = board == Some(to_board);
+                toolbar_button(id, label, t, cx)
+                    .when(on, |b| {
+                        b.bg(rgb(t.bg_selection)).text_color(rgb(t.text_primary))
+                    })
+                    .when(!on, |b| b.text_color(rgb(t.text_secondary)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.board_choice = Some(to_board);
+                        cx.notify();
+                    }))
+            };
         let modes = board.map(|_| {
             (
                 mode("studio-mode-board", "Board", true, cx),
@@ -997,9 +1169,20 @@ impl AgentStudio {
                 cx.notify();
             })
         };
+        let factory = okena_views_sidebar::factory_on(self.ctx.client.connection_id(), cx);
         let right = floating_bar(t)
             .when_some(modes, |bar, (board_button, map_button)| {
                 bar.child(board_button).child(map_button).child(bar_divider(t))
+            })
+            .when(self.project.is_some() && factory, |bar| {
+                bar.child(
+                    toolbar_button("studio-spec", "Spec", t, cx)
+                        .debug_selector(|| "studio-spec".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_page(StudioPage::Spec, cx)
+                        })),
+                )
+                .child(bar_divider(t))
             })
             .when(!on_board, |bar| {
                 bar.child(toolbar_icon("studio-zoom-out", "icons/minimize.svg", "Zoom out", t).on_click(zoom_to(1.0 / 1.2)))
@@ -1077,12 +1260,7 @@ impl AgentStudio {
             .chain(self.hidden.iter().copied())
             // Kinds with nothing to show only once asked for: listed always,
             // they wrapped the legend over the cards.
-            .chain(
-                empty
-                    .iter()
-                    .filter(|_| self.show_empty)
-                    .map(|(k, _)| *k),
-            )
+            .chain(empty.iter().filter(|_| self.show_empty).map(|(k, _)| *k))
             .collect();
         kinds.sort();
         kinds.dedup();
@@ -1118,7 +1296,12 @@ impl AgentStudio {
                 .px(px(8.0))
                 .rounded(px(7.0))
                 .when(hidden || is_empty, |d| d.opacity(0.45))
-                .child(svg().path(kind_icon(kind)).size(px(12.0)).text_color(rgb(color)))
+                .child(
+                    svg()
+                        .path(kind_icon(kind))
+                        .size(px(12.0))
+                        .text_color(rgb(color)),
+                )
                 .child(
                     div()
                         .text_size(ui_text_sm(cx))
@@ -1165,93 +1348,6 @@ impl AgentStudio {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(legend)
             .into_any_element()
-    }
-
-    /// The box an answer to the agent is typed in, at the bottom of the
-    /// canvas while open.
-    pub(super) fn render_answer(&self, t: &ThemeColors, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let input = self.answer.clone()?;
-        let question = collect_question(self, cx);
-        Some(
-            div()
-                .absolute()
-                .bottom(px(56.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    v_flex()
-                        .w(px(560.0))
-                        .gap(px(8.0))
-                        .p(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(rgb(t.bg_secondary))
-                        .border_2()
-                        .border_color(rgb(t.button_primary_bg))
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .text_size(ui_text_sm(cx))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_muted))
-                                .child(match &self.answer_to {
-                                    super::AnswerTo::Agent => "ANSWER THE AGENT".to_string(),
-                                    super::AnswerTo::RunNote => {
-                                        "A NOTE FOR EVERY LATER WORKER".to_string()
-                                    }
-                                    super::AnswerTo::Worker(key) => {
-                                        format!("MESSAGE THE AGENT ON {key}")
-                                    }
-                                    super::AnswerTo::WireframeChanges(_) => {
-                                        "WHAT TO CHANGE IN THE WIREFRAME".to_string()
-                                    }
-                                }),
-                        )
-                        .children(question.map(|q| {
-                            div()
-                                .text_size(ui_text_ms(cx))
-                                .text_color(rgb(t.text_primary))
-                                .child(q)
-                        }))
-                        .child(
-                            okena_ui::input::input_container(t, Some(true))
-                                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                    if event.keystroke.key == "enter" {
-                                        cx.stop_propagation();
-                                        this.submit_answer(cx);
-                                    }
-                                }))
-                                .child(
-                                    okena_ui::simple_input::SimpleInput::new(&input)
-                                        .text_size(ui_text_md(cx)),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .justify_end()
-                                .gap(px(6.0))
-                                .child(
-                                    toolbar_button("studio-answer-cancel", "Cancel", t, cx)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.answer = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    toolbar_button(
-                                        "studio-answer-send",
-                                        if self.sending { "Sending…" } else { "Send" },
-                                        t,
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| this.submit_answer(cx))),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 
     /// A wireframe shown large over the canvas; a click anywhere closes it.
@@ -1407,24 +1503,4 @@ impl AgentStudio {
                 .into_any_element(),
         )
     }
-}
-
-/// The agent's question, for the answer box.
-fn collect_question(studio: &AgentStudio, cx: &App) -> Option<String> {
-    match &studio.answer_to {
-        super::AnswerTo::Agent => {}
-        super::AnswerTo::RunNote | super::AnswerTo::WireframeChanges(_) => return None,
-        super::AnswerTo::Worker(key) => {
-            let session = studio.run.run.as_ref()?.ticket(key)?.session.clone()?;
-            let input = studio.project_input(cx)?;
-            return input.sessions.get(&session)?.question.clone();
-        }
-    }
-    studio
-        .ctx
-        .workspace
-        .read(cx)
-        .project(&studio.project_id)
-        .and_then(|p| p.agent.as_ref())
-        .and_then(|a| a.question.clone())
 }

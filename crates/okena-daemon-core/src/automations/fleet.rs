@@ -7,8 +7,13 @@
 //! when its agent stopped, replaced when it was closed. An ask is told to it
 //! through the `fleet-sort` partial once its agent is idle: at once when it
 //! is, else on a later minute.
+//!
+//! Once the person has lines (`okena_core::lines`), those are the map's
+//! areas: what the curator publishes is laid out on them, and where it puts
+//! work by its own judgement is kept as a proposal.
 
 use okena_automations::AutomationsConfig;
+use okena_automations::fleet::{check_lines, check_new_lines, lay_on_lines, take_ideas};
 use okena_core::agent_activity::AgentActivity;
 use okena_core::fleet_map::{FleetMap, FleetSnapshot};
 use serde_json::{Value, json};
@@ -168,16 +173,37 @@ impl Engine {
         }
         let tool = tool.trim();
         match tool.strip_prefix("okena_").unwrap_or(tool) {
-            "fleet_snapshot" => Ok(json!({
-                "snapshot": self.state.fleet.snapshot,
-                "map": self.state.fleet.map,
-                "reason": self.state.fleet.pending,
-            })),
+            "fleet_snapshot" => {
+                self.seed_lines();
+                let book = &self.state.factory.book;
+                let rejected: Vec<Value> = book
+                    .rejected
+                    .iter()
+                    .map(|(work, line)| json!({ "work": work, "line": line }))
+                    .collect();
+                Ok(json!({
+                    "snapshot": self.state.fleet.snapshot,
+                    "map": self.state.fleet.map,
+                    "reason": self.state.fleet.pending,
+                    "lines": book.lines,
+                    "suggested_lines": book.ideas,
+                    "dismissed_lines": book.dismissed,
+                    "rejected": rejected,
+                }))
+            }
             "fleet_publish" => {
                 let raw = args.get("map").cloned().unwrap_or_else(|| args.clone());
                 let mut map: FleetMap = serde_json::from_value(raw)
                     .map_err(|e| format!("the map does not read: {e}"))?;
-                map.validate()?;
+                self.seed_lines();
+                let lined = !self.state.factory.book.lines.is_empty();
+                if lined {
+                    check_new_lines(&map.new_lines)?;
+                    check_lines(&map, &self.state.factory.book)?;
+                } else {
+                    // The areas become the lines: there is none to add.
+                    map.new_lines.clear();
+                }
                 // A session gone since (a topic left to finish keeps its
                 // place, not its agents) is dropped, not an error.
                 let mut dropped: Vec<String> = Vec::new();
@@ -192,15 +218,35 @@ impl Engine {
                         });
                     }
                 }
+                let ideas = take_ideas(
+                    &mut map,
+                    &self.state.factory.book,
+                    self.state.fleet.snapshot.as_ref(),
+                );
+                let (proposals, moved) = lay_on_lines(
+                    &mut map,
+                    &self.state.factory.book,
+                    self.state.fleet.snapshot.as_ref(),
+                );
+                if lined {
+                    map.validate_content()?;
+                    self.state.factory.book.proposals = proposals;
+                    self.state.factory.book.ideas = ideas;
+                } else {
+                    map.validate()?;
+                }
                 map.published_at = (now_secs() as u64) * 1000;
                 let (areas, topics) = (map.areas.len(), map.topics.len());
                 self.state.fleet.map = Some(map);
+                // The first map there is gives the first lines.
+                self.seed_lines();
                 self.save();
                 Ok(json!({
                     "published": true,
                     "areas": areas,
                     "topics": topics,
                     "dropped": dropped,
+                    "moved": moved,
                 }))
             }
             other => Err(format!("unknown fleet tool `{other}`")),
@@ -212,6 +258,7 @@ impl Engine {
 mod tests {
     use crate::automations::orchestrator::tests::{answer_all, engine};
     use okena_core::fleet_map::{FleetSnapshot, SnapshotSession};
+    use okena_core::lines::LineEdit;
     use serde_json::json;
 
     fn snapshot(ids: &[&str]) -> FleetSnapshot {
@@ -289,6 +336,68 @@ mod tests {
         assert_eq!(
             engine.state.fleet.map.as_ref().unwrap().headline.as_deref(),
             Some("All quiet.")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_curator_sorts_onto_the_persons_lines() {
+        let (mut engine, _rx) = engine();
+        engine.state.fleet.curator = Some("orch".into());
+        engine.state.fleet.ask(snapshot(&["worker"]), 100);
+        let publish = |engine: &mut crate::automations::Engine, map: serde_json::Value| {
+            engine.fleet_curator_tool("t-orch", "okena_fleet_publish", &map)
+        };
+        // The first map gives the first lines, and what is on them stays a
+        // proposal.
+        publish(&mut engine, map(&["worker"])).unwrap();
+        let read = engine
+            .fleet_curator_tool("t-orch", "okena_fleet_snapshot", &json!({}))
+            .unwrap();
+        assert_eq!(read["lines"][0]["id"], "harness");
+        assert_eq!(
+            engine.state.factory.book.proposals[0].work, "topic:fleet",
+            "{:?}",
+            engine.state.factory.book
+        );
+
+        // It cannot rename the line, and an area of its own is refused.
+        let mut renamed = map(&["worker"]);
+        renamed["areas"][0]["title"] = json!("Mine now");
+        publish(&mut engine, renamed.clone()).unwrap();
+        assert_eq!(
+            engine.state.fleet.map.as_ref().unwrap().areas[0].title,
+            "Harness"
+        );
+        renamed["areas"][0]["id"] = json!("new");
+        renamed["topics"][0]["area"] = json!("new");
+        let e = publish(&mut engine, renamed).unwrap_err();
+        assert!(
+            e.contains("`fleet` in `new`") && e.contains("`harness`"),
+            "{e}"
+        );
+        assert_eq!(engine.state.factory.book.proposals.len(), 1);
+
+        // A no holds on the next sort, and the curator is told of it.
+        engine
+            .lines_edit(LineEdit::Answer {
+                work: "topic:fleet".into(),
+                line: "harness".into(),
+                yes: false,
+            })
+            .unwrap();
+        let out = publish(&mut engine, map(&["worker"])).unwrap();
+        assert_eq!(out["moved"], json!(["fleet"]));
+        assert!(engine.state.factory.book.proposals.is_empty());
+        assert_eq!(
+            engine.state.fleet.map.as_ref().unwrap().topics[0].area,
+            "unsorted"
+        );
+        let read = engine
+            .fleet_curator_tool("t-orch", "okena_fleet_snapshot", &json!({}))
+            .unwrap();
+        assert_eq!(
+            read["rejected"],
+            json!([{ "work": "topic:fleet", "line": "harness" }])
         );
     }
 }

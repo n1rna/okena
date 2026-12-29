@@ -40,6 +40,7 @@ export const ROLE_BADGE: Record<AgentRole, string> = {
 export function agentRole(p: ApiProject): AgentRole | null {
   switch (p.agent_purpose?.kind) {
     case "spec_draft":
+    case "spec_owner":
     case "spec_edit":
       return "spec";
     case "knowledge_draft":

@@ -1504,3 +1504,63 @@ fn a_project_sorts_its_section_its_own_way(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(above(vcx));
 }
+
+/// An agent of each part, and one that is just a thread.
+fn parts_data() -> WorkspaceData {
+    let with = |id: &str, more: serde_json::Value| {
+        let mut p = serde_json::json!({
+            "id": id, "name": id, "path": "/projects", "custom_session": "goal",
+        });
+        let fields = p.as_object_mut().expect("an object");
+        fields.extend(more.as_object().expect("an object").clone());
+        project(p)
+    };
+    let mut data = WorkspaceData::empty();
+    data.projects = vec![
+        with("remote:m:spec", serde_json::json!({ "agent_purpose": {
+            "kind": "spec_owner", "root": "spec:store:plans", "change": "add-login",
+        } })),
+        with("remote:m:builder", serde_json::json!({ "agent": { "orchestrator": {
+            "on": true, "builds": "change:add-login",
+        } } })),
+        with("remote:m:worker", serde_json::json!({ "started_by": "remote:m:builder" })),
+        with("remote:m:lead", serde_json::json!({ "agent": { "orchestrator": { "on": true } } })),
+        with("remote:m:thread", serde_json::json!({})),
+        with("remote:m:beside", serde_json::json!({ "started_by": "remote:m:thread" })),
+        with("remote:m:adopted", serde_json::json!({})),
+        // On a machine with the factory off.
+        with("remote:off:lead", serde_json::json!({ "agent": { "orchestrator": { "on": true } } })),
+    ];
+    let now = okena_ui::ago::now_millis();
+    for (i, p) in data.projects.iter_mut().enumerate() {
+        p.last_activity_at = Some(now - 1000 * i as u64);
+    }
+    data.project_order = data.projects.iter().map(|p| p.id.clone()).collect();
+    data.main_window.agent_list_view = okena_workspace::state::AgentListView::Active;
+    data
+}
+
+#[gpui::test]
+fn a_row_marks_the_part_its_agent_plays(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let factory = serde_json::from_value(serde_json::json!({ "owners": [
+            { "root": "spec:store:plans", "change": "add-x", "session": "adopted" },
+        ] }));
+        let factory: okena_core::factory::FactoryState = factory.expect("a factory state");
+        cx.set_global(super::GlobalFactory([("m".to_string(), factory.into())].into()));
+    });
+    let (_sidebar, _actions, vcx) = draw(cx, parts_data(), SidebarList::Agents);
+    let mut marked = |id: &str| {
+        ["agent-card", "agent-line"].iter().any(|place| {
+            let key: &'static str = Box::leak(format!("{place}-part-{id}").into_boxed_str());
+            vcx.debug_bounds(key).is_some()
+        })
+    };
+    for id in ["spec", "builder", "lead", "worker", "adopted"] {
+        assert!(marked(&format!("remote:m:{id}")), "{id} has its mark");
+    }
+    for id in ["thread", "beside"] {
+        assert!(!marked(&format!("remote:m:{id}")), "{id} is a thread of its own");
+    }
+    assert!(!marked("remote:off:lead"), "nobody has a part there");
+}
